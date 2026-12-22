@@ -254,9 +254,8 @@ fn load_should_give_older_files_the_new_behavior_defaults() {
     let config = load(&path).ok().flatten().unwrap_or_default();
     assert_eq!(config.icon_size, 56);
     assert!(config.show_indicators && config.show_recents && config.bounce_on_open);
-    assert!(config.check_updates);
-    // Files from before automatic updates get them, like new installs.
-    assert!(config.auto_update);
+    assert!(!config.check_updates);
+    assert!(!config.auto_update);
     assert!(config.ai_usage);
     assert!(config.menu_bar_music);
     assert!(!config.accessory_battery);

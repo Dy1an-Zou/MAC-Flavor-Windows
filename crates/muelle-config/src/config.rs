@@ -300,8 +300,7 @@ pub struct Config {
     /// The mascot comes out for moments worth it (an AI plan resetting or
     /// running out, the charger, energy saver).
     pub mascot: bool,
-    /// Which one: Claude's crab by default, the cat, the fox, the capybara,
-    /// the mochi or the girl.
+    /// FlavorMAC starts with Xiatiao unless a companion was already chosen.
     pub mascot_character: MascotCharacter,
     /// Keep a lively companion on the visible Dock between events, visiting
     /// the menu bar now and then. On by default; does not prevent automatic
@@ -310,8 +309,7 @@ pub struct Config {
     /// The mascot also suggests a break after 90 minutes of work without a
     /// pause. Off by default: a reminder is only welcome when asked for.
     pub mascot_break_reminder: bool,
-    /// Settings asks GitHub Releases for a newer version when it opens. The
-    /// only network access in Muelle, so it can be turned off.
+    /// Settings can check the upstream Muelle release channel when opened.
     pub check_updates: bool,
     /// With `check_updates`: once a day, while the user is away from the
     /// computer, new versions are downloaded and installed without asking.
@@ -647,11 +645,13 @@ impl Default for Config {
             bounce_on_open: true,
             dock_shimmer: true,
             mascot: true,
-            mascot_character: MascotCharacter::Santa,
+            mascot_character: MascotCharacter::Xiatiao,
             mascot_always_visible: true,
             mascot_break_reminder: false,
-            check_updates: true,
-            auto_update: true,
+            // The upstream installer replaces FlavorMAC. Keep the user's
+            // saved preferences and opt new profiles out of this channel.
+            check_updates: false,
+            auto_update: false,
             language: Language::Auto,
             appearance: Appearance::Auto,
             menu_bar_appearance: None,

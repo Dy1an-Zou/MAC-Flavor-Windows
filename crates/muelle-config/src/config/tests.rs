@@ -222,9 +222,9 @@ fn the_menu_bar_stays_visible_unless_another_mode_is_chosen() -> Result<(), serd
 }
 
 #[test]
-fn santa_is_enabled_by_default_without_replacing_saved_mascot_choices()
+fn xiatiao_is_enabled_by_default_without_replacing_saved_mascot_choices()
 -> Result<(), serde_json::Error> {
-    assert_eq!(Config::default().mascot_character, MascotCharacter::Santa);
+    assert_eq!(Config::default().mascot_character, MascotCharacter::Xiatiao);
     assert!(Config::default().mascot);
     assert!(!Config::default().mascot_break_reminder);
     let saved: Config = serde_json::from_str(r#"{"mascot":false,"mascotCharacter":"crab"}"#)?;
@@ -233,7 +233,7 @@ fn santa_is_enabled_by_default_without_replacing_saved_mascot_choices()
     let santa: Config = serde_json::from_str(r#"{"mascotCharacter":"santa"}"#)?;
     assert_eq!(santa.mascot_character, MascotCharacter::Santa);
     let older: Config = serde_json::from_str("{}")?;
-    assert_eq!(older.mascot_character, MascotCharacter::Santa);
+    assert_eq!(older.mascot_character, MascotCharacter::Xiatiao);
     assert!(older.mascot_always_visible);
     let quiet: Config = serde_json::from_str(r#"{"mascotAlwaysVisible":false}"#)?;
     assert!(!quiet.mascot_always_visible);
@@ -254,6 +254,20 @@ fn santa_is_enabled_by_default_without_replacing_saved_mascot_choices()
     let newer: Config = serde_json::from_str(r#"{"mascotCharacter":"owl"}"#)?;
     assert_eq!(newer.mascot_character, MascotCharacter::Santa);
     assert_eq!(serde_json::to_value(MascotCharacter::Cat)?, "cat");
+    Ok(())
+}
+
+#[test]
+fn flavormac_keeps_upstream_updates_opt_in() -> Result<(), serde_json::Error> {
+    let fresh = Config::default();
+    assert!(!fresh.check_updates && !fresh.auto_update);
+    for (check, install) in [(true, true), (true, false), (false, true), (false, false)] {
+        let saved: Config = serde_json::from_value(serde_json::json!({
+            "checkUpdates": check,
+            "autoUpdate": install
+        }))?;
+        assert_eq!((saved.check_updates, saved.auto_update), (check, install));
+    }
     Ok(())
 }
 
