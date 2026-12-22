@@ -1,5 +1,14 @@
 # Changelog / Cambios
 
+## 风味MAC · 0.1.46 Preview 1 · 2026-12-22
+
+[中文更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [English release notes](docs/flavor-mac/CHANGELOG.en.md) · [Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [Source](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
+
+- 可以从「下载」拖出文件，查看下载进度环和完成回弹。外设菜单显示支持设备的充电状态。
+- Drag files out of Downloads, follow progress on the icon and get a bounce on completion. See charging status for supported peripherals.
+
+## Upstream Muelle · 原版记录
+
 Each release lists its changes in English and in Spanish. The release workflow
 copies the section of the version being published into the GitHub release.
 

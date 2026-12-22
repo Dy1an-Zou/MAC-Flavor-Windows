@@ -6,7 +6,9 @@
 
 我们给 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) 加了点料，取名「风味MAC」。抬头看 AI 余量，低头从程序坞挑刚下载的文件。包装袋上那只猫也会跑到菜单栏上。
 
-> 这里展示的是本地改版。仓库保留上游代码，改版源码和安装包尚未发布。
+**[下载 Windows x64 预览版](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip)** · [更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [发布页和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [风味MAC 源码](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
+
+> **0.1.46 预览版 1** · 退出 Muelle，完整解压到新目录，运行 `muelle.exe`。这是未签名的社区版。已有用户请先看[更新和回退说明](docs/flavor-mac/CHANGELOG.zh-CN.md)，两版共用偏好设置。`main` 保留上游程序，改版在 `flavor-mac` 分支。
 
 ## 看剩余额度，省一道减法
 
@@ -19,7 +21,7 @@
   </picture>
 </p>
 
-耳机连上了没，点开蓝牙就知道。声音菜单里，扬声器和麦克风各有一根滑杆。鼠标和键盘的电量也放在一起了。
+耳机连上了没，点开蓝牙就知道。声音菜单里，扬声器和麦克风各有一根滑杆。鼠标和键盘的电量也放在一起了。支持的鼠标在充电时，旁边会亮起[绿色闪电](docs/flavor-mac/CHANGELOG.zh-CN.md)。
 
 <details>
 <summary>查看原图 · 浅色模式</summary>
@@ -47,7 +49,7 @@
 
 ## 刚下好的文件，离手最近
 
-点一下「下载」，最近下好的文件就沿着弧线展开，最多 15 项。最新的那个离鼠标最近。中途再点一下，它们就从当前位置顺着原路收回去。
+点一下「下载」，最近下好的文件就沿着弧线展开，最多 15 项。最新的那个离鼠标最近。**按住文件名或缩略图，就能直接拖到别的应用里。** 轻点打开，拖动时按 `Esc` 取消。
 
 <p align="center">
   <picture>
@@ -55,6 +57,8 @@
     <img src="docs/flavor-mac/downloads-zh.gif" width="325" alt="下载叠放沿弧线展开和收起，椒盐海报离程序坞最近，最上方可在文件资源管理器中打开">
   </picture>
 </p>
+
+下载时，图标上会出现进度环。浏览器没给出可靠的进度时，圆弧就转起来。文件下好，图标跳一下，再轻轻弹回原位。[查看进度环和充电提示](docs/flavor-mac/CHANGELOG.zh-CN.md)
 
 ## 本品内含虾条一只
 
