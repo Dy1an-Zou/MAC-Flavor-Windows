@@ -48,23 +48,36 @@ pub struct Window {
 }
 
 impl Window {
+    /// Providers and the cache keep usage; the UI shows the available balance.
+    pub fn remaining_percent(&self) -> u8 {
+        100u8.saturating_sub(self.used_percent)
+    }
+
     pub fn title(&self) -> String {
+        self.period(false)
+    }
+
+    /// Keep provider model names, and never call a 48-hour limit a week.
+    pub fn period(&self, chinese: bool) -> String {
         if let Some(label) = &self.label {
-            label.clone()
-        } else if self.minutes >= 25 * 24 * 60 {
-            "30 d".to_owned()
-        } else if self.minutes >= 2 * 24 * 60 {
-            "7 d".to_owned()
-        } else if self.minutes >= 60 {
-            format!("{} h", self.minutes / 60)
-        } else {
-            format!("{} min", self.minutes)
+            return label.clone();
         }
+        let (value, unit) = match self.minutes {
+            m if m >= 2 * 1440 && m % 1440 == 0 => (m / 1440, if chinese { "天" } else { "d" }),
+            m if m >= 60 && m % 60 == 0 => (m / 60, if chinese { "小时" } else { "h" }),
+            m => (m, if chinese { "分钟" } else { "min" }),
+        };
+        format!("{value} {unit}")
     }
 
     pub fn reset_text(&self) -> Option<String> {
+        let pattern = if crate::strings::language() == muelle_config::Language::Zh {
+            "%m月%d日 %H:%M"
+        } else {
+            "%d/%m %H:%M"
+        };
         self.resets_at
-            .map(|time| time.with_timezone(&Local).format("%d/%m %H:%M").to_string())
+            .map(|time| time.with_timezone(&Local).format(pattern).to_string())
     }
 }
 
@@ -92,7 +105,7 @@ impl Default for ProviderUsage {
 impl ProviderUsage {
     pub fn compact_text(&self) -> String {
         if let Some(window) = self.main_window() {
-            format!("{}%", window.used_percent)
+            format!("{}%", window.remaining_percent())
         } else {
             "—".to_owned()
         }
@@ -106,9 +119,24 @@ impl ProviderUsage {
             .filter(|_| weekly)
             .and_then(|_| self.windows.iter().skip(1).find(|w| w.minutes == 10_080));
         match week {
-            Some(week) => format!("{text} · {}%", week.used_percent),
+            Some(week) => format!("{text} · {}%", week.remaining_percent()),
             None => text,
         }
+    }
+
+    pub fn stale(&self) -> bool {
+        self.state == State::Unavailable
+            || (self.local_account.is_none() && self.age_minutes().is_some_and(|age| age > 5))
+    }
+
+    /// A failed refresh can retain the last valid reading within its window.
+    /// Mark it explicitly even before the detailed popup opens.
+    pub fn indicator_text(&self, weekly: bool) -> String {
+        let mut label = self.bar_text(weekly);
+        if self.stale() && self.main_window().is_some() {
+            label.insert(0, '≈');
+        }
+        label
     }
 
     pub fn main_window(&self) -> Option<&Window> {

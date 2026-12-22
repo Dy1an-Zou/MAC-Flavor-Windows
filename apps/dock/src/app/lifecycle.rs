@@ -40,7 +40,7 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+                EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
                 FindWindowW, GetMessageW, IDC_ARROW, KillTimer, LoadCursorW, MSG, PM_REMOVE,
                 PeekMessageW, PostMessageW, RegisterClassW, RegisterShellHookWindow,
@@ -319,6 +319,7 @@ pub fn run() -> Result<()> {
             entries: Vec::new(),
             icons: Visuals::new(input, ASSETS_READY)?,
             downloads: downloads_folder(),
+            download_shelf: Default::default(),
             bin_full: false,
             _bin_watch: BinWatch::register(input, BIN_CHANGED),
             _saver_watch: power::SaverWatch::new(input.0 as isize),
@@ -499,16 +500,11 @@ pub fn run() -> Result<()> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         MOVESIZE_HOOK.store(movesize_hook.0 as isize, Ordering::Relaxed);
-        // The hidden-icons flyout as soon as Windows creates or shows it,
-        // before it draws at the bottom of the screen (see
-        // `launcher::follow_hidden_icons`). The range includes
-        // EVENT_OBJECT_DESTROY, which `on_win_event` ignores. The range
-        // runs to EVENT_OBJECT_NAMECHANGE: Explorer reuses its tooltip
-        // window across hovers, changing its text (and place) without a
-        // fresh SHOW (issue #258).
+        // Dock Start uses create/show. Menu-bar status views are ours, so
+        // Explorer tooltip/name changes no longer need to wake this process.
         let show_hook = SetWinEventHook(
             EVENT_OBJECT_CREATE,
-            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_SHOW,
             None,
             Some(on_win_event),
             0,

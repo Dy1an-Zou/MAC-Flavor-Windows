@@ -1,5 +1,7 @@
-//! Promoted Windows notification icons. No taskbar reveal, injection or polling.
-//! Windows remains the visibility authority. UIA and registry access run off UI.
+//! Native icons and a per-Muelle visibility override. No taskbar reveal.
+//! All UIA, icon decoding and configuration writes happen on the worker.
+#[path = "tray/binding.rs"]
+mod binding;
 #[cfg(test)]
 #[path = "tray/fixture.rs"]
 mod fixture;
@@ -32,24 +34,135 @@ pub struct Icon {
     pub id: u64,
     pub name: String,
     pub image: Arc<IconImage>,
+    pub plate: [bool; 2],
+    pub actionable: bool,
+    pub on_bar: bool,
     png: Arc<[u8]>,
 }
 #[derive(Clone, Default)]
-pub struct Snapshot(Arc<Vec<Icon>>);
+pub struct Snapshot(Arc<Vec<Icon>>, Arc<Vec<Icon>>);
 impl Snapshot {
     pub fn icons(&self) -> &[Icon] {
         &self.0
     }
+    pub fn all(&self) -> &[Icon] {
+        &self.1
+    }
+    #[cfg(all(test, feature = "tray-lab"))]
+    pub(crate) fn native_artwork(&self) -> usize {
+        self.all()
+            .iter()
+            .filter(|v| decode(&v.png).is_some())
+            .count()
+    }
+    fn new(all: Vec<Icon>) -> Self {
+        Self(
+            Arc::new(all.iter().filter(|v| v.on_bar).cloned().collect()),
+            Arc::new(all),
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn sample(data: Vec<(u64, String, Arc<IconImage>, bool, bool)>) -> Self {
+        Self::new(
+            data.into_iter()
+                .map(|(id, name, image, on_bar, actionable)| Icon {
+                    id,
+                    name,
+                    plate: [contrast_plate(&image, false), contrast_plate(&image, true)],
+                    image,
+                    on_bar,
+                    actionable,
+                    png: Arc::from([]),
+                })
+                .collect(),
+        )
+    }
 }
 impl PartialEq for Snapshot {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || (self.0.is_empty() && other.0.is_empty())
+        Arc::ptr_eq(&self.1, &other.1) || (self.1.is_empty() && other.1.is_empty())
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    Activate,
+    Context,
+    DefaultAction,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    Pin(u64),
+    Hide(u64),
+    Move(u64, i8),
+    Reset,
+}
+
+impl Arrange {
+    fn change(self, layout: &mut muelle_config::TrayLayout, active: &[Icon]) {
+        match self {
+            Self::Reset => *layout = Default::default(),
+            Self::Pin(id) | Self::Hide(id) => {
+                if !active.iter().any(|v| v.id == id && v.actionable) {
+                    return;
+                }
+                let key = id.to_string();
+                layout.hidden.retain(|n| n != &key);
+                layout.pinned.retain(|n| n != &key);
+                if matches!(self, Self::Pin(_)) {
+                    layout.pinned.insert(0, key);
+                } else {
+                    layout.hidden.insert(0, key);
+                }
+            }
+            Self::Move(id, by) => {
+                let mut order = active
+                    .iter()
+                    .map(|icon| icon.id.to_string())
+                    .collect::<Vec<_>>();
+                let Some(index) = active.iter().position(|v| v.id == id) else {
+                    return;
+                };
+                let next = index
+                    .saturating_add_signed(isize::from(by))
+                    .min(order.len() - 1);
+                order.swap(index, next);
+                // Preserve relative preferences for temporarily disconnected icons.
+                let missing = layout
+                    .order
+                    .iter()
+                    .filter(|n| !order.contains(n))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                order.extend(missing);
+                layout.order = order;
+            }
+        }
+        layout.normalize();
+    }
+}
+/// Only a plate behind a very low-contrast monochrome icon. Do not recolor
+/// a product mark or its partially transparent edges.
+fn contrast_plate(image: &IconImage, light: bool) -> bool {
+    let mut total = 0;
+    let mut lost = 0;
+    for pixel in image.bgra.chunks_exact(4).filter(|p| p[3] >= 100) {
+        let bright =
+            (u32::from(pixel[2]) * 54 + u32::from(pixel[1]) * 183 + u32::from(pixel[0]) * 19)
+                / u32::from(pixel[3]);
+        total += 1;
+        if if light { bright > 194 } else { bright < 83 } {
+            lost += 1;
+        }
+    }
+    total > 0 && lost * 5 > total * 4
+}
 enum Command {
     Refresh,
-    Invoke(u64, bool),
+    SyncOverflow,
+    Arrange(Arrange),
+    Preferences(muelle_config::TrayLayout),
+    Invoke(u64, Gesture, String),
 }
 #[derive(Clone)]
 struct Signal {
@@ -67,9 +180,11 @@ impl Signal {
 }
 pub struct Watch {
     signal: Signal,
+    failed: Arc<AtomicBool>,
     snapshot: Arc<Mutex<Snapshot>>,
     target: Arc<AtomicIsize>,
     stopped: Arc<AtomicBool>,
+    last: std::cell::Cell<Option<(u64, Instant)>>,
 }
 impl Watch {
     pub fn new(hwnd: isize, message: u32) -> Option<Self> {
@@ -87,6 +202,8 @@ impl Watch {
         let events = signal.clone();
         let requeue = signal.clone();
         let pending = signal.pending.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let failure = failed.clone();
         std::thread::Builder::new()
             .name("tray-icons".into())
             .spawn(move || {
@@ -96,6 +213,11 @@ impl Watch {
                     return;
                 }
                 if let Ok(mut client) = native::Client::new(events) {
+                    let mut layout = muelle_config::load(&muelle_config::default_path())
+                        .ok()
+                        .flatten()
+                        .map(|v| v.menu_bar_tray)
+                        .unwrap_or_default();
                     let mut live_buttons: HashMap<u64, native::Button> = HashMap::new();
                     let mut last_scan = Instant::now() - Duration::from_secs(1);
                     let mut retry = None;
@@ -124,7 +246,12 @@ impl Watch {
                                 match receiver
                                     .recv_timeout(until.saturating_duration_since(Instant::now()))
                                 {
-                                    Ok(next @ Command::Invoke(_, _)) => {
+                                    Ok(
+                                        next @ (Command::Invoke(..)
+                                        | Command::SyncOverflow
+                                        | Command::Arrange(_)
+                                        | Command::Preferences(_)),
+                                    ) => {
                                         command = next;
                                         deferred_refresh = true;
                                         break;
@@ -141,10 +268,12 @@ impl Watch {
                         // Fast path: invoke the live bound button immediately without
                         // paying for a full registry + EnumWindows + UIA rescan while
                         // the user's click foreground right is still active (#239).
-                        if let Command::Invoke(id, context) = command
+                        if let Command::Invoke(id, context, ref expected) = command
                             && let Some(button) = live_buttons.get(&id)
                         {
-                            if native::Client::invoke(button, context).is_ok() {
+                            if button.name == *expected
+                                && native::Client::invoke(button, context).is_ok()
+                            {
                                 if deferred_refresh {
                                     requeue.refresh();
                                 }
@@ -152,13 +281,42 @@ impl Watch {
                             }
                             live_buttons.remove(&id);
                         }
+                        let skipped = matches!(command, Command::Invoke(..))
+                            || (matches!(command, Command::SyncOverflow)
+                                && client.sync_overflow().is_err());
+                        if skipped {
+                            // The invocation could already have reached a slow provider.
+                            // Refresh but never repeat an action after an ambiguous result.
+                            failure.store(true, Ordering::Release);
+                        }
+                        let old = output.lock().map(|s| s.clone()).unwrap_or_default();
+                        match &command {
+                            Command::Arrange(op) => {
+                                let result = muelle_config::update(
+                                    &muelle_config::default_path(),
+                                    |current| {
+                                        let mut current = current.unwrap_or_default();
+                                        op.change(&mut current.menu_bar_tray, old.all());
+                                        Ok(current)
+                                    },
+                                );
+                                if let Ok(config) = result {
+                                    layout = config.menu_bar_tray;
+                                } else {
+                                    crate::shell_work::notify_not_started();
+                                }
+                            }
+                            Command::Preferences(next) => {
+                                if layout == *next && !deferred_refresh {
+                                    continue;
+                                }
+                                layout = next.clone();
+                            }
+                            _ => {}
+                        }
                         let records = registry::records();
                         let owners = registry::owners(&records);
-                        let buttons = if records.is_empty() {
-                            Vec::new()
-                        } else {
-                            client.buttons().unwrap_or_default()
-                        };
+                        let buttons = client.buttons().unwrap_or_default();
                         // Retry only a failed attachment (startup/Explorer restart).
                         // An attached, idle tray blocks on events without polling.
                         retry = if !records.is_empty() && !client.connected() {
@@ -168,79 +326,24 @@ impl Watch {
                         } else {
                             None
                         };
-                        let old = output.lock().map(|s| s.clone()).unwrap_or_default();
-                        let locations: Vec<_> = records
+                        let locations: HashMap<_, _> = records
                             .iter()
                             .filter_map(|r| registry::location(r, &owners).map(|rect| (r.id, rect)))
                             .collect();
-                        let mut next_buttons = HashMap::new();
-                        let mut icons = Vec::new();
-                        for record in records {
-                            let Some((_, rect)) = locations.iter().find(|(id, _)| *id == record.id)
-                            else {
-                                continue;
-                            };
-                            let mut matches =
-                                buttons.iter().filter(|b| native::contains(b.rect, *rect));
-                            let Some(button) = matches.next() else {
-                                continue;
-                            };
-                            if matches.next().is_some() {
-                                continue;
-                            }
-                            // Never paint two cached records for one live button or
-                            // guess which app to activate when identities disagree.
-                            if locations
-                                .iter()
-                                .filter(|(_, r)| native::contains(button.rect, *r))
-                                .count()
-                                != 1
-                            {
-                                continue;
-                            }
-                            next_buttons.insert(record.id, button.clone());
-                            if let Command::Invoke(id, context) = command
-                                && id == record.id
-                                && let Err(error) = native::Client::invoke(button, context)
-                            {
-                                muelle_shell::log::line(&format!(
-                                    "bandeja: acción no disponible ({:?})",
-                                    error.code()
-                                ));
-                            }
-                            let Some(png) = registry::snapshot(record.id) else {
-                                continue;
-                            };
-                            let previous = old
-                                .icons()
-                                .iter()
-                                .find(|i| i.id == record.id && i.png.as_ref() == png);
-                            let image = previous
-                                .map(|i| i.image.clone())
-                                .or_else(|| decode(&png).map(Arc::new));
-                            let Some(image) = image else {
-                                continue;
-                            };
-                            icons.push((
-                                rect.left,
-                                Icon {
-                                    id: record.id,
-                                    name: button.name.clone(),
-                                    image,
-                                    png: previous.map_or_else(|| Arc::from(png), |i| i.png.clone()),
-                                },
-                            ));
-                        }
+                        let (icons, next_buttons) =
+                            collect_icons(buttons, &records, &locations, &layout, &old);
                         live_buttons = next_buttons;
-                        icons.sort_by_key(|(left, _)| *left);
-                        let icons: Vec<_> = icons.into_iter().map(|(_, i)| i).collect();
-                        let changed = icons.len() != old.icons().len()
-                            || icons.iter().zip(old.icons()).any(|(a, b)| {
-                                a.id != b.id || a.name != b.name || !Arc::ptr_eq(&a.image, &b.image)
+                        let changed = icons.len() != old.all().len()
+                            || icons.iter().zip(old.all()).any(|(a, b)| {
+                                a.id != b.id
+                                    || a.on_bar != b.on_bar
+                                    || a.actionable != b.actionable
+                                    || a.name != b.name
+                                    || !Arc::ptr_eq(&a.image, &b.image)
                             });
-                        if changed {
+                        if changed || skipped {
                             if let Ok(mut state) = output.lock() {
-                                *state = Snapshot(Arc::new(icons));
+                                *state = Snapshot::new(icons);
                             }
                             let hwnd = window.load(Ordering::Acquire);
                             if hwnd != 0 {
@@ -268,9 +371,11 @@ impl Watch {
             .ok()?;
         let watch = Self {
             signal,
+            failed,
             snapshot,
             target,
             stopped,
+            last: std::cell::Cell::new(None),
         };
         watch.refresh();
         Some(watch)
@@ -281,7 +386,47 @@ impl Watch {
     pub fn refresh(&self) {
         self.signal.refresh();
     }
-    pub fn invoke(&self, id: u64, context: bool) {
+    pub fn sync_overflow(&self) -> bool {
+        self.signal.sender.try_send(Command::SyncOverflow).is_ok()
+    }
+    pub fn take_failed(&self) -> bool {
+        self.failed.swap(false, Ordering::AcqRel)
+    }
+    pub fn preferences(&self, layout: &muelle_config::TrayLayout) {
+        let _ = self
+            .signal
+            .sender
+            .try_send(Command::Preferences(layout.clone()));
+    }
+    pub fn arrange(&self, op: Arrange) -> bool {
+        self.signal.sender.try_send(Command::Arrange(op)).is_ok()
+    }
+    pub fn invoke(&self, id: u64, context: bool) -> bool {
+        let Some(name) = self
+            .snapshot()
+            .all()
+            .iter()
+            .find(|v| v.id == id && v.actionable)
+            .map(|v| v.name.clone())
+        else {
+            self.refresh();
+            return false;
+        };
+        let now = Instant::now();
+        let previous = self.last.replace((!context).then_some((id, now)));
+        let deadline = Duration::from_millis(unsafe {
+            windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+        } as u64);
+        let gesture = if context {
+            Gesture::Context
+        } else if previous
+            .is_some_and(|(key, when)| id == key && now.duration_since(when) <= deadline)
+        {
+            self.last.set(None);
+            Gesture::DefaultAction
+        } else {
+            Gesture::Activate
+        };
         // Grant foreground permission synchronously while the click event is
         // still the system's last input, before dispatching to the UIA worker
         // thread (#206, #239).
@@ -289,7 +434,10 @@ impl Watch {
         unsafe {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
-        let _ = self.signal.sender.try_send(Command::Invoke(id, context));
+        self.signal
+            .sender
+            .try_send(Command::Invoke(id, gesture, name))
+            .is_ok()
     }
 }
 impl Drop for Watch {
@@ -301,7 +449,105 @@ impl Drop for Watch {
     }
 }
 
+fn collect_icons(
+    buttons: Vec<native::Button>,
+    records: &[registry::Record],
+    locations: &HashMap<u64, windows::Win32::Foundation::RECT>,
+    layout: &muelle_config::TrayLayout,
+    old: &Snapshot,
+) -> (Vec<Icon>, HashMap<u64, native::Button>) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use windows::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
+    let info = buttons
+        .iter()
+        .map(|b| binding::ButtonInfo {
+            name: &b.name,
+            rect: b.rect,
+            overflow: b.overflow,
+        })
+        .collect::<Vec<_>>();
+    let artwork = binding::pair(&info, records, locations);
+    let mut live = HashMap::new();
+    let mut icons = Vec::new();
+    let mut generic = None;
+    for (button, index) in buttons.into_iter().zip(artwork) {
+        // After NIM_DELETE the closed XAML fragment can outlive the icon.
+        // Never expose a cached offscreen control with no live Shell identity.
+        if button.name.is_empty() || (button.overflow && index.is_none()) {
+            continue;
+        }
+        let record = index.map(|j| &records[j]);
+        let id = match record {
+            Some(r) => r.id,
+            // A provider may appear before its PNG or Shell key. Retain a live,
+            // named action without borrowing another program's identity.
+            None => {
+                let mut hasher = DefaultHasher::new();
+                ("tray-provider", &button.name, button.overflow).hash(&mut hasher);
+                let mut key = hasher.finish();
+                while records.iter().any(|r| r.id == key) || live.contains_key(&key) {
+                    key = key.wrapping_add(1);
+                }
+                key
+            }
+        };
+        let png = record
+            .and_then(|r| registry::snapshot(r.id))
+            .unwrap_or_default();
+        let previous = old
+            .all()
+            .iter()
+            .find(|i| i.id == id && i.png.as_ref() == png);
+        let image = previous
+            .map(|i| i.image.clone())
+            .or_else(|| decode(&png).map(Arc::new))
+            .or_else(|| {
+                if generic.is_none() {
+                    // SAFETY: IDI_APPLICATION is shared and owned by the system.
+                    generic = unsafe { LoadIconW(None, IDI_APPLICATION) }
+                        .ok()
+                        .and_then(muelle_shell::icons::icon_image)
+                        .map(Arc::new);
+                }
+                generic.clone()
+            });
+        let Some(image) = image else { continue };
+        let key = id.to_string();
+        let on_bar = (!button.overflow
+            && record.is_some_and(|r| r.promoted != Some(false))
+            && !layout.hidden.contains(&key))
+            || layout.pinned.contains(&key);
+        let icon = Icon {
+            id,
+            on_bar,
+            name: button.name.clone(),
+            actionable: true,
+            plate: previous.map_or_else(
+                || [contrast_plate(&image, false), contrast_plate(&image, true)],
+                |icon| icon.plate,
+            ),
+            image,
+            png: previous.map_or_else(|| Arc::from(png), |i| i.png.clone()),
+        };
+        icons.push(icon);
+        live.insert(id, button);
+    }
+    // Stable sort keeps the provider order for icons the user has not moved.
+    icons.sort_by_key(|icon| {
+        let key = icon.id.to_string();
+        layout
+            .order
+            .iter()
+            .position(|v| v == &key)
+            .unwrap_or(usize::MAX)
+    });
+    (icons, live)
+}
+
 fn decode(bytes: &[u8]) -> Option<IconImage> {
+    if bytes.is_empty() {
+        return None;
+    }
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_limits(png::Limits { bytes: 1024 * 1024 });
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -346,6 +592,30 @@ fn decode(bytes: &[u8]) -> Option<IconImage> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tray_preferences_keep_large_ids_and_never_promote_an_ambiguous_button() {
+        let big = u64::MAX - 1;
+        let mark = Arc::new(IconImage {
+            width: 1,
+            height: 1,
+            bgra: vec![0, 0, 0, 255],
+        });
+        let data = Snapshot::sample(vec![
+            (big, "App".into(), mark.clone(), true, true),
+            (123, "Shared".into(), mark, false, false),
+        ]);
+        assert_eq!(data.icons()[0].plate, [true, false]);
+        let mut prefs = muelle_config::TrayLayout::default();
+        Arrange::Pin(123).change(&mut prefs, data.all());
+        assert!(prefs.pinned.is_empty());
+        Arrange::Hide(big).change(&mut prefs, data.all());
+        assert_eq!(prefs.hidden, [big.to_string()]);
+        Arrange::Pin(big).change(&mut prefs, data.all());
+        assert!(prefs.hidden.is_empty());
+        assert_eq!(prefs.pinned, [big.to_string()]);
+        Arrange::Move(big, 1).change(&mut prefs, data.all());
+        assert_eq!(prefs.order, ["123".into(), big.to_string()]);
+    }
     #[test]
     fn empty_snapshots_do_not_force_menu_bar_redraws() {
         assert!(Snapshot::default() == Snapshot::default());

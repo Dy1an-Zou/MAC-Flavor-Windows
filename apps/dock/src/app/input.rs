@@ -265,8 +265,8 @@ impl App {
         self.folder_stack_was_open = self
             .folder_stack
             .as_ref()
+            .filter(|view| !view.closing())
             .map(|view| view.root_folder.clone());
-        self.close_folder_stack();
         let Some(at) = self.pointer_at_click()? else {
             return Ok(());
         };
@@ -275,6 +275,12 @@ impl App {
         };
         let draggable = self.is_draggable(entry);
         self.press = entry.id.clone().map(|id| Press { id, at, draggable });
+        if self.folder_stack.as_ref().is_some_and(|view| {
+            view.dock != self.input || entry.id.as_deref() != Some(view.root_folder.as_str())
+        }) {
+            self.folder_stack_was_open = None;
+            self.close_folder_stack();
+        }
         if self.press.is_some() {
             // Capture is best effort: this non-activating window also polls
             // until release, including when the pointer leaves the dock.
@@ -365,14 +371,15 @@ impl App {
             Role::Start => Some(self.open_start(self.start_anchor())),
             Role::Window => window_of(&id).and_then(|hwnd| self.activating(vec![hwnd])),
             Role::Shortcuts => self.folder_menu(id)?,
-            Role::PinnedFolder => {
+            Role::Trash => Some(Outside::Open(id)),
+            Role::PinnedFolder | Role::Folder => {
                 if folder_was_open.as_deref() != Some(id.as_str()) {
-                    self.open_folder_stack(&id)?
+                    self.open_stack_on(self.input, role, &id)?
                 } else {
+                    self.dismiss_stack()?;
                     None
                 }
             }
-            Role::Folder | Role::Trash => Some(Outside::Open(id)),
             Role::Separator => None,
         })
     }

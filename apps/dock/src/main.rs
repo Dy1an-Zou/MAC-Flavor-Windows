@@ -3,6 +3,7 @@
 //! Usage:
 //! - `muelle`                     starts or recovers the dock
 //! - `muelle --quit`              closes the running dock
+//! - `muelle --panel downloads|accessories show|hide|toggle|visible`
 //! - `muelle --restore`           restores the Windows taskbar
 //! - `muelle --autostart on|off`  enables or disables startup with Windows
 //! - `muelle --guard <pid>`       internal watchdog process
@@ -83,6 +84,7 @@ fn main() -> Result<()> {
         .as_slice()
     {
         [] => run_dock(false),
+        ["--panel", name, operation] => app::panels::request(name, operation),
         [claude::REMOVE_FLAG] => {
             claude::remove_settings();
             Ok(())

@@ -180,7 +180,7 @@ impl DockMirror {
         place(self.input, input_zone, visible)
     }
 
-    pub(super) fn render(&mut self) -> Result<()> {
+    fn render(&mut self, download: Option<(&str, f32)>) -> Result<()> {
         let on_screen = self.on_screen();
         let Some(stage) = &mut self.stage else {
             return Ok(());
@@ -197,8 +197,13 @@ impl DockMirror {
             .then(|| state.icon_at(&stage.layout, self.cursor, stage.gap))
             .flatten()
             .filter(|&i| i < entries_len);
-        let lifts = vec![0.0; entries_len];
-        let at_rest = self.amount.value == 0.0;
+        let mut lifts = vec![0.0; entries_len];
+        if let Some((id, elapsed)) = download
+            && let Some(i) = super::feedback::download_slot(&stage.key.entries, Some(id))
+        {
+            lifts[i] = super::feedback::download_lift(elapsed, stage.icon * super::BOUNCE_HEIGHT);
+        }
+        let at_rest = self.amount.value == 0.0 && download.is_none();
         stage.scene.apply(&Frame {
             state: &state,
             hovered: self.hovered,
@@ -465,7 +470,7 @@ impl App {
                 }
             })
             .collect();
-        let scene = Scene::build(
+        let mut scene = Scene::build(
             &self.gfx,
             &SceneInput {
                 layout: &dock,
@@ -477,6 +482,8 @@ impl App {
                 remove_label: self.remove_label.as_ref(),
             },
         )?;
+        let slot = super::feedback::download_slot(&key.entries, self.downloads.as_deref());
+        scene.set_download(&self.gfx, slot.zip(self.download_progress()))?;
         let enter = px(ENTER_HALO);
         let leave = px(LEAVE_HALO);
         let stage = Stage {
@@ -527,7 +534,7 @@ impl App {
         mirror.stage = Some(stage);
         mirror.fullscreen = tracker::foreground_is_fullscreen(screen);
         mirror.place_windows()?;
-        mirror.render()?;
+        mirror.render(None)?;
         if let Some(appbar) = &mut mirror.appbar {
             let side = match edge {
                 DockEdge::Bottom => Edge::Bottom,
@@ -540,8 +547,13 @@ impl App {
     }
 
     pub(super) fn render_dock_mirrors(&mut self) -> Result<()> {
+        let hop = self.downloads.as_deref().and_then(|id| {
+            self.bounces
+                .get(id)
+                .map(|b| (id, b.start.elapsed().as_secs_f32()))
+        });
         for mirror in &mut self.dock_mirrors {
-            mirror.render()?;
+            mirror.render(hop)?;
         }
         Ok(())
     }
@@ -643,7 +655,7 @@ impl App {
         if !was_hovering {
             mirror.place_windows()?;
         }
-        mirror.render()?;
+        mirror.render(None)?;
         self.last_frame = Instant::now();
         Ok(())
     }
@@ -659,7 +671,7 @@ impl App {
         mirror.hovering = false;
         mirror.amount.target = 0.0;
         mirror.place_windows()?;
-        mirror.render()?;
+        mirror.render(None)?;
         self.last_frame = Instant::now();
         if self.config.hides_automatically() {
             // SAFETY: Timer on the main Dock's window, whose expiry decides
@@ -711,9 +723,8 @@ impl App {
             Role::App => self.click_app_on(id, Some(screen)),
             Role::Start => Some(self.open_start(self.mirror_start_anchor(hwnd))),
             Role::Window => window_of(&id).and_then(|w| self.activating(vec![w])),
-            Role::Folder | Role::PinnedFolder | Role::Trash | Role::Shortcuts => {
-                Some(Outside::Open(id))
-            }
+            Role::Folder | Role::PinnedFolder => self.open_stack_on(hwnd, role, &id)?,
+            Role::Trash | Role::Shortcuts => Some(Outside::Open(id)),
             Role::Separator => None,
             Role::Group => {
                 let member = entry

@@ -307,7 +307,9 @@ impl App {
         };
         display
             .filter(|display| display.screen == screen)
-            .map_or(0, |display| MenuBar::strip_height(display.scale))
+            .map_or(0, |display| {
+                MenuBar::strip_height(display.scale, self.config.menu_bar_layout.height)
+            })
     }
 
     pub(super) fn dock_monitor(&self) -> Option<Monitor> {

@@ -10,6 +10,7 @@ fn mount(fixture: &mut Fixture) -> Result<Place> {
     let app = &mut fixture.app;
     app.config.mascot = true;
     app.config.mascot_always_visible = true;
+    app.config.mascot_character = crate::mascot::Character::Xiatiao;
     let place = Place::Bar {
         left: -32000,
         right: -31500,
@@ -33,7 +34,81 @@ fn mount(fixture: &mut Fixture) -> Result<Place> {
 }
 
 #[test]
-#[ignore = "Owned offscreen windows only; no keyboard, pointer, taskbar, settings or location changes"]
+#[cfg_attr(not(feature = "motion-lab"),ignore = "Offscreen companion route change")]
+fn native_disjoint_gap_ends_the_visit_instead_of_crossing_the_module() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    mount(&mut fixture)?;
+    let app = &mut fixture.app;
+    let now=Instant::now();
+    assert!(app.reuse_companion(Place::Bar {left:-31000,right:-30400,top:-32000,bottom:-31972},1.)?);
+    assert!(!app.companion.on_bar);
+    assert!(app.companion.next_trip.is_some_and(|t|t>=now+TRIP_EVERY));
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Only the fixture's offscreen windows, private timer and compositor"
+)]
+fn native_timer_cannot_finish_a_walk_and_menus_do_not_restart_it() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let place = mount(&mut fixture)?;
+    let app = &mut fixture.app;
+    let now = Instant::now();
+    // Exercise the real scheduler with an early timer, not an artificial
+    // final pose. A menu can interrupt the wait on either side of a tick.
+    let view = app.companion.view.as_mut().unwrap();
+    assert_eq!(
+        view.advance(&app.gfx)?,
+        Next::Wait(Duration::from_millis(500))
+    );
+    let Next::Wait(walk) = view.advance(&app.gfx)? else {
+        panic!("expected walk")
+    };
+    assert!(walk >= Duration::from_secs(1));
+    app.companion.due = Some(now);
+    app.advance_companion_if_due()?;
+    assert_eq!(
+        app.companion.due,
+        Some(now),
+        "timer skipped the end of the walk"
+    );
+    assert!(app.companion.view.as_ref().unwrap().waiting_for_animation());
+    app.companion_animation_done()?;
+    assert_eq!(
+        app.companion.due,
+        Some(now),
+        "a stale wakeup advanced the script"
+    );
+    app.menu_open = true;
+    app.sync_companion();
+    assert!(
+        app.companion
+            .view
+            .as_ref()
+            .is_some_and(Companion::is_paused)
+    );
+    app.advance_companion_if_due()?;
+    app.menu_open = false;
+    assert!(app.reuse_companion(place, 1.)?);
+    assert!(app.companion.view.as_ref().unwrap().waiting_for_animation());
+    app.advance_companion_if_due()?;
+    assert!(app.companion.view.as_ref().unwrap().waiting_for_animation());
+    app.suspend_companion();
+    app.companion_animation_done()?;
+    assert!(app.companion.view.is_none());
+    assert!(app.companion.due.is_none());
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Owned offscreen windows only; no keyboard, pointer, taskbar, settings or location changes"
+)]
 fn native_switcher_freezes_deadlines_ignores_queued_ticks_and_resumes_the_remaining_time()
 -> Result<()> {
     let _queue = queue()?;
@@ -94,7 +169,10 @@ fn native_switcher_freezes_deadlines_ignores_queued_ticks_and_resumes_the_remain
 }
 
 #[test]
-#[ignore = "Owned offscreen windows only; no real switcher, focus or system preferences"]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Owned offscreen windows only; no real switcher, focus or system preferences"
+)]
 fn native_paused_mascot_waits_for_bar_space_and_disposes_on_opt_out() -> Result<()> {
     let _queue = queue()?;
     let mut fixture = Fixture::new()?;

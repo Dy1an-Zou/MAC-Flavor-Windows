@@ -34,6 +34,14 @@ impl MusicKeyboard {
             Some(Self { owner, previous })
         }
     }
+    pub(super) fn origin(&self) -> (HWND, HWND) {
+        (self.owner, self.previous)
+    }
+    pub(super) fn inherit_origin(&mut self, (owner, previous): (HWND, HWND)) {
+        if self.previous == owner {
+            self.previous = previous;
+        }
+    }
     pub(super) fn owns_focus(&self) -> bool {
         unsafe { GetForegroundWindow() == self.owner }
     }
@@ -85,8 +93,25 @@ impl MenuBar {
         }
     }
 
+    pub(super) fn focus_status(&mut self) {
+        if self.visible
+            && self.panel == Some(Island::Status)
+            && self.panel_span.width() > 0.
+            && !self
+                .keyboard
+                .as_ref()
+                .is_some_and(MusicKeyboard::owns_focus)
+        {
+            self.keyboard = MusicKeyboard::acquire(self.hwnd);
+        }
+    }
+
     pub(super) fn release_music_if_hidden(&mut self) {
-        if !self.music_shown() {
+        if !self.music_shown()
+            && !(self.panel == Some(Island::Status)
+                && self.visible
+                && (!self.auto_hide || self.revealed))
+        {
             self.keyboard = None;
         }
     }
@@ -103,6 +128,12 @@ impl MenuBar {
     }
 
     pub fn music_key(&mut self, gfx: &Gfx, key: u16, repeated: bool) -> Result<()> {
+        if self.panel == Some(Island::Status) {
+            if repeated && matches!(key, 0x0d | 0x20 | 0x1b) {
+                return Ok(());
+            }
+            return self.status_event(gfx, super::StatusEvent::Key(key));
+        }
         if !self.music_shown()
             || !self
                 .keyboard
@@ -200,6 +231,9 @@ impl MenuBar {
     }
 
     pub fn music_char(&mut self, gfx: &Gfx, unit: u16) -> Result<()> {
+        if self.panel == Some(super::Island::Status) {
+            return self.status_event(gfx, super::StatusEvent::Char(unit));
+        }
         if !self.music_shown()
             || !self.library_open
             || !self

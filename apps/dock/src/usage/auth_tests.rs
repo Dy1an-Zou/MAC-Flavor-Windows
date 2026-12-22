@@ -175,7 +175,7 @@ fn claude_authenticated_quota_fetch_preserves_zero_and_does_not_rewrite_session(
     )])?;
     let fetched = fetch_claude_at(&client()?, &auth.0, &server.endpoint);
     assert!(fetched.state == State::Ready);
-    assert_eq!(fetched.compact_text(), "0%");
+    assert_eq!(fetched.compact_text(), "100%");
     assert_eq!(fetched.windows[1].used_percent, 93);
     assert!(
         fetched
@@ -223,7 +223,7 @@ fn gemini_does_not_discard_a_token_with_thirty_seconds_remaining() -> anyhow::Re
         &format!("{}/v1internal", server.endpoint),
     );
     assert!(usage.state == State::Ready);
-    assert_eq!(usage.compact_text(), "40%");
+    assert_eq!(usage.compact_text(), "60%");
     let requests = server.requests()?;
     assert_eq!(requests.len(), 2);
     assert!(requests[1].contains("\"project\":\"fixture-project\""));
@@ -323,7 +323,7 @@ fn gemini_keeps_one_quota_source_and_does_not_reuse_the_other_clients_cache() {
     monitor.record_active(clients);
     assert_eq!(
         monitor.snapshot().get(Provider::Gemini).compact_text(),
-        "40%"
+        "60%"
     );
     clients.antigravity = true;
     monitor.record_active(clients);

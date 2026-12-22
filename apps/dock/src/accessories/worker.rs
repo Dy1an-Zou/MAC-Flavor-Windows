@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use muelle_shell::accessories::{Endpoint, Kind, Snapshot, State, assemble};
+use muelle_shell::accessories::{Endpoint, Kind, Snapshot, State, WirelessDevice, assemble};
 use windows::{
     Devices::Enumeration::{
         DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher,
@@ -189,7 +189,14 @@ fn watch(
 ) -> Result<Watch> {
     let origin = Origin { source, generation };
     let props: IIterable<HSTRING> = match source {
-        Source::Endpoint => vec![AEP_CONTAINER, AEP_ADDRESS, CONNECTED, CATEGORY, BATTERY],
+        Source::Endpoint => vec![
+            AEP_CONTAINER,
+            AEP_ADDRESS,
+            CONNECTED,
+            CATEGORY,
+            BATTERY,
+            "System.Devices.BatteryPlusChargingText",
+        ],
         Source::Node => vec![CONTAINER, BATTERY, PRESENT, BT_ADDRESS],
         Source::Usb => vec![CONTAINER],
     }
@@ -265,7 +272,7 @@ fn watch(
     Ok(watch)
 }
 
-fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
+pub(crate) fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
     info.Properties()
         .ok()?
         .Lookup(&HSTRING::from(name))
@@ -273,12 +280,12 @@ fn property(info: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
         .cast()
         .ok()
 }
-fn container(info: &DeviceInformation, name: &str) -> Option<String> {
+pub(crate) fn container(info: &DeviceInformation, name: &str) -> Option<String> {
     let id = property(info, name)?.GetGuid().ok()?;
     (id != windows::core::GUID::zeroed()).then(|| format!("{id:?}"))
 }
 
-fn battery_percent(info: &DeviceInformation) -> Option<u8> {
+pub(crate) fn battery_percent(info: &DeviceInformation) -> Option<u8> {
     let value = property(info, BATTERY)?;
     let raw = value
         .GetUInt8()
@@ -432,7 +439,53 @@ fn resolve_battery_levels(
     levels
 }
 
+pub(crate) fn wireless(info: &DeviceInformation, paired: bool) -> Option<WirelessDevice> {
+    let id = info.Id().ok()?.to_string();
+    let name: String = info
+        .Name()
+        .ok()?
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    if id.is_empty() || id.len() > 512 || name.trim().is_empty() {
+        return None;
+    }
+    let mut cats = Array::<HSTRING>::new();
+    if let Some(c) = property(info, CATEGORY) {
+        let _ = c.GetStringArray(&mut cats);
+    }
+    let cats: Vec<_> = cats.iter().map(ToString::to_string).collect();
+    let controller = cats
+        .iter()
+        .any(|s| s.contains("Game") || s.contains("Joystick"));
+    let kind = Kind::from_categories(&cats);
+    Some(WirelessDevice {
+        container: container(info, AEP_CONTAINER).unwrap_or_else(|| id.clone()),
+        id,
+        name,
+        kind,
+        controller,
+        paired,
+        can_pair: !paired && info.Pairing().and_then(|p| p.CanPair()).unwrap_or(false),
+        connected: property(info, CONNECTED).and_then(|p| p.GetBoolean().ok()),
+        percent: battery_percent(info),
+        audio_action: None,
+        battery_status: property(info, "System.Devices.BatteryPlusChargingText")
+            .and_then(|v| v.GetString().ok())
+            .map(|s| {
+                s.to_string()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.trim().is_empty()),
+    })
+}
 fn snapshot(
+    complete: bool,
     endpoints: &BTreeMap<String, DeviceInformation>,
     nodes: &BTreeMap<String, DeviceInformation>,
     usb: &usb::Sources,
@@ -456,34 +509,18 @@ fn snapshot(
     }
     let mut found = Vec::new();
     let mut endpoint_addresses: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut paired_rows = Vec::new();
     for info in endpoints.values() {
-        let mut categories = Array::<HSTRING>::new();
-        if let Some(value) = property(info, CATEGORY) {
-            let _ = value.GetStringArray(&mut categories);
-        }
-        let Some(kind) = Kind::from_categories(
-            &categories
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
-        ) else {
+        let Some(row) = wireless(info, true) else {
             continue;
         };
-        let id = container(info, AEP_CONTAINER)
-            .unwrap_or_else(|| info.Id().map(|id| id.to_string()).unwrap_or_default());
-        let Ok(name) = info.Name() else {
-            continue;
-        };
-        let name: String = name
-            .to_string()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(120)
-            .collect();
-        if id.is_empty() || id.len() > 512 || name.is_empty() {
-            continue;
-        }
-        let connected = property(info, CONNECTED).and_then(|value| value.GetBoolean().ok());
+        let kind = row.kind;
+        paired_rows.push(row);
+        let Some(kind) = kind else { continue };
+        let row = &paired_rows[paired_rows.len() - 1];
+        let id = row.container.clone();
+        let name = row.name.clone();
+        let connected = row.connected;
         let address = property(info, AEP_ADDRESS)
             .and_then(|value| value.GetString().ok())
             .and_then(|raw| normalize_bt_address(&raw.to_string()));
@@ -494,7 +531,7 @@ fn snapshot(
                     entry.push(addr.clone());
                 }
             }
-            if let Some(percent) = battery_percent(info) {
+            if let Some(percent) = row.percent {
                 readings.push(BatteryReading {
                     container: Some(id.clone()),
                     address,
@@ -534,7 +571,18 @@ fn snapshot(
             device.active_audio = device.kind == Kind::Headset && device.id == active;
         }
     }
+    // Share only cached Windows endpoint values. No active discovery, device
+    // connections, or per-device permission probes in this long-lived reader.
+    let paired = if complete || !paired_rows.is_empty() {
+        let mut list = paired_rows;
+        list.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.cmp(&b.name)));
+        list.truncate(muelle_shell::accessories::MAX_DEVICES * 2);
+        Some(list)
+    } else {
+        None
+    };
     Ok(Snapshot {
+        paired,
         state: State::Ready,
         devices,
         received_at: Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()),
@@ -575,6 +623,7 @@ pub fn run(visibility: Option<&str>) -> Result<()> {
     let mut deadline = Some(Instant::now() + Duration::from_millis(120));
     let mut busy = true;
     let mut last: Option<Snapshot> = None;
+    let mut complete = false;
     loop {
         ensure!(
             !full.load(Ordering::Acquire),
@@ -617,7 +666,7 @@ pub fn run(visibility: Option<&str>) -> Result<()> {
             deadline = None;
             // Publish healthy sources independently; an unavailable Bluetooth
             // enumerator must never suppress a valid USB mouse reading.
-            let mut current = snapshot(&endpoints, &nodes, &usb)?;
+            let mut current = snapshot(complete, &endpoints, &nodes, &usb)?;
             if let Some(previous) = &last
                 && current.devices == previous.devices
             {
@@ -632,6 +681,9 @@ pub fn run(visibility: Option<&str>) -> Result<()> {
             continue;
         }
         if matches!(event, Event::Visibility) {
+            if visibility.as_ref().is_none_or(visibility::Watch::active) {
+                usb.refresh_power(Instant::now());
+            }
             continue;
         }
         if !busy {
@@ -701,17 +753,69 @@ pub fn run(visibility: Option<&str>) -> Result<()> {
                 })
                 .remove(&update.Id()?.to_string());
             }
-            Event::Complete(_) => {}
+            Event::Complete(origin) => {
+                if origin.source == Source::Endpoint {
+                    complete = true;
+                }
+            }
             Event::Stopped(origin) => {
                 discovery.stopped(origin)?;
                 match origin.source {
-                    Source::Endpoint => endpoints.clear(),
+                    Source::Endpoint => {
+                        complete = false;
+                        endpoints.clear();
+                    }
                     Source::Node => nodes.clear(),
                     Source::Usb => usb.clear(),
                 }
             }
         }
     }
+}
+
+/// Only subscribe to the paired endpoint source. No active discovery or USB polling.
+#[cfg(test)]
+pub(crate) fn paired_sample() -> Result<Snapshot> {
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+    }
+    let _apartment = Apartment;
+    let (tx, rx) = mpsc::sync_channel(256);
+    let _watch = watch(Source::Endpoint, 1, tx, Arc::new(AtomicBool::new(false)))?;
+    let mut endpoints = BTreeMap::new();
+    let start = Instant::now();
+    let mut complete = false;
+    while start.elapsed().as_secs() < 4 {
+        match rx.recv_timeout(Duration::from_millis(240)) {
+            Ok(Event::Add(_, info)) => {
+                endpoints.insert(info.Id()?.to_string(), info);
+            }
+            Ok(Event::Update(_, delta)) => {
+                if let Some(old) = endpoints.get(&delta.Id()?.to_string()) {
+                    old.Update(&delta)?;
+                }
+            }
+            Ok(Event::Remove(_, delta)) => {
+                endpoints.remove(&delta.Id()?.to_string());
+            }
+            Ok(Event::Complete(_)) => {
+                complete = true;
+                break;
+            }
+            Err(_) if !endpoints.is_empty() => break,
+            _ => (),
+        }
+    }
+    let sample = snapshot(
+        complete,
+        &endpoints,
+        &BTreeMap::new(),
+        &usb::Sources::default(),
+    )?;
+    ensure!(sample.valid(), "invalid snapshot");
+    let frame = serde_json::to_vec(&Frame::Ready(sample.clone()))?;
+    ensure!(frame.len() < super::MAX_FRAME as usize, "paired frame size");
+    Ok(sample)
 }
 
 #[cfg(test)]

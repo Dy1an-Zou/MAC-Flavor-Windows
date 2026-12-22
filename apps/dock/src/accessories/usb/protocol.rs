@@ -319,6 +319,8 @@ pub struct Reading {
     pub slot: u8,
     pub kind: Kind,
     pub percent: Option<u8>,
+    #[serde(default)]
+    pub charging: bool,
 }
 
 pub trait Wire {
@@ -383,29 +385,36 @@ pub fn logitech(wire: &mut impl Wire, slot: u8, nonce: u8) -> Result<Option<Read
         8 => Kind::Headset,
         _ => return Ok(None),
     };
+    let (percent, charging) = logitech_power(wire, slot)?;
     Ok(Some(Reading {
         slot,
         kind,
-        percent: logitech_percent(wire, slot)?,
+        charging,
+        percent,
     }))
 }
 
-fn logitech_percent(wire: &mut impl Wire, slot: u8) -> Result<Option<u8>> {
+// The third byte belongs to the device in this slot. A receiver's USB
+// connection says nothing about the power source of its paired devices.
+fn logitech_power(wire: &mut impl Wire, slot: u8) -> Result<(Option<u8>, bool)> {
     let battery = feature(wire, slot, 0x1004)?;
-    let mut percent = if battery != 0 {
+    let mut charging = false;
+    if battery != 0 {
         let capabilities = hidpp_call(wire, slot, battery, 0, &[])?;
         let status = hidpp_call(wire, slot, battery, 1, &[])?;
-        unified_percent(&capabilities, &status)
-    } else {
-        None
-    };
-    if percent.is_none() {
-        let battery = feature(wire, slot, 0x1000)?;
-        if battery != 0 {
-            percent = battery_status_percent(&hidpp_call(wire, slot, battery, 0, &[])?);
+        charging = matches!(status.get(2), Some(1 | 2)) && status[0] <= 100;
+        if let Some(percent) = unified_percent(&capabilities, &status) {
+            return Ok((Some(percent), charging));
         }
     }
-    Ok(percent)
+    let legacy = feature(wire, slot, 0x1000)?;
+    if legacy != 0 {
+        let status = hidpp_call(wire, slot, legacy, 0, &[])?;
+        if let Some(percent) = battery_status_percent(&status) {
+            return Ok((Some(percent), matches!(status[2], 1 | 2 | 4)));
+        }
+    }
+    Ok((None, charging))
 }
 
 /// G535 (046D:0AC4) Li-Ion discharge calibration (millivolts -> percent),
@@ -454,7 +463,7 @@ pub fn voltage_percent(mv: u16, curve: &[(u16, u8)]) -> Option<u8> {
 pub fn logitech_headset(wire: &mut impl Wire, nonce: u8, product: u16) -> Result<Option<Reading>> {
     let ping = hidpp_call(wire, 0xff, 0, 1, &[0, 0, nonce])?;
     ensure!(ping[0] >= 2 && ping[2] == nonce, "invalid headset ping");
-    let mut percent = logitech_percent(wire, 0xff)?;
+    let (mut percent, charging) = logitech_power(wire, 0xff)?;
     if percent.is_none() {
         let adc = feature(wire, 0xff, 0x1f20)?;
         if adc == 0 {
@@ -473,6 +482,7 @@ pub fn logitech_headset(wire: &mut impl Wire, nonce: u8, product: u16) -> Result
         }
     }
     Ok(Some(Reading {
+        charging,
         slot: 0,
         kind: Kind::Headset,
         percent,
@@ -513,6 +523,7 @@ pub fn nova(model: Model, raw: &[u8]) -> Option<Reading> {
         _ => return None,
     };
     Some(Reading {
+        charging: false,
         slot: 0,
         kind: Kind::Headset,
         percent,
@@ -573,6 +584,7 @@ pub fn compx(wire: &mut impl Wire) -> Result<Option<Reading>> {
     let battery = compx_call(wire, COMPX_BATTERY)?;
     ensure!(battery[6] <= 100, "invalid Compx battery level");
     Ok(Some(Reading {
+        charging: false,
         slot: 1,
         kind: Kind::Mouse,
         percent: Some(battery[6]),
@@ -671,6 +683,7 @@ pub fn razer(wire: &mut impl FeatureWire, product: u16) -> Result<Option<Reading
                     }
                     let percent = ((u16::from(level) * 100 + 127) / 255).min(100) as u8;
                     return Ok(Some(Reading {
+                        charging: false,
                         slot: 1,
                         kind: Kind::Mouse,
                         percent: Some(percent),
@@ -749,6 +762,7 @@ fn parse_yichip_reply(frame: &[u8], default_kind: Kind) -> YichipReply {
         return YichipReply::NotReady;
     }
     YichipReply::Reading(Reading {
+        charging: false,
         slot: 1,
         kind,
         percent: Some(level),
@@ -870,6 +884,7 @@ mod tests {
         assert_eq!(
             logitech_headset(&mut soc, 19, 0x0aaa)?,
             Some(Reading {
+                charging: false,
                 slot: 0,
                 kind: Kind::Headset,
                 percent: Some(0)
@@ -886,6 +901,7 @@ mod tests {
         assert_eq!(
             logitech_headset(&mut adc, 19, 0x0aaa)?,
             Some(Reading {
+                charging: false,
                 slot: 0,
                 kind: Kind::Headset,
                 percent: None
@@ -913,6 +929,7 @@ mod tests {
         assert_eq!(
             logitech_headset(&mut mid, 7, 0x0ac4)?,
             Some(Reading {
+                charging: false,
                 slot: 0,
                 kind: Kind::Headset,
                 percent: Some(50),
@@ -951,6 +968,7 @@ mod tests {
         assert_eq!(
             logitech(&mut wire, 1, 23)?,
             Some(Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(90),
@@ -1032,6 +1050,36 @@ mod tests {
         }
     }
     #[test]
+    fn power_is_slot_specific_and_full_or_invalid_does_not_mean_charging() -> Result<()> {
+        for (level, flags, state, active) in [
+            (40, 4, 1, true),
+            (20, 2, 0, false),
+            (97, 4, 2, true),
+            (100, 8, 3, false),
+        ] {
+            let mut wire = Script(std::collections::VecDeque::from([
+                (hidpp_request(1, 0, 0, &[0x10, 4]), vec![5, 0, 0]),
+                (hidpp_request(1, 5, 0, &[]), vec![15, 3]),
+                (hidpp_request(1, 5, 1, &[]), vec![level, flags, state]),
+            ]));
+            assert_eq!(logitech_power(&mut wire, 1)?, (Some(level), active));
+            assert!(wire.0.is_empty());
+        }
+        for (status, expected) in [
+            (4, (Some(65), true)),
+            (3, (Some(65), false)),
+            (6, (None, false)),
+        ] {
+            let mut wire = Script(std::collections::VecDeque::from([
+                (hidpp_request(2, 0, 0, &[0x10, 4]), vec![0, 0, 0]),
+                (hidpp_request(2, 0, 0, &[0x10, 0]), vec![7, 0, 0]),
+                (hidpp_request(2, 7, 0, &[]), vec![65, 30, status]),
+            ]));
+            assert_eq!(logitech_power(&mut wire, 2)?, expected);
+        }
+        Ok(())
+    }
+    #[test]
     fn receiver_discovery_sends_only_queries_and_preserves_an_exact_zero() -> Result<()> {
         let mut wire = Script(std::collections::VecDeque::from([
             (hidpp_request(1, 0, 1, &[0, 0, 42]), vec![4, 0, 42]),
@@ -1045,6 +1093,7 @@ mod tests {
         assert_eq!(
             result,
             Some(Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(0)
@@ -1152,6 +1201,7 @@ mod tests {
             assert_eq!(
                 compx(&mut wire)?,
                 Some(Reading {
+                    charging: false,
                     slot: 1,
                     kind: Kind::Mouse,
                     percent: Some(percent),
@@ -1246,6 +1296,7 @@ mod tests {
         assert_eq!(
             razer(&mut wire, 0x00c5)?,
             Some(Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(80),
@@ -1302,6 +1353,7 @@ mod tests {
         assert_eq!(
             yichip(&mut wire, Kind::Keyboard)?,
             Some(Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Keyboard,
                 percent: Some(73),

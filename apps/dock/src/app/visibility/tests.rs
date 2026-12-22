@@ -88,6 +88,7 @@ impl Fixture {
             entries: Vec::new(),
             icons: Visuals::new(visual, ASSETS_READY)?,
             downloads: None,
+            download_shelf: Default::default(),
             bin_full: false,
             _bin_watch: None,
             _saver_watch: power::SaverWatch::new(input.0 as isize),

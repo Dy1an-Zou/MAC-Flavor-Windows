@@ -1,6 +1,4 @@
-//! Click-scoped placement of native panels, and of Start's host window on
-//! the display it is opened from. Uses the Dock's existing WinEvents; no
-//! hooks, timers or background threads are added.
+//! Placement of Start's host on the display of the clicked Dock icon.
 use std::{
     sync::{
         Mutex,
@@ -16,9 +14,8 @@ use windows::Win32::{
             SetThreadDpiAwarenessContext,
         },
         WindowsAndMessaging::{
-            EnumWindows, FindWindowExW, GetForegroundWindow, GetWindowRect, IsWindow,
-            IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowPos,
+            EnumWindows, FindWindowExW, GetWindowRect, IsWindow, IsWindowVisible,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
         },
     },
 };
@@ -89,16 +86,8 @@ impl StartAnchor {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Request {
-    /// A menu bar flyout, hung under the item clicked.
-    Panel(Origin),
-    /// Start, opened beside the dock icon clicked, on that icon's display.
-    Start(StartAnchor),
-}
-
 struct Opening {
-    request: Request,
+    request: StartAnchor,
     until: Instant,
     existing: Vec<isize>,
     target: Option<isize>,
@@ -120,27 +109,11 @@ pub(super) fn cancel() {
     }
 }
 
-/// Drops a pending request for Start, leaving one for a panel.
-fn cancel_start() {
-    if let Ok(mut opening) = OPENING.lock()
-        && opening
-            .as_ref()
-            .is_some_and(|opening| matches!(opening.request, Request::Start(_)))
-    {
-        *opening = None;
-        ACTIVE.store(false, Ordering::Release);
-    }
-}
-
-fn panel_class(window: HWND) -> bool {
+fn start_class(window: HWND) -> bool {
     matches!(
         crate::tracker::class_name(window).as_str(),
-        "ControlCenterWindow" | "Windows.UI.Core.CoreWindow"
+        "Windows.UI.Core.CoreWindow"
     )
-}
-
-pub(super) fn arm(origin: Origin) {
-    arm_request(Request::Panel(origin));
 }
 
 /// Start opens on the primary display, where Explorer's taskbar is. Its host
@@ -148,7 +121,7 @@ pub(super) fn arm(origin: Origin) {
 /// without a jump; the request then corrects it should Windows move it back.
 pub(super) fn arm_start(anchor: StartAnchor) {
     prepare_start(anchor);
-    arm_request(Request::Start(anchor));
+    arm_request(anchor);
 }
 
 /// Start's host, once found: checked again with `IsWindow` before use, since
@@ -334,7 +307,7 @@ pub(super) fn start_point() -> Option<windows::Win32::Foundation::POINT> {
 /// out again, and if it is away it goes home, so the Windows key opens
 /// Start where Windows puts it.
 pub(super) fn start_hidden(window: HWND) {
-    cancel_start();
+    cancel();
     if AWAY.load(Ordering::Acquire) == window.0 as isize {
         restore_start();
     }
@@ -379,11 +352,11 @@ pub(super) fn restore_start() {
     }
 }
 
-fn arm_request(request: Request) {
+fn arm_request(request: StartAnchor) {
     let mut existing = Vec::<isize>::new();
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         if unsafe { IsWindowVisible(window) }.as_bool()
-            && panel_class(window)
+            && start_class(window)
             && !crate::tracker::is_cloaked(window)
         {
             // SAFETY: EnumWindows is synchronous and the vector stays alive.
@@ -405,12 +378,8 @@ fn arm_request(request: Request) {
     }
 }
 
-/// Only a newly shown, verified shell panel can be repositioned: one in front
-/// for a menu bar request, Start's host for a Start request, as that host
-/// never takes the focus. Expired requests are discarded on the next existing
-/// event, even if no panel appeared. An already visible window is never moved
-/// to another display.
-pub fn follow_panel(window: HWND) {
+/// Start is the only remaining consumer. A visible Start host stays put.
+pub fn follow_start(window: HWND) {
     if !ACTIVE.load(Ordering::Acquire) {
         return;
     }
@@ -428,76 +397,20 @@ pub fn follow_panel(window: HWND) {
         }
         let id = window.0 as isize;
         let claimed = opening.accepts(id, Instant::now())
-            && panel_class(window)
-            && match opening.request {
-                Request::Panel(_) => {
-                    (unsafe { GetForegroundWindow() }) == window
-                        && super::flyouts::foreground_panel() == Some(window)
-                }
-                // Start's host never takes the focus (see `is_start_host`).
-                Request::Start(_) => super::flyouts::is_start_host(window),
-            };
+            && start_class(window)
+            && super::flyouts::is_start_host(window);
         if !claimed {
             return;
         }
         opening.target = Some(id);
         opening.request
     }; // Release the lock before SetWindowPos can send window messages.
-    let placed = match request {
-        Request::Panel(origin) => place(window, origin),
-        Request::Start(anchor) => place_start(window, anchor),
-    };
+    let placed = move_start(window, request);
     if let Err(error) = placed {
         cancel(); // A denied/native placement must not generate an event/log loop.
         crate::log::line(&format!("panel de Windows: no se pudo colocar: {error}"));
     }
 }
-
-fn place(window: HWND, origin: Origin) -> windows::core::Result<()> {
-    let _dpi = PhysicalCoordinates::new();
-    let Some(monitor) = crate::system::monitor_at(windows::Win32::Foundation::POINT {
-        x: origin.x,
-        y: origin.y.saturating_sub(1),
-    }) else {
-        return Ok(());
-    };
-    let mut rect = RECT::default();
-    unsafe {
-        GetWindowRect(window, &mut rect)?;
-    }
-    let area = RECT {
-        left: monitor.work_left,
-        top: monitor.work_top,
-        right: monitor.work_right,
-        bottom: monitor.work_bottom,
-    };
-    let at = position(
-        area,
-        (rect.right - rect.left, rect.bottom - rect.top),
-        (origin.x, origin.y),
-        (6.0 * monitor.scale).round() as i32,
-    );
-    if (rect.left, rect.top) != at {
-        // Never activate, resize, reparent or change the panel's z-order/style.
-        unsafe {
-            SetWindowPos(
-                window,
-                None,
-                at.0,
-                at.1,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            )
-        }?;
-    }
-    Ok(())
-}
-
-fn place_start(window: HWND, anchor: StartAnchor) -> windows::core::Result<()> {
-    move_start(window, anchor)
-}
-
 /// Start's host of `size`, moved from `home`, its top left corner on the
 /// primary display, to the display `to`: centred on it, as Windows centres
 /// it on the primary, so the menu Windows draws in its middle is centred
@@ -531,100 +444,18 @@ fn start_position(
     (x, y)
 }
 
-/// Signed physical coordinates, including displays left/above the primary.
-pub(super) fn position(
-    area: RECT,
-    size: (i32, i32),
-    anchor: (i32, i32),
-    margin: i32,
-) -> (i32, i32) {
-    let left = area.left.saturating_add(margin);
-    let top = area.top.saturating_add(margin);
-    let right = area
-        .right
-        .saturating_sub(margin)
-        .saturating_sub(size.0)
-        .max(left);
-    let bottom = area
-        .bottom
-        .saturating_sub(margin)
-        .saturating_sub(size.1)
-        .max(top);
-    (
-        anchor.0.saturating_sub(size.0 / 2).clamp(left, right),
-        anchor.1.clamp(top, bottom),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "Own hidden window only; never opens or moves an actual shell panel"]
-    fn native_placement_preserves_window_size_visibility_and_foreground()
-    -> windows::core::Result<()> {
-        use windows::{
-            Win32::UI::WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
-            },
-            core::w,
-        };
-        let _dpi = PhysicalCoordinates::new();
-        let Some(monitor) = crate::system::primary_monitor() else {
-            return Ok(());
-        };
-        let before = unsafe { GetForegroundWindow() };
-        let window = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                w!("Muelle isolated panel placement"),
-                WS_POPUP,
-                0,
-                0,
-                200,
-                100,
-                None,
-                None,
-                None,
-                None,
-            )?
-        };
-        struct Owned(HWND);
-        impl Drop for Owned {
-            fn drop(&mut self) {
-                unsafe {
-                    let _ = DestroyWindow(self.0);
-                }
-            }
-        }
-        let _owned = Owned(window);
-        let origin = Origin {
-            hwnd: 0,
-            x: monitor.work_right - 10,
-            y: monitor.work_top + 35,
-        };
-        place(window, origin)?;
-        let mut rect = RECT::default();
-        unsafe {
-            GetWindowRect(window, &mut rect)?;
-        }
-        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (200, 100));
-        assert_eq!(unsafe { GetForegroundWindow() }, before);
-        assert!(!unsafe { IsWindowVisible(window) }.as_bool());
-        assert!(rect.left >= monitor.work_left && rect.right <= monitor.work_right);
-        assert!(rect.top >= monitor.work_top && rect.bottom <= monitor.work_bottom);
-        Ok(())
-    }
-    #[test]
     fn only_new_panels_in_the_click_window_can_be_claimed() {
         let now = Instant::now();
         let mut opening = Opening {
-            request: Request::Panel(Origin {
-                hwnd: 1,
+            request: StartAnchor {
                 x: -900,
                 y: -165,
-            }),
+                side: Side::Above,
+            },
             until: now + Duration::from_millis(1200),
             existing: vec![10],
             target: None,
@@ -886,24 +717,5 @@ mod tests {
         // the foot is on the display.
         assert_eq!(x + size.0 / 2, 4800);
         assert!((small.top..small.bottom).contains(&(y + size.1 - 1)));
-    }
-
-    #[test]
-    fn panels_fit_portrait_negative_coordinates_and_oversized_windows() {
-        let portrait = RECT {
-            left: -1080,
-            top: -200,
-            right: 0,
-            bottom: 1720,
-        };
-        assert_eq!(
-            position(portrait, (400, 700), (-900, -165), 6),
-            (-1074, -165)
-        );
-        assert_eq!(position(portrait, (400, 700), (-10, 1600), 6), (-406, 1014));
-        assert_eq!(
-            position(portrait, (2000, 2000), (-900, -165), 6),
-            (-1074, -194)
-        );
     }
 }

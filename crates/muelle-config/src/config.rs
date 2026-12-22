@@ -13,6 +13,32 @@ use crate::{
 
 pub const CURRENT_VERSION: u32 = 1;
 
+/// Native notification icons are identified by decimal strings. The
+/// registry IDs span u64, past the range represented exactly in JSON UIs.
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrayLayout {
+    pub pinned: Vec<String>,
+    pub hidden: Vec<String>,
+    pub order: Vec<String>,
+}
+impl TrayLayout {
+    pub fn normalize(&mut self) {
+        fn unique(rows: &mut Vec<String>) {
+            let mut seen = std::collections::HashSet::new();
+            rows.retain(|s| {
+                s.parse::<u64>()
+                    .is_ok_and(|id| id.to_string() == *s && seen.insert(id))
+            });
+            rows.truncate(512);
+        }
+        unique(&mut self.pinned);
+        unique(&mut self.hidden);
+        unique(&mut self.order);
+        self.hidden.retain(|id| !self.pinned.contains(id));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -132,6 +158,8 @@ pub struct Config {
     pub menu_bar: bool,
     /// Keep the menu bar off screen until the pointer touches the top edge.
     pub menu_bar_auto_hide: bool,
+    pub menu_bar_tray: TrayLayout,
+    pub menu_bar_layout: crate::MenuBarLayout,
     /// Intelligent hiding of the menu bar, as the dock's (issue #61): it
     /// shows unless the window in front reaches under it. Settings offers it
     /// and `menu_bar_auto_hide` as one choice; auto-hide wins if both are on.
@@ -450,6 +478,8 @@ impl Config {
                 Some(folder)
             })
             .collect();
+        self.menu_bar_tray.normalize();
+        self.menu_bar_layout.normalize();
         self.menu_bar_clock_target = self
             .menu_bar_clock_target
             .map(|target| target.trim().to_owned())
@@ -558,6 +588,8 @@ impl Default for Config {
             jump_lists: true,
             menu_bar: true,
             menu_bar_auto_hide: false,
+            menu_bar_tray: TrayLayout::default(),
+            menu_bar_layout: crate::MenuBarLayout::default(),
             menu_bar_smart_hide: false,
             ai_usage: true,
             menu_bar_music: true,

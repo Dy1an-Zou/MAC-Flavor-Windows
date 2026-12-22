@@ -10,6 +10,7 @@ use muelle_shell::accessories::Kind;
 
 fn reading(percent: Option<u8>) -> Reading {
     Reading {
+        charging: false,
         slot: 0,
         kind: Kind::Headset,
         percent,

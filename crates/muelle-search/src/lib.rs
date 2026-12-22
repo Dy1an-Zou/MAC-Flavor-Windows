@@ -30,6 +30,7 @@ pub mod textfield;
 mod uninstall;
 
 pub use app::run;
+pub use search::quick::{QuickIndex, QuickMatch};
 
 /// The argument of `muelle.exe` that starts the search process, followed by
 /// the dock's process id.

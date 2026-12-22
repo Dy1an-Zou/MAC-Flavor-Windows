@@ -136,8 +136,14 @@ pub struct Device {
 /// opens: nothing is watched in the background.
 #[must_use]
 pub fn devices(flow: Flow) -> Vec<Device> {
+    try_devices(flow).unwrap_or_default()
+}
+
+/// Distinguish an empty list of active devices from a Core Audio read failure.
+/// Must be called with COM initialized.
+pub fn try_devices(flow: Flow) -> windows::core::Result<Vec<Device>> {
     // SAFETY: Read-only Core Audio calls on objects that live through them.
-    unsafe { read(flow) }.unwrap_or_default()
+    unsafe { read(flow) }
 }
 
 unsafe fn read(flow: Flow) -> windows::core::Result<Vec<Device>> {

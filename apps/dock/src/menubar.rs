@@ -1,26 +1,21 @@
-//! Minimal macOS-style menu bar across the top of the screen.
+//! Native menu and status controls across the top of each selected display.
 //!
-//! Hiding the Windows taskbar also hides its clock and status area; this bar
-//! brings them back: the name of the app in front, the battery, a control
-//! center button (opens the Windows quick settings: network, volume,
-//! brightness) and the date and time (opens the notification center).
-//!
-//! Cost while idle: one timer that fires once a minute, on the minute, to
-//! redraw the clock. Everything else is event-driven.
+//! Menus share the bar's HWND and retained Composition tree. Each transient
+//! panel acquires its own readers only on demand and releases them on close.
 //!
 //! With auto-hide on, the bar reserves no space and stays off screen. Resting
 //! the pointer briefly at the top edge reveals it.
 //!
-//! Status items, right to left as on a Mac: clock, control center, search,
-//! network, volume, battery, then Task View and Widgets. Search, Task View and
-//! Widgets appear only if the user has them on the Windows taskbar. Network
-//! and volume changes arrive through separate notifications; nothing polls.
+//! The right strip follows the saved order, with automatic Windows visibility
+//! for Task View and Widgets until explicitly configured.
 
 mod clock;
 mod controls;
 mod events;
+mod flyout;
 mod island;
 mod keyboard;
+mod layout;
 mod lifecycle;
 mod merged;
 mod music_visualizer;
@@ -29,7 +24,6 @@ mod paint;
 mod panels;
 mod render;
 mod shelf_panel;
-mod status_menu;
 mod status_tip;
 mod usage_capsules;
 mod visibility;
@@ -89,9 +83,9 @@ use controls::media_time;
 use island::IslandGeometry;
 use paint::{rgba, usage_row_height};
 pub use shelf_panel::ShelfDrag;
-pub use status_menu::StatusMenu;
 
 // Logical pixels.
+#[cfg(test)]
 const HEIGHT: f32 = 28.0;
 const SIDE_MARGIN: f32 = 14.0;
 const ITEM_GAP: f32 = 16.0;
@@ -250,7 +244,7 @@ pub(crate) mod glyph {
 enum Action {
     /// The circle at the left end: the menu like macOS's Apple menu.
     SystemMenu,
-    AccessoryIndicator,
+    Accessory(Option<AccessoryKind>),
     QuickSettings,
     Notifications,
     /// The clock: the user's own target, or the notification center.
@@ -260,6 +254,7 @@ enum Action {
     /// The Wi-Fi, Ethernet or offline icon: the list of networks.
     Network,
     Sound,
+    Display,
     Search,
     TaskView,
     Widgets,
@@ -275,6 +270,7 @@ enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuBarWidgets {
+    pub(crate) layout: layout::Layout,
     pub island_style: IslandStyle,
     /// Expand the music or AI usage island on hover (`Config::menu_bar_island_hover_expand`).
     pub island_hover_expand: bool,
@@ -324,6 +320,7 @@ pub struct MenuBarWidgets {
 impl Default for MenuBarWidgets {
     fn default() -> Self {
         Self {
+            layout: layout::Layout::default(),
             island_style: IslandStyle::Notch,
             island_hover_expand: false,
             music_visualizer: false,
@@ -387,6 +384,9 @@ struct Look {
     app_name: String,
     /// The colour of the maximized window under the bar, while tinting.
     tint: Option<[u8; 3]>,
+    /// System high-contrast window colour. Kept distinct from per-app tint
+    /// so secondary displays inherit the same accessibility settings.
+    contrast: Option<[u8; 3]>,
     /// The app in front is on another display: its name shows dimmed here,
     /// as macOS does on the menu bars of the other displays.
     dim_app: bool,
@@ -421,6 +421,7 @@ struct Look {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AccessoryReading {
+    charging: bool,
     kind: AccessoryKind,
     percent: Option<u8>,
 }
@@ -465,6 +466,7 @@ fn pressed_fill(light: bool) -> Color {
 fn accessory_readings(snapshot: &AccessorySnapshot) -> [Option<AccessoryReading>; 3] {
     snapshot.compact().map(|device| {
         device.map(|device| AccessoryReading {
+            charging: device.charging,
             kind: device.kind,
             percent: device.percent,
         })
@@ -514,7 +516,7 @@ impl Look {
         match self.panel {
             Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
             Some(Island::Music) => self.player_height(),
-            Some(Island::Volume) => 180.0,
+            Some(Island::Status) => 0.0,
             Some(Island::Notice) => NOTICE_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
             Some(Island::Shelf) => shelf_panel::height(&self.shelf),
@@ -526,7 +528,7 @@ impl Look {
         let natural = self.panel_content_height();
         if self.panel == Some(Island::Usage) {
             let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
-                - HEIGHT
+                - f32::from(self.widgets.layout.height)
                 - PANEL_GAP
                 - PANEL_SHADOW_MARGIN;
             natural.min(available.max(0.0))
@@ -540,9 +542,8 @@ impl Look {
 enum Island {
     Music,
     Usage,
-    /// The volume slider under the speaker icon (issue #55): not opened
-    /// from the island, so it has no trigger there.
-    Volume,
+    /// Menu owned by a right-side status item.
+    Status,
     /// A Claude Code notice, which stays until it is answered or expires.
     Notice,
     /// Copies of files dropped on the bar, to drag into another app.
@@ -552,7 +553,7 @@ enum Island {
 impl Island {
     /// Whether it hangs under an icon of the bar rather than the island.
     fn hangs_from_icon(self) -> bool {
-        self == Island::Volume
+        self == Island::Status
     }
 }
 
@@ -855,6 +856,9 @@ impl Drop for ExitAnimation {
 }
 
 pub struct MenuBar {
+    flyout: Option<Box<flyout::Flyout>>,
+    status_pressed: Option<Action>,
+    status_strip: Option<render::StatusStrip>,
     bluetooth: Option<bluetooth::Monitor>,
     /// In the bar row, where the pointer keeps the volume slider open: the
     /// speaker and the width of the slider under it. Empty while closed.
@@ -1068,6 +1072,16 @@ pub enum IslandSection {
     Player,
     /// AI usage, in the island or in its own capsules.
     Usage,
+}
+
+#[derive(Clone, Copy)]
+pub enum StatusEvent {
+    Changed,
+    Hover,
+    Refresh,
+    Blur,
+    Char(u16),
+    Key(u16),
 }
 
 /// What reaches a copy of the bar on another display (see `mirror_proc`).

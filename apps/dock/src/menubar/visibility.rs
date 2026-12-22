@@ -47,6 +47,9 @@ use super::{
 impl MenuBar {
     /// The pointer reached the top edge or left the bar.
     pub fn hover(&mut self, gfx: &Gfx, inside: bool) -> Result<()> {
+        if !inside && self.flyout.is_some() {
+            return Ok(());
+        }
         if (self.volume_drag.is_some()
             || self.seeking()
             || self.library_drag.is_some()
@@ -69,7 +72,8 @@ impl MenuBar {
             return Ok(());
         }
         let was_hiding = self.hide_until.is_some();
-        let animated = self.visible && system::animations_enabled();
+        let animated =
+            self.visible && self.widgets.layout.animations && system::animations_enabled();
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
         self.exit_animation = None;
         self.revealed = inside;
@@ -236,6 +240,9 @@ impl MenuBar {
 
     pub(super) fn pointer_left_at(&mut self, gfx: &Gfx, point: POINT) -> Result<()> {
         let x = (point.x - self.bounds.left) as f32;
+        if self.check_status_pointer(gfx, x, (point.y - self.bounds.top) as f32)? {
+            return Ok(());
+        }
         if self.seeking() {
             self.move_progress(x);
             if !primary_button_pressed() {
@@ -295,6 +302,9 @@ impl MenuBar {
 
     /// Leaving the island sideways still stays inside the full-width bar window.
     pub fn pointer_moved(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
+        if self.status_move(gfx, x, y)? {
+            return Ok(());
+        }
         if self.drag_shelf_item(x, y, primary_button_pressed()) {
             return Ok(());
         }
@@ -559,12 +569,23 @@ impl MenuBar {
         self.panel_visual = None;
         self.forget_closed_notice();
         if self.panel.take().is_some() {
+            if self.flyout.is_some() {
+                self.drop_status();
+            }
             self.refresh(gfx)?;
         }
         Ok(())
     }
 
     pub fn dismiss_island(&mut self, gfx: &Gfx) -> Result<()> {
+        self.close_island(gfx, true)
+    }
+    /// Changing monitors or opening a native menu retires the old hit region
+    /// immediately. An old compositor completion cannot dismiss its successor.
+    pub(super) fn retire_island(&mut self, gfx: &Gfx) -> Result<()> {
+        self.close_island(gfx, false)
+    }
+    fn close_island(&mut self, gfx: &Gfx, animate: bool) -> Result<()> {
         self.cancel_island_hover();
         self.cancel_progress();
         self.release_volume(None)?;
@@ -573,17 +594,21 @@ impl MenuBar {
         if self.panel.is_none() || self.holds_notice() {
             return Ok(());
         }
-        if self.panel_exit.is_some() {
+        if self.panel_exit.is_some() && animate {
             return Ok(());
         }
-        if self.visible
+        if animate
+            && self.visible
+            && self.widgets.layout.animations
+            && !self.status_high_contrast()
             && system::animations_enabled()
             && let Some(visual) = self.panel_visual.clone()
         {
             self.panel_epoch = self.panel_epoch.wrapping_add(1);
             let epoch = self.panel_epoch;
             let scale_f = self.look.as_ref().map_or(1.0, |look| look.scale);
-            let lift = (10.0 * scale_f).round();
+            let status = self.panel == Some(Island::Status);
+            let lift = (if status { 2. } else { 10. } * scale_f).round();
             let c = &gfx.compositor;
             let ease =
                 c.CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(1.0, 1.0))?;
@@ -603,7 +628,11 @@ impl MenuBar {
             } else {
                 0.90
             };
-            scale.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(narrow, 0.78, 1.0), &ease)?;
+            scale.InsertKeyFrameWithEasingFunction(
+                1.0,
+                Vector3::new(narrow, if status { 0.94 } else { 0.78 }, 1.0),
+                &ease,
+            )?;
 
             let slide = c.CreateScalarKeyFrameAnimation()?;
             slide.SetDuration(motion)?;
@@ -672,6 +701,9 @@ impl MenuBar {
         self.panel_visual = None;
         self.forget_closed_notice();
         if self.panel.take().is_some() {
+            if self.flyout.is_some() {
+                self.drop_status();
+            }
             self.refresh(gfx)?;
         }
         Ok(())

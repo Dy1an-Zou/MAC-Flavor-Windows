@@ -23,6 +23,64 @@ pub(super) struct ActiveClients {
     pub(super) claude_desktop: bool,
 }
 
+/// Match only complete ASCII executable names. A typical snapshot contains
+/// hundreds of unrelated processes; do not allocate two Strings for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Client {
+    Claude,
+    Codex,
+    OpenCode,
+    Zai,
+    Gemini,
+    Antigravity,
+}
+
+fn client_image(wide: &[u16]) -> Option<Client> {
+    const MAX: usize = b"opencode-desktop.exe".len();
+    let len = wide.iter().take(MAX + 1).position(|&unit| unit == 0)?;
+    let mut ascii = [0; MAX];
+    for (dst, &unit) in ascii.iter_mut().zip(&wide[..len]) {
+        *dst = u8::try_from(unit).ok()?.to_ascii_lowercase();
+    }
+    match &ascii[..len] {
+        b"claude.exe" => Some(Client::Claude),
+        b"codex.exe" => Some(Client::Codex),
+        b"opencode.exe" | b"opencode-desktop.exe" | b"opencode-cli.exe" => Some(Client::OpenCode),
+        b"zai.exe" => Some(Client::Zai),
+        b"gemini.exe" => Some(Client::Gemini),
+        b"antigravity.exe" | b"agy.exe" => Some(Client::Antigravity),
+        _ => None,
+    }
+}
+
+#[test]
+fn client_image_checks_the_entire_executable_without_converting_unrelated_names() {
+    let image = |name: &str| client_image(&name.encode_utf16().chain([0]).collect::<Vec<_>>());
+    for (name, expected) in [
+        ("Claude.exe", Client::Claude),
+        ("CODEX.EXE", Client::Codex),
+        ("OpenCode.exe", Client::OpenCode),
+        ("opencode-desktop.exe", Client::OpenCode),
+        ("opencode-cli.exe", Client::OpenCode),
+        ("ZAI.exe", Client::Zai),
+        ("gemini.exe", Client::Gemini),
+        ("AntiGravity.exe", Client::Antigravity),
+        ("AGY.exe", Client::Antigravity),
+    ] {
+        assert_eq!(image(name), Some(expected));
+    }
+    for name in [
+        "codex.exe.old",
+        "opencode-desktop.exe2",
+        "ţodex.exe",
+        "文档.exe",
+        "",
+    ] {
+        assert_eq!(image(name), None);
+    }
+    assert_eq!(client_image(&[0x63; 260]), None);
+}
+
 /// Only show a provider while its local client is running. A stored login by
 /// itself does not imply the client is in use. Walks every process: call it
 /// off the UI thread (see `Monitor::active`).
@@ -42,14 +100,8 @@ pub(super) fn active_clients() -> ActiveClients {
     // SAFETY: `entry` has the documented size and belongs to this snapshot.
     if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
         loop {
-            let name_len = entry
-                .szExeFile
-                .iter()
-                .position(|&unit| unit == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
-            match name.to_ascii_lowercase().as_str() {
-                "claude.exe" => {
+            match client_image(&entry.szExeFile) {
+                Some(Client::Claude) => {
                     if !claude_desktop
                         && let Some(desktop) =
                             claude_process_in_use(entry.th32ProcessID, &mut claude_windows)
@@ -58,18 +110,18 @@ pub(super) fn active_clients() -> ActiveClients {
                         claude_desktop = desktop;
                     }
                 }
-                "codex.exe" => active.0[Provider::Codex as usize] = true,
-                "opencode.exe" | "opencode-desktop.exe" | "opencode-cli.exe" => {
+                Some(Client::Codex) => active.0[Provider::Codex as usize] = true,
+                Some(Client::OpenCode) => {
                     active.0[Provider::OpenCode as usize] = true;
                     active.0[Provider::Zai as usize] = true;
                 }
-                "zai.exe" => active.0[Provider::Zai as usize] = true,
-                "gemini.exe" => active.0[Provider::Gemini as usize] = true,
-                "antigravity.exe" | "agy.exe" => {
+                Some(Client::Zai) => active.0[Provider::Zai as usize] = true,
+                Some(Client::Gemini) => active.0[Provider::Gemini as usize] = true,
+                Some(Client::Antigravity) => {
                     active.0[Provider::Gemini as usize] = true;
                     antigravity = true;
                 }
-                _ => {}
+                None => {}
             }
             // SAFETY: The snapshot and entry remain valid for this iteration.
             if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {

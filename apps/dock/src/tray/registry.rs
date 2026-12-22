@@ -44,9 +44,28 @@ pub(super) fn same_executable(left: &Path, right: &Path) -> bool {
 }
 pub(super) struct Record {
     pub id: u64,
+    pub order: Option<usize>,
+    pub tip: Option<String>,
     pub guid: Option<GUID>,
     pub uid: Option<u32>,
     pub executable: Option<PathBuf>,
+    pub promoted: Option<bool>,
+}
+
+// Explorer keeps historical entries in this list. Use it only to pair
+// already-live artwork with the accessibility tree, never to create buttons.
+fn ui_order(data: &[u8]) -> HashMap<u64, usize> {
+    let (ids, rest) = data.as_chunks::<8>();
+    if !rest.is_empty() {
+        return HashMap::new();
+    }
+    let mut result = HashMap::with_capacity(ids.len());
+    for (index, bytes) in ids.iter().enumerate() {
+        if result.insert(u64::from_le_bytes(*bytes), index).is_some() {
+            return HashMap::new();
+        }
+    }
+    result
 }
 
 struct Key(HKEY);
@@ -126,6 +145,9 @@ pub(super) fn records() -> Vec<Record> {
             return Vec::new();
         }
         let root = Key(root);
+        let order = value(root.0, w!("UIOrderList"), RRF_RT_REG_BINARY, 65536)
+            .map(|raw| ui_order(&raw))
+            .unwrap_or_default();
         let mut records = Vec::new();
         for index in 0..4096 {
             let mut name = [0u16; 256];
@@ -156,10 +178,13 @@ pub(super) fn records() -> Vec<Record> {
             // preference: Windows' own default-visible icons can omit it.
             records.push(Record {
                 id,
+                order: order.get(&id).copied(),
+                tip: text(key.0, w!("InitialTooltip")).filter(|s| !s.trim().is_empty()),
                 guid: text(key.0, w!("IconGuid"))
                     .and_then(|s| GUID::try_from(s.trim_matches(['{', '}'])).ok())
                     .filter(|g| *g != GUID::zeroed()),
                 uid: number(key.0, w!("UID")),
+                promoted: number(key.0, w!("IsPromoted")).map(|v| v != 0),
                 executable: text(key.0, w!("ExecutablePath")).and_then(executable),
             });
             if records.len() == 512 {
@@ -287,6 +312,15 @@ pub(super) fn location(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explorer_order_accepts_large_ids_and_rejects_truncated_or_duplicate_ids() {
+        let mut bytes = 2u64.to_le_bytes().to_vec();
+        bytes.extend(u64::MAX.to_le_bytes());
+        assert_eq!(ui_order(&bytes).get(&u64::MAX), Some(&1));
+        assert!(ui_order(&bytes[..15]).is_empty());
+        bytes.extend(2u64.to_le_bytes());
+        assert!(ui_order(&bytes).is_empty());
+    }
     #[test]
     fn matches_extended_windows_paths_without_filesystem_queries() {
         assert!(same_executable(

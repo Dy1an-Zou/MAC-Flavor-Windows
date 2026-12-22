@@ -186,6 +186,24 @@ pub(super) fn add_panel_text_right(
     Ok(label)
 }
 
+/// The number is always present when requested. Alert colour reinforces the
+/// existing mascot thresholds; rings without logos retain the provider colour.
+pub(super) fn quota_ink(remaining: Option<u8>, light: bool) -> Ink {
+    match (remaining, light) {
+        (Some(0), true) => Ink::Rgb(162, 26, 54),
+        (Some(0), false) => Ink::Rgb(255, 132, 146),
+        (Some(1..=10), true) => Ink::Rgb(128, 72, 0),
+        (Some(1..=10), false) => Ink::Rgb(255, 199, 103),
+        (_, true) => Ink::Dark,
+        (_, false) => Ink::Light,
+    }
+}
+
+pub(super) fn indicator_ink(usage: &ProviderUsage, light: bool) -> Ink {
+    let current = usage.main_window().filter(|_| !usage.stale());
+    quota_ink(current.map(usage::Window::remaining_percent), light)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Each provider row draws its own colors, data and measured rectangle"
@@ -254,168 +272,177 @@ pub(super) fn draw_usage_row(
         1.0,
     )?;
     if let Some(main) = usage.main_window() {
+        let chinese = strings::language() == muelle_config::Language::Zh;
+        let period = |window: &usage::Window| {
+            if chinese {
+                window.period(true)
+            } else {
+                window.title()
+            }
+        };
+        let stale = usage.stale();
+        let tone = |remaining| quota_ink((!stale).then_some(remaining), light);
+        let track_left = left + px(14.0);
+        let track_width = width - px(28.0);
+        let end = right - px(14.0);
+        let track = if light {
+            rgba(29, 51, 77, 37)
+        } else {
+            rgba(207, 223, 246, 42)
+        };
+        let draw_bar = |top: f32, height: f32, remaining: u8| -> Result<()> {
+            let height = px(height).max(1.0);
+            add_rounded_box(
+                c,
+                layers,
+                track_left,
+                top,
+                track_width,
+                height,
+                height / 2.0,
+                track,
+                None,
+            )?;
+            if remaining > 0 {
+                let fill = (track_width * f32::from(remaining) / 100.0)
+                    .max(1.0)
+                    .min(track_width);
+                let tint = match tone(remaining) {
+                    Ink::Rgb(r, g, b) => rgba(r, g, b, 255),
+                    _ if stale => {
+                        if light {
+                            rgba(70, 85, 106, 175)
+                        } else {
+                            rgba(184, 202, 224, 168)
+                        }
+                    }
+                    _ if light => rgba(
+                        accent.R - accent.R / 4,
+                        accent.G - accent.G / 4,
+                        accent.B - accent.B / 4,
+                        255,
+                    ),
+                    _ => accent,
+                };
+                add_rounded_box(
+                    c,
+                    layers,
+                    track_left,
+                    top,
+                    fill,
+                    height,
+                    height / 2.0,
+                    tint,
+                    None,
+                )?;
+            }
+            Ok(())
+        };
+        let remaining = main.remaining_percent();
         add_panel_text(
             gfx,
             layers,
-            &main.title(),
+            &period(main),
             left + px(53.0),
             y + px(30.0),
             scale,
             11.5,
             false,
             ink,
-            0.72,
+            0.80,
         )?;
         add_panel_text_right(
             gfx,
             layers,
-            &format!("{}%", main.used_percent),
-            right - px(14.0),
-            y + px(6.0),
+            &format!("{remaining}%"),
+            end,
+            y + px(4.0),
             scale,
-            20.0,
+            21.0,
             true,
-            ink,
+            tone(remaining),
             1.0,
         )?;
         add_panel_text_right(
             gfx,
             layers,
-            text.usage_used,
-            right - px(15.0),
+            text.usage_remaining,
+            end,
             y + px(31.0),
             scale,
             11.0,
             false,
             ink,
-            0.7,
+            0.8,
         )?;
-        let track_left = left + px(14.0);
-        let track_width = width - px(28.0);
-        let track_y = y + px(53.0);
-        add_rounded_box(
-            c,
-            layers,
-            track_left,
-            track_y,
-            track_width,
-            px(6.0),
-            px(3.0),
-            if light {
-                rgba(54, 73, 95, 43)
-            } else {
-                rgba(224, 235, 248, 48)
-            },
-            None,
-        )?;
-        let fill = track_width * f32::from(main.used_percent) / 100.0;
-        if fill > 0.0 {
-            add_rounded_box(
-                c,
-                layers,
-                track_left,
-                track_y,
-                fill,
-                px(6.0),
-                px(3.0),
-                accent,
-                None,
-            )?;
-        }
+        draw_bar(y + px(53.0), 6.0, remaining)?;
         if let Some(reset) = main.reset_text() {
             add_panel_text_right(
                 gfx,
                 layers,
                 &format!("{} {reset}", text.usage_resets),
-                right - px(14.0),
+                end,
                 y + px(64.0),
                 scale,
                 11.0,
                 false,
                 ink,
-                0.78,
+                0.82,
             )?;
         }
-        if usage.state == State::Unavailable
-            || (usage.local_account.is_none()
-                && usage.age_minutes().is_some_and(|minutes| minutes > 5))
-        {
+        if stale {
             add_panel_text(
                 gfx,
                 layers,
                 text.usage_stale,
-                left + px(14.0),
+                track_left,
                 y + px(64.0),
                 scale,
                 11.0,
-                false,
+                true,
                 ink,
-                0.7,
+                0.84,
             )?;
         }
         for (index, secondary) in usage.windows.iter().skip(1).enumerate() {
-            add_visual(
-                c,
-                layers,
-                &c.CreateColorBrushWithColor(if light {
-                    rgba(50, 68, 88, 24)
-                } else {
-                    rgba(228, 236, 247, 29)
-                })?
-                .cast()?,
-                left + px(14.0),
-                y + px(83.0 + index as f32 * SECONDARY_HEIGHT),
-                width - px(28.0),
-                px(1.0),
-            )?;
-            add_panel_text(
-                gfx,
-                layers,
-                &format!("{} · {}%", secondary.title(), secondary.used_percent),
-                left + px(14.0),
-                y + px(89.0 + index as f32 * SECONDARY_HEIGHT),
-                scale,
-                11.5,
-                true,
-                ink,
-                0.94,
-            )?;
-            if let Some(reset) = secondary.reset_text() {
+            let row = 88.0 + index as f32 * SECONDARY_HEIGHT;
+            let amount = secondary.remaining_percent();
+            let reset_width = if let Some(reset) = secondary.reset_text() {
                 add_panel_text_right(
                     gfx,
                     layers,
                     &format!("{} {reset}", text.usage_resets),
-                    right - px(14.0),
-                    y + px(89.0 + index as f32 * SECONDARY_HEIGHT),
+                    end,
+                    y + px(row),
                     scale,
-                    11.5,
+                    11.0,
                     false,
                     ink,
-                    0.76,
-                )?;
-            }
-            // The same bar as the current limit's.
-            let top = y + px(109.0 + index as f32 * SECONDARY_HEIGHT);
-            let (left, width) = (left + px(14.0), width - px(28.0));
-            add_rounded_box(
+                    0.82,
+                )?
+                .width
+                    + px(9.0)
+            } else {
+                0.0
+            };
+            let label = gfx.text_brush_fitted(
+                &format!("{} · {amount}%", period(secondary)),
+                scale,
+                11.5,
+                true,
+                tone(amount),
+                (track_width - reset_width).max(1.0),
+            )?;
+            add_visual(
                 c,
                 layers,
-                left,
-                top,
-                width,
-                px(6.0),
-                px(3.0),
-                if light {
-                    rgba(54, 73, 95, 43)
-                } else {
-                    rgba(224, 235, 248, 48)
-                },
-                None,
+                &label.brush.cast()?,
+                track_left,
+                y + px(row),
+                label.width,
+                label.height,
             )?;
-            let fill = width * f32::from(secondary.used_percent.min(100)) / 100.0;
-            if fill > 0.0 {
-                add_rounded_box(c, layers, left, top, fill, px(6.0), px(3.0), accent, None)?;
-            }
+            draw_bar(y + px(row + 20.0), 4.0, amount)?;
         }
     } else {
         let message = match usage.state {

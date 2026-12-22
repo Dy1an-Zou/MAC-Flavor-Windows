@@ -26,7 +26,7 @@ use crate::{
 use super::{
     BUBBLE_MUSIC_WIDTH, BUBBLE_PROVIDER_WIDTH, BUBBLE_USAGE_PADDING, BUBBLE_VERTICAL_INSET,
     ISLAND_SINGLE_WIDTH, Island, IslandAction, IslandHit, Look, Span,
-    paint::{add_rounded_box, add_visual, rgba},
+    paint::{add_rounded_box, add_visual, indicator_ink, rgba},
 };
 
 #[derive(Clone, Copy)]
@@ -102,12 +102,12 @@ pub(super) fn available_panel(
     open: Option<Island>,
     music: bool,
     usage: bool,
-    volume: bool,
+    has_status: bool,
 ) -> Option<Island> {
     open.filter(|island| match island {
         Island::Music => music,
         Island::Usage => usage,
-        Island::Volume => volume,
+        Island::Status => has_status,
         // Drawn only while the shelf is on; otherwise the bar closes it.
         Island::Notice | Island::Shelf => true,
     })
@@ -313,8 +313,14 @@ pub(super) fn popup_surface(
     popup.SetOffset(Vector3::new(geometry.left.round(), geometry.top, 0.0))?;
     let children = popup.Children()?;
     let mask = c.CreateNineGridBrush()?;
-    mask.SetSource(&gfx.rounded_mask(radius)?)?;
-    mask.SetInsets(radius.ceil() + 1.0)?;
+    let silhouette = gfx.rounded_mask(radius)?;
+    // A surface brush defaults to Uniform. That confines the shadow to
+    // a centered square on tall menus, even with correct nine-grid insets.
+    silhouette.SetStretch(windows::UI::Composition::CompositionStretch::Fill)?;
+    mask.SetSource(&silhouette)?;
+    // The mask side is ceil(2r)+2. Leave the middle strip at least one
+    // texel, including at fractional DPI, or tall popup shadows get clipped.
+    mask.SetInsets(radius.ceil())?;
     children.InsertAtTop(&island_shadow(c, &mask.cast()?, size, geometry)?)?;
     children.InsertAtTop(&panel)?;
     layers.InsertAtTop(&popup)?;
@@ -594,20 +600,23 @@ pub(super) fn draw_compact_usage(
                 icon_size as f32,
             )?;
         }
-        let percent = usage.compact_text();
         if half > px(106.0) {
-            let font = if usage.main_window().is_some() {
+            let current = usage.main_window().is_some();
+            let font = if current && !usage.stale() {
                 14.0
             } else {
                 12.0
             };
-            let label = gfx.text_brush_sized(&percent, scale, font, true, ink)?;
-            let reserve = if usage.main_window().is_some() {
-                74.0
-            } else {
-                50.0
-            };
-            if label.width <= half - px(reserve) {
+            let text = usage.indicator_text(false);
+            let color = indicator_ink(usage, geometry.light);
+            let mut label = gfx.text_brush_sized(&text, scale, font, true, color)?;
+            // The fixed logo and ring bound the text. A stale four-character
+            // value can otherwise collide with the ring at fractional DPI.
+            let room = half - px(if current { 83.0 } else { 50.0 });
+            if label.width > room {
+                label = gfx.text_brush_sized(&text, scale, 11.0, true, color)?;
+            }
+            if label.width <= room {
                 add_visual(
                     c,
                     content,
@@ -623,7 +632,7 @@ pub(super) fn draw_compact_usage(
         if half >= px(84.0)
             && let Some(window) = usage.main_window()
         {
-            let ring = gfx.usage_ring(Some(window.used_percent), scale, *accent)?;
+            let ring = gfx.usage_ring(Some(window.remaining_percent()), scale, *accent)?;
             add_visual(
                 c,
                 content,
@@ -674,15 +683,20 @@ pub(super) fn draw_bubble_usage(
     for (index, (provider, usage, _accent)) in providers.iter().enumerate() {
         let slot_left = inset + index as f32 * slot;
         anchors.push((*provider, slot_left + slot / 2.0));
-        let percent = usage.compact_text();
         let label = if slot >= px(44.0) {
-            let label = gfx.text_brush_sized(&percent, scale, 11.5, true, ink)?;
+            let label = gfx.text_brush_sized(
+                &usage.indicator_text(false),
+                scale,
+                11.5,
+                true,
+                indicator_ink(usage, geometry.light),
+            )?;
             (label.width + icon_size as f32 + gap <= slot).then_some(label)
         } else {
             None
         };
         let group_width = icon_size as f32 + label.as_ref().map_or(0.0, |text| gap + text.width);
-        let start = slot_left + ((slot - group_width) / 2.0).max(0.0);
+        let start = (slot_left + ((slot - group_width) / 2.0).max(0.0)).round();
         if let Some(image) = usage::logo(*provider) {
             let image_brush = gfx.icon_brush(image, icon_size)?;
             let brush: CompositionBrush =

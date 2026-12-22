@@ -659,6 +659,7 @@ mod tests {
         assert_eq!(
             readings,
             vec![Reading {
+                charging: false,
                 slot: 2,
                 kind: muelle_shell::accessories::Kind::Mouse,
                 percent: Some(90)

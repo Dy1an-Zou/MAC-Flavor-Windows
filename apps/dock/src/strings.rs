@@ -57,7 +57,7 @@ pub struct Strings {
     pub usage_stale: &'static str,
     pub usage_resets: &'static str,
     pub usage_updated: &'static str,
-    pub usage_used: &'static str,
+    pub usage_remaining: &'static str,
     pub media_title: &'static str,
     pub media_no_output: &'static str,
     pub media_no_progress: &'static str,

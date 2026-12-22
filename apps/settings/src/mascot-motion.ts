@@ -29,18 +29,21 @@ const love = (at: number): Beat[] => [
   { at: at + 1.1, pose: "happy" },
 ];
 
+const catBeats: Beat[] = [
+    ...blink(.5), ...walk(1.5, 2.2, 0, -10),
+    { at: 4.3, sx: 1.08, sy: .92, tilt: -3, pose: "blink" },
+    { at: 4.9, sx: 1, sy: 1, tilt: 0, pose: "idle" },
+    ...hop(5.8), ...love(7.5), ...walk(9.5, 2.2, -10, 0), ...blink(12.4),
+  ];
+
 /** Short character-specific acts with quiet intervals, rather than synchronized loops. */
 export const MASCOT_ROUTINES: Record<MascotCharacter, Routine> = {
   crab: { duration: 12, phase: .1, beats: [
     ...blink(.3), ...walk(1.2, 1.8, 0, -10), ...hop(3.6, 6),
     ...walk(5.5, 2, -10, 10), ...wave(8), ...walk(10, 1.6, 10, 0),
   ] },
-  cat: { duration: 14, phase: .24, beats: [
-    ...blink(.5), ...walk(1.5, 2.2, 0, -10),
-    { at: 4.3, sx: 1.08, sy: .92, tilt: -3, pose: "blink" },
-    { at: 4.9, sx: 1, sy: 1, tilt: 0, pose: "idle" },
-    ...hop(5.8), ...love(7.5), ...walk(9.5, 2.2, -10, 0), ...blink(12.4),
-  ] },
+  cat: { duration: 14, phase: .24, beats: catBeats },
+  xiatiao: { duration: 14, phase: .07, beats: catBeats },
   fox: { duration: 13, phase: .42, beats: [
     { at: .4, tilt: -4 }, { at: .9, tilt: 4 }, { at: 1.4, tilt: 0 },
     ...walk(1.8, 2, 0, 11), ...hop(4.4, 7), ...love(6.1),

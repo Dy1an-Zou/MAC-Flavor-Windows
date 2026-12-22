@@ -239,6 +239,9 @@ fn santa_is_enabled_by_default_without_replacing_saved_mascot_choices()
     assert!(!quiet.mascot_always_visible);
     let cat: Config = serde_json::from_str(r#"{"mascotCharacter":"cat"}"#)?;
     assert_eq!(cat.mascot_character, MascotCharacter::Cat);
+    let xiatiao: Config = serde_json::from_str(r#"{"mascotCharacter":"xiatiao"}"#)?;
+    assert_eq!(xiatiao.mascot_character, MascotCharacter::Xiatiao);
+    assert_eq!(serde_json::to_value(MascotCharacter::Xiatiao)?, "xiatiao");
     let fox: Config = serde_json::from_str(r#"{"mascotCharacter":"fox"}"#)?;
     assert_eq!(fox.mascot_character, MascotCharacter::Fox);
     let capybara: Config = serde_json::from_str(r#"{"mascotCharacter":"capybara"}"#)?;

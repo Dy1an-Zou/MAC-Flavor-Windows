@@ -8,7 +8,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use muelle_shell::{launcher, search_link};
+use muelle_shell::search_link;
 
 /// The setting in effect, for the menu bar's button.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -43,18 +43,19 @@ pub fn open_launchpad() {
     }
 }
 
-/// The menu bar's search button: the search window, or Windows Search while
-/// ours is off or not running.
-pub fn open() {
-    let enabled = ENABLED.load(Ordering::Relaxed);
-    if enabled && search_link::show() {
-        return;
+/// Expanded search is opt-in. Never fall through to the taskbar's panel.
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+pub fn open() -> bool {
+    if !enabled() {
+        return false;
     }
-    launcher::open_search();
-    // If it stopped by itself, have it ready for next time.
-    if enabled {
-        start();
+    if search_link::show() {
+        return true;
     }
+    start();
+    false
 }
 
 fn start() {

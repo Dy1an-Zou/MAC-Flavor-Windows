@@ -13,6 +13,9 @@ use super::{
     workout::{self, Workout},
 };
 use anyhow::Result;
+#[path = "companion/completion.rs"]
+mod completion;
+use completion::Completion;
 #[path = "companion/playback.rs"]
 mod playback;
 use playback::Playback;
@@ -248,6 +251,7 @@ pub struct Companion {
     _target: DesktopWindowTarget,
     path: ContainerVisual,
     playback: Playback,
+    completion: Option<Completion>,
     neutral: SpriteVisual,
     step: SpriteVisual,
     blink: SpriteVisual,
@@ -266,10 +270,12 @@ pub struct Companion {
     character: Character,
     place: Place,
     scale: f32,
-    /// Where it rests, where its walk ends, and where it is.
+    /// The stops and the last settled position. Never publish the destination
+    /// as the current position while Composition is still walking toward it.
     home: f32,
     away: f32,
     x: f32,
+    destination: Option<f32>,
     /// Its height in the window at rest, and how high it hops.
     ground: f32,
     hop: f32,
@@ -352,6 +358,9 @@ impl Companion {
             path.SetSize(Vector2::new(crab.0, crab.1))?;
             root.Children()?.InsertAtTop(&path)?;
             path.SetOffset(Vector3::new(home, crab_top, 0.0))?;
+            if entrance == Entrance::Arrive {
+                path.SetOpacity(0.0)?;
+            }
             let pose = |face, walking, visible| -> Result<SpriteVisual> {
                 let image = match size {
                     Some(size) => pose_image_sized(character, face, walking, size),
@@ -367,13 +376,14 @@ impl Companion {
             let blink = pose(Face::Sleep, false, false)?;
             let happy = pose(Face::Happy, false, false)?;
             let love = pose(Face::Love, false, false)?;
-            target.SetRoot(&root)?;
             let playback = Playback::new(root, &path, turn.width, crab.0, insets, on_bar)?;
+            target.SetRoot(&playback.stage)?;
             Ok(Self {
                 hwnd,
                 _target: target,
                 path,
                 playback,
+                completion: None,
                 neutral,
                 step,
                 blink,
@@ -391,6 +401,7 @@ impl Companion {
                 home,
                 away,
                 x: home,
+                destination: None,
                 ground: crab_top,
                 hop,
                 entrance,
@@ -485,10 +496,14 @@ impl Companion {
     }
 
     fn reset_pose(&mut self) -> Result<()> {
+        self.completion = None;
         if let Some(workout) = &self.workout {
             workout.stop()?;
         }
         self.path.StopAnimation(h!("Offset"))?;
+        if let Some(to) = self.destination.take() {
+            self.x = to;
+        }
         self.settle_bar()?;
         self.path.StopAnimation(h!("Opacity"))?;
         // A stopped fade keeps the opacity it had reached: back to whole.
@@ -537,6 +552,18 @@ impl Companion {
         if act != Act::Travel {
             self.reset_pose()?;
         }
+        if matches!(
+            act,
+            Act::Walk(_) | Act::Hop(_) | Act::Workout | Act::Appear | Act::Leave
+        ) {
+            let (next, completion) = Completion::run(&gfx.compositor, || self.play(gfx, act))?;
+            self.completion = Some(completion);
+            return Ok(next);
+        }
+        self.play(gfx, act)
+    }
+
+    fn play(&mut self, gfx: &Gfx, act: Act) -> Result<Next> {
         let delay = match act {
             Act::Rest(time) => time,
             Act::Blink => {
@@ -607,7 +634,10 @@ impl Companion {
             }
         };
         // It takes the pointer only while it stands where it is.
-        self.place_hit(!matches!(act, Act::Walk(_) | Act::Leave | Act::Workout));
+        self.place_hit(!matches!(
+            act,
+            Act::Walk(_) | Act::Appear | Act::Leave | Act::Workout
+        ));
         Ok(Next::Wait(delay))
     }
 
@@ -648,7 +678,7 @@ impl Companion {
     /// and two hops. How long it takes, or none when it is busy (walking)
     /// or was just hovered.
     pub fn react(&mut self, gfx: &Gfx, poke: Poke) -> Result<Option<Duration>> {
-        if self.is_paused() || !self.still {
+        if self.is_paused() || !self.still || self.playback.adjusting() {
             return Ok(None);
         }
         let now = Instant::now();
@@ -667,7 +697,8 @@ impl Companion {
         };
         self.show(face)?;
         if self.motion {
-            self.hops(gfx, hops)?;
+            let (_, completion) = Completion::run(&gfx.compositor, || self.hops(gfx, hops))?;
+            self.completion = Some(completion);
         }
         Ok(Some(HOP * u32::from(hops) + Duration::from_millis(500)))
     }
@@ -732,8 +763,9 @@ impl Companion {
         )?;
         self.path.StartAnimation(h!("Offset"), &animation)?;
         // Eight steps a second, alternating the standing and stepping poses.
-        let frames = ((time.as_secs_f32() * 8.0).round() as u32).max(2);
-        for (pose, phase) in [(&self.neutral, false), (&self.step, true)] {
+        // Both ends meet the standing pose. Never cut a stride in half.
+        let frames = 2 * ((time.as_secs_f32() * 4.0).round() as u32).max(1);
+        for (pose, phase) in [(&self.neutral, true), (&self.step, false)] {
             let steps = c.CreateScalarKeyFrameAnimation()?;
             steps.SetDuration(span(time))?;
             for frame in 0..=frames {
@@ -750,7 +782,7 @@ impl Companion {
             }
             pose.StartAnimation(h!("Opacity"), &steps)?;
         }
-        self.x = to;
+        self.destination = Some(to);
         Ok(time)
     }
 }
@@ -763,6 +795,7 @@ fn span(time: Duration) -> TimeSpan {
 
 impl Drop for Companion {
     fn drop(&mut self) {
+        self.completion = None;
         // SAFETY: This type uniquely owns its windows, on its UI thread.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
@@ -849,7 +882,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Offscreen test-owned companion windows only; no input or system setting changes"]
+    #[cfg_attr(
+        not(feature = "motion-lab"),
+        ignore = "Offscreen test-owned companion windows only; no input or system setting changes"
+    )]
     fn native_companions_greet_walk_visit_the_bar_and_release_their_windows() -> Result<()> {
         use muelle_core::frame::DockEdge;
         use windows::Win32::{
@@ -871,6 +907,7 @@ mod tests {
         for character in [
             Character::Crab,
             Character::Cat,
+            Character::Xiatiao,
             Character::Fox,
             Character::Capybara,
             Character::Mochi,

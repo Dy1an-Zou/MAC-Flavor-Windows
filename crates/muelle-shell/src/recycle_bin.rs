@@ -134,21 +134,42 @@ impl BinWatch {
     /// Notifications arrive in bursts, so receivers should coalesce them.
     #[must_use]
     pub fn register(hwnd: HWND, message: u32) -> Option<Self> {
+        Self::known_folder(hwnd, message, &FOLDERID_RecycleBinFolder, true)
+    }
+
+    pub fn downloads(hwnd: HWND, message: u32) -> Option<Self> {
+        Self::known_folder(
+            hwnd,
+            message,
+            &windows::Win32::UI::Shell::FOLDERID_Downloads,
+            false,
+        )
+    }
+
+    fn known_folder(
+        hwnd: HWND,
+        message: u32,
+        folder: &windows::core::GUID,
+        recursive: bool,
+    ) -> Option<Self> {
         // SAFETY: The identifier list is valid for this registration call, which copies it.
         unsafe {
             let pidl: *mut ITEMIDLIST =
-                SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)
-                    .ok()?;
+                SHGetKnownFolderIDList(folder, KF_FLAG_DEFAULT.0 as u32, None).ok()?;
             let entry = SHChangeNotifyEntry {
                 pidl,
-                fRecursive: true.into(),
+                fRecursive: recursive.into(),
             };
-            let events = SHCNE_CREATE
-                | SHCNE_DELETE
-                | SHCNE_RENAMEITEM
-                | SHCNE_UPDATEDIR
-                | SHCNE_UPDATEITEM
-                | SHCNE_UPDATEIMAGE;
+            let events = SHCNE_CREATE | SHCNE_DELETE | SHCNE_RENAMEITEM | SHCNE_UPDATEDIR;
+            // Avoid loading new previews on each chunk of an active download.
+            let events = if recursive {
+                events | SHCNE_UPDATEITEM | SHCNE_UPDATEIMAGE
+            } else {
+                events
+                    | windows::Win32::UI::Shell::SHCNE_MKDIR
+                    | windows::Win32::UI::Shell::SHCNE_RMDIR
+                    | windows::Win32::UI::Shell::SHCNE_RENAMEFOLDER
+            };
             let id = SHChangeNotifyRegister(
                 hwnd,
                 SHCNRF_ShellLevel | SHCNRF_InterruptLevel,

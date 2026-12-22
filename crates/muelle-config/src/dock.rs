@@ -121,6 +121,7 @@ pub enum DockPosition {
 pub enum MascotCharacter {
     Crab,
     Cat,
+    Xiatiao,
     Fox,
     Capybara,
     Mochi,

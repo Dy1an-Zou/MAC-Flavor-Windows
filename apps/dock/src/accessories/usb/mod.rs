@@ -163,6 +163,8 @@ fn decode_response(output: &[u8], paths: &[String]) -> Result<Vec<Reading>> {
         readings.len() <= 6
             && readings.iter().all(|r| slots.insert(r.slot)
                 && r.percent.is_none_or(|n| n <= 100)
+                && (!r.charging
+                    || matches!(profile.model, Model::Logitech | Model::LogitechHeadset))
                 && match profile.model {
                     Model::Logitech => (1..=profile.slots).contains(&r.slot),
                     Model::Compx | Model::Razer => r.slot == 1 && r.kind == Kind::Mouse,
@@ -315,6 +317,22 @@ impl Sources {
         }
         Ok(())
     }
+    /// An explicit look at the panel can request a fresh power report. Keep
+    /// the single probe queue and never bypass backoff or poll in a loop.
+    pub fn refresh_power(&mut self, now: Instant) {
+        for (path, entry) in &mut self.entries {
+            if entry.failures == 0
+                && self.in_flight.as_ref().is_none_or(|(busy, _)| busy != path)
+                && entry.next.saturating_duration_since(now) <= INTERVAL - Duration::from_secs(4)
+                && protocol::profile_path(path).is_some_and(|profile| {
+                    matches!(profile.model, Model::Logitech | Model::LogitechHeadset)
+                })
+            {
+                entry.next = entry.next.min(now);
+            }
+        }
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         if self.in_flight.is_some() {
             None
@@ -408,6 +426,8 @@ impl Sources {
                             percent: reading.percent,
                             conflicting: false,
                             active_audio: false,
+                            charging: reading.charging,
+                            usb: true,
                         },
                     })
                     .collect();
@@ -428,7 +448,7 @@ impl Sources {
         }
         // Receiver slots may sleep. Direct headsets retain a reading only after
         // transport failure, never after an explicit disconnected response.
-        for held in previous {
+        for mut held in previous {
             let grace = if held.slot != 0 {
                 RECEIVER_GRACE
             } else {
@@ -438,6 +458,8 @@ impl Sources {
                 && now.saturating_duration_since(held.seen) < grace
                 && !entry.devices.iter().any(|fresh| fresh.slot == held.slot)
             {
+                // Sleeping devices keep their last level, never a live charge indicator.
+                held.device.charging = false;
                 entry.devices.push(held);
             }
         }
@@ -474,6 +496,7 @@ mod tests {
         assert!(error.to_string().contains("HID++ ping: read timed out"));
         assert!(decode_response(&encode(Ok(Vec::new()))?, &paths)?.is_empty());
         let reading = Reading {
+            charging: false,
             slot: 1,
             kind: Kind::Mouse,
             percent: Some(90),
@@ -511,6 +534,7 @@ mod tests {
             result,
         };
         let reading = Reading {
+            charging: false,
             slot: 0,
             kind: Kind::Headset,
             percent: Some(65),
@@ -550,6 +574,7 @@ mod tests {
             path: path.into(),
             generation,
             result: Ok(vec![Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(90),
@@ -572,6 +597,7 @@ mod tests {
             path: key,
             generation,
             result: Ok(vec![Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(90),
@@ -633,6 +659,7 @@ mod tests {
             path: key.clone(),
             generation: old_generation,
             result: Ok(vec![Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(90),
@@ -644,6 +671,7 @@ mod tests {
             path: key.clone(),
             generation,
             result: Ok(vec![Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(90),
@@ -673,6 +701,7 @@ mod tests {
             path: path.into(),
             generation,
             result: Ok(vec![Reading {
+                charging: false,
                 slot: 0,
                 kind: Kind::Headset,
                 percent: Some(0),
@@ -704,6 +733,7 @@ mod tests {
         let key = protocol::receiver_key(path).unwrap_or_default();
         let generation = sources.entries[&key].generation;
         let mouse = Reading {
+            charging: true,
             slot: 1,
             kind: Kind::Mouse,
             percent: Some(90),
@@ -714,9 +744,18 @@ mod tests {
             result,
         };
         sources.complete(done(Ok(vec![mouse.clone()])));
+        assert!(sources.devices().next().unwrap().charging);
+        let now = Instant::now();
+        let later = sources.entries[&key].next;
+        sources.refresh_power(now);
+        assert_eq!(sources.entries[&key].next, later);
+        let refresh = now + Duration::from_secs(5);
+        sources.refresh_power(refresh);
+        assert_eq!(sources.entries[&key].next, refresh);
         // Asleep: the receiver answers, the mouse does not.
         sources.complete(done(Ok(Vec::new())));
         assert_eq!(sources.devices().next().and_then(|d| d.percent), Some(90));
+        assert!(!sources.devices().next().unwrap().charging);
         // A failed query does not drop it either.
         sources.complete(done(Err(anyhow::anyhow!("timeout"))));
         assert_eq!(sources.devices().count(), 1);
@@ -784,6 +823,7 @@ mod tests {
             path: path.into(),
             generation,
             result: Ok(vec![Reading {
+                charging: false,
                 slot: 1,
                 kind: Kind::Mouse,
                 percent: Some(50),
@@ -810,6 +850,7 @@ mod tests {
         let razer_entry = sources.entries.values().next().context("missing razer")?;
         assert_eq!(razer_entry.paths.len(), 2);
         let razer_reading = Reading {
+            charging: false,
             slot: 1,
             kind: Kind::Mouse,
             percent: Some(82),
@@ -866,6 +907,7 @@ mod tests {
         // Yichip accepts slot 1 keyboard or mouse.
         let yichip_path = r"\\?\hid#vid_3151&pid_5026&mi_01&col02#7&3333&0&0001#{hid-guid}";
         let yichip_reading = Reading {
+            charging: false,
             slot: 1,
             kind: Kind::Keyboard,
             percent: Some(73),
@@ -881,6 +923,7 @@ mod tests {
         // G535 accepts slot 0 headset.
         let g535_path = r"\\?\hid#vid_046d&pid_0ac4&mi_03#7&4444&0&0000#{hid-guid}";
         let g535_reading = Reading {
+            charging: false,
             slot: 0,
             kind: Kind::Headset,
             percent: Some(50),
@@ -895,6 +938,7 @@ mod tests {
         assert!(
             decode_response(
                 &encode(Ok(vec![Reading {
+                    charging: false,
                     slot: 1,
                     kind: Kind::Headset,
                     percent: Some(50),

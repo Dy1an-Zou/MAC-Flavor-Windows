@@ -9,6 +9,19 @@ use windows::Win32::{
 };
 
 #[test]
+fn partial_quota_arcs_start_at_twelve_and_cover_the_exact_percentage() {
+    for percent in 1..100 {
+        let arc = quota_arc(percent, 9.0, 7.0);
+        assert_eq!(arc.sweepDirection, D2D1_SWEEP_DIRECTION_CLOCKWISE);
+        assert_eq!(arc.arcSize == D2D1_ARC_SIZE_LARGE, percent > 50);
+        let angle = (arc.point.X - 9.0)
+            .atan2(9.0 - arc.point.Y)
+            .rem_euclid(std::f32::consts::TAU);
+        assert!((angle * 100.0 / std::f32::consts::TAU - f32::from(percent)).abs() < 0.001);
+    }
+}
+
+#[test]
 fn composition_device_keeps_native_thread_protection_and_survives_repeated_startup() -> Result<()> {
     let _queue = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {

@@ -350,7 +350,7 @@ fn native_status_items_follow_windows_preferences_without_overrides() -> Result<
         look.status.battery_percentage = mask & 8 != 0;
         bar.apply_look(&gfx, look.clone())?;
         for (action, on) in [
-            (Action::Search, look.status.buttons.search),
+            (Action::Search, true),
             (Action::TaskView, look.status.buttons.task_view),
             (Action::Widgets, look.status.buttons.widgets),
         ] {
@@ -621,7 +621,7 @@ fn native_system_monitor_sits_beside_the_app_name_and_samples_only_while_shown()
 
 #[test]
 #[ignore = "Hidden compositor fixture; synthetic volume, no audio writes"]
-fn native_volume_slider_hangs_under_the_speaker_while_there_is_an_output() -> Result<()> {
+fn native_sound_menu_remains_under_the_speaker_without_an_output() -> Result<()> {
     use anyhow::Context;
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
@@ -654,34 +654,22 @@ fn native_volume_slider_hangs_under_the_speaker_while_there_is_an_output() -> Re
     };
     look.track = None;
     look.status.volume = Some(volume);
-    look.panel = Some(Island::Volume);
     bar.apply_look(&gfx, look.clone())?;
-    assert_eq!(bar.panel, Some(Island::Volume));
+    bar.show_status(&gfx, Action::Sound, true)?;
+    assert_eq!(bar.panel, Some(Island::Status));
     let (speaker_left, speaker_right, _) = *bar
         .zones
         .iter()
-        .find(|(_, _, action)| *action == Action::Sound)
+        .find(|(_, _, a)| *a == Action::Sound)
         .context("speaker zone")?;
-    // The capsule hangs centred under the speaker, with its slider and mute.
-    let center = (bar.panel_span.left + bar.panel_span.right) / 2.0;
-    assert!(bar.panel_span.width() > 0.0);
-    assert!(center > speaker_left && center < speaker_right);
-    assert!(
-        bar.island_hits
-            .iter()
-            .any(|hit| matches!(hit.action, IslandAction::Volume(_)))
-    );
-    assert!(
-        bar.island_hits
-            .iter()
-            .any(|hit| matches!(hit.action, IslandAction::Mute))
-    );
-    assert!(bar.volume_controls.is_some());
-    // Without an output there is nothing to slide: the panel closes.
-    look.status.volume = None;
-    bar.apply_look(&gfx, look.clone())?;
+    let center = (speaker_left + speaker_right) * 0.5;
+    assert!(bar.panel_span.left <= center && center < bar.panel_span.right);
+    assert!(bar.panel_span.width() > 200.);
+    assert!(bar.volume_controls.is_none());
+    bar.apply_volume_reading(&gfx, None)?;
+    assert_eq!(bar.panel, Some(Island::Status));
+    bar.dismiss_island(&gfx)?;
     assert_eq!(bar.panel, None);
-    assert_eq!(bar.panel_span.width(), 0.0);
 
     // Through a real click on the speaker: it opens, a second one closes.
     // Clicks redraw from the real screen, so lay the bar out from it too.
@@ -694,27 +682,26 @@ fn native_volume_slider_hangs_under_the_speaker_while_there_is_an_output() -> Re
         .context("speaker zone")?;
     let x = (left + right) / 2.0;
     bar.click(&gfx, x, 10.0)?;
-    assert_eq!(bar.panel, Some(Island::Volume));
+    assert_eq!(bar.panel, Some(Island::Status));
     assert!(bar.panel_span.width() > 0.0);
     // Windows follows a click with a move: resting on the speaker, or
     // going down to the slider, keeps it open.
     bar.pointer_moved(&gfx, x, 10.0)?;
     let below = (bar.bounds.bottom - bar.bounds.top) as f32 + 4.0;
     bar.pointer_moved(&gfx, x, below)?;
-    assert_eq!(bar.panel, Some(Island::Volume));
+    assert_eq!(bar.panel, Some(Island::Status));
     bar.click(&gfx, x, 10.0)?;
     assert_eq!(bar.panel, None);
-    // Moving away along the bar closes it, as the island's panels close.
-    bar.click(&gfx, x, 10.0)?;
-    assert_eq!(bar.panel, Some(Island::Volume));
-    bar.pointer_moved(&gfx, (x - 300.0).max(0.0), 10.0)?;
-    assert_eq!(bar.panel, None);
+    // Moving across a gap no longer closes the menu.
+    bar.click(&gfx, x, 10.)?;
+    bar.pointer_moved(&gfx, (x - 300.).max(0.), 10.)?;
+    assert_eq!(bar.panel, Some(Island::Status));
     Ok(())
 }
 
 #[test]
 #[ignore = "Hidden compositor fixture; synthetic Bluetooth states, no hardware changes"]
-fn native_bluetooth_indicator_appears_only_for_an_enabled_system_radio() -> Result<()> {
+fn native_bluetooth_indicator_stays_available_with_a_disabled_radio() -> Result<()> {
     use anyhow::Context;
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
@@ -756,7 +743,7 @@ fn native_bluetooth_indicator_appears_only_for_an_enabled_system_radio() -> Resu
     bar.apply_look(&gfx, look)?;
     bar.bluetooth_changed(&gfx)?;
     assert!(
-        !bar.zones
+        bar.zones
             .iter()
             .any(|(_, _, action)| *action == Action::Bluetooth)
     );
@@ -1556,6 +1543,8 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
             percent: Some(0),
             conflicting: false,
             active_audio: false,
+            charging: false,
+            usb: false,
         },
         Device {
             id: "headset".into(),
@@ -1564,6 +1553,8 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
             percent: None,
             conflicting: false,
             active_audio: true,
+            charging: false,
+            usb: false,
         },
         Device {
             id: "keyboard".into(),
@@ -1572,6 +1563,8 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
             percent: Some(84),
             conflicting: false,
             active_audio: false,
+            charging: false,
+            usb: false,
         },
     ];
     let before = accessory_readings(&snapshot);
@@ -1621,14 +1614,17 @@ fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
                 let controls = bar.zones.len();
                 look.accessories = [
                     Some(AccessoryReading {
+                        charging: false,
                         kind: AccessoryKind::Mouse,
                         percent: Some(76),
                     }),
                     Some(AccessoryReading {
+                        charging: false,
                         kind: AccessoryKind::Headset,
                         percent: Some(58),
                     }),
                     Some(AccessoryReading {
+                        charging: false,
                         kind: AccessoryKind::Keyboard,
                         percent: Some(91),
                     }),
@@ -2105,12 +2101,12 @@ fn losing_a_session_closes_its_panel_without_opening_the_other() {
     );
     // The volume slider closes when there is no output to set.
     assert_eq!(
-        available_panel(Some(Island::Volume), true, true, false),
+        available_panel(Some(Island::Status), true, true, false),
         None
     );
     assert_eq!(
-        available_panel(Some(Island::Volume), false, false, true),
-        Some(Island::Volume)
+        available_panel(Some(Island::Status), false, false, true),
+        Some(Island::Status)
     );
 }
 
@@ -2161,7 +2157,6 @@ fn popup_surface_builds_in_both_themes_with_and_without_transparency() -> Result
 }
 
 #[test]
-#[ignore = "Requires Windows composition; no windows, credentials or HTTP"]
 fn compact_usage_rings_require_a_measured_quota_including_real_zero() -> Result<()> {
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
@@ -2177,7 +2172,7 @@ fn compact_usage_rings_require_a_measured_quota_including_real_zero() -> Result<
     };
     let gfx = Gfx::new()?;
     for light in [false, true] {
-        for scale in [1.0, 1.5, 2.0] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
             let geometry = IslandGeometry {
                 left: 0.0,
                 top: 0.0,
@@ -2205,7 +2200,7 @@ fn compact_usage_rings_require_a_measured_quota_including_real_zero() -> Result<
                     "unknown quota must only show its logo and dash"
                 );
             }
-            for percent in [0, 93, 100] {
+            for percent in [0, 28, 90, 93, 98, 99, 100] {
                 let usage = ProviderUsage {
                     state: State::Ready,
                     windows: vec![usage::Window {
@@ -2231,6 +2226,44 @@ fn compact_usage_rings_require_a_measured_quota_including_real_zero() -> Result<
                     3,
                     "real quota must keep its ring, even at zero"
                 );
+                let bubble = IslandGeometry {
+                    width: ((BUBBLE_USAGE_PADDING + BUBBLE_PROVIDER_WIDTH) * scale).round(),
+                    ..geometry
+                };
+                let pill = gfx.compositor.CreateContainerVisual()?;
+                let parts = pill.Children()?;
+                let providers = [(Provider::Codex, &usage, rgba(135, 190, 245, 255))];
+                super::island::draw_bubble_usage(&gfx, &parts, bubble, 23.0 * scale, &providers)?;
+                assert_eq!(
+                    parts.Count()?,
+                    2,
+                    "bubble must fit both the logo and remaining text at {scale}x"
+                );
+                let ring = gfx.compositor.CreateContainerVisual()?;
+                let ring_parts = ring.Children()?;
+                super::usage_capsules::draw_ring_usage(
+                    &gfx,
+                    &ring_parts,
+                    bubble,
+                    23.0 * scale,
+                    &providers,
+                    false,
+                )?;
+                assert_eq!(ring_parts.Count()?, 1);
+                let panel = gfx.compositor.CreateContainerVisual()?;
+                let rows = panel.Children()?;
+                draw_usage_row(
+                    &gfx,
+                    &rows,
+                    Provider::Codex,
+                    &usage,
+                    providers[0].2,
+                    scale,
+                    light,
+                    440.0 * scale,
+                    0.0,
+                )?;
+                assert_eq!(rows.Count()?, if percent == 100 { 7 } else { 8 });
             }
         }
     }

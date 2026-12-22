@@ -37,6 +37,28 @@ fn claude_native_console_and_desktop_images_are_distinguished_without_path_guess
 }
 
 #[test]
+fn quota_labels_show_remaining_without_changing_the_measured_usage() {
+    let codex = ready(parse_codex(&json!({"rate_limit": {
+        "primary_window": {"used_percent": 72, "limit_window_seconds": 604800}
+    }})));
+    assert_eq!(codex.compact_text(), "28%");
+    assert_eq!(codex.bar_text(true), "28%");
+    assert_eq!(codex.windows[0].used_percent, 72);
+
+    let mut plan = ready(parse_codex(&json!({"rate_limit": {
+        "primary_window": {"used_percent": 9, "limit_window_seconds": 18000},
+        "secondary_window": {"used_percent": 37, "limit_window_seconds": 604800}
+    }})));
+    assert_eq!(plan.bar_text(false), "91%");
+    assert_eq!(plan.bar_text(true), "91% · 63%");
+    for (used, label) in [(0, "100%"), (99, "1%"), (100, "0%"), (255, "0%")] {
+        plan.windows[0].used_percent = used;
+        assert_eq!(plan.compact_text(), label);
+    }
+    assert_eq!(ProviderUsage::default().bar_text(true), "—");
+}
+
+#[test]
 fn claude_real_quota_preserves_zero_and_reset_times() {
     let windows = parse_claude(&json!({
         "five_hour": {"utilization":0.0,"resets_at":"2026-11-23T03:00:00Z"},
@@ -79,9 +101,9 @@ fn opencode_only_shows_measured_go_quotas_for_a_running_client() {
     }})));
     assert!(snapshot.visible_providers(active).has(Provider::OpenCode));
     assert_eq!(Provider::OpenCode.name(), "OpenCode Go");
-    assert_eq!(snapshot.get(Provider::OpenCode).compact_text(), "15%");
-    assert_eq!(snapshot.get(Provider::OpenCode).bar_text(false), "15%");
-    assert_eq!(snapshot.get(Provider::OpenCode).bar_text(true), "15% · 35%");
+    assert_eq!(snapshot.get(Provider::OpenCode).compact_text(), "85%");
+    assert_eq!(snapshot.get(Provider::OpenCode).bar_text(false), "85%");
+    assert_eq!(snapshot.get(Provider::OpenCode).bar_text(true), "85% · 65%");
     assert_eq!(snapshot.get(Provider::OpenCode).windows.len(), 3);
     active.0[Provider::OpenCode as usize] = false;
     assert!(!snapshot.visible_providers(active).has(Provider::OpenCode));
@@ -111,10 +133,46 @@ fn opencode_failed_refresh_keeps_measured_quotas_stale_but_logout_clears_them() 
     let fetched_at = previous.fetched_at;
     merge(&mut previous, unavailable());
     assert!(previous.state == State::Unavailable);
-    assert_eq!(previous.compact_text(), "42%");
+    assert_eq!(previous.compact_text(), "58%");
     assert_eq!(previous.fetched_at, fetched_at);
     merge(&mut previous, sign_in());
     assert!(previous.windows.is_empty());
+}
+
+#[test]
+fn quota_text_respects_fractional_periods_and_model_names() {
+    let mut period = Window {
+        minutes: 90,
+        used_percent: 77,
+        label: None,
+        resets_at: None,
+    };
+    assert_eq!(period.title(), "90 min");
+    assert_eq!(period.period(true), "90 分钟");
+    period.minutes = 2880;
+    assert_eq!(period.title(), "2 d");
+    period.minutes = 300;
+    assert_eq!(period.period(true), "5 小时");
+    period.label = Some("Flash".into());
+    assert_eq!(period.period(true), "Flash");
+    let mut plan = ready(vec![period]);
+    for used in 0..=100 {
+        plan.windows[0].used_percent = used;
+        assert_eq!(plan.indicator_text(false), format!("{}%", 100 - used));
+        assert_eq!(plan.windows[0].used_percent, used);
+    }
+    plan.state = State::Unavailable;
+    assert_eq!(plan.indicator_text(true), "≈0%");
+    for state in [State::Loading, State::SignIn, State::Unavailable] {
+        assert_eq!(
+            ProviderUsage {
+                state,
+                ..ProviderUsage::default()
+            }
+            .indicator_text(true),
+            "—"
+        );
+    }
 }
 
 #[test]
@@ -429,7 +487,7 @@ fn zai_only_shows_measured_quotas_for_a_running_client() {
     }]);
     assert!(snapshot.visible_providers(active).has(Provider::Zai));
     assert_eq!(Provider::Zai.name(), "Z.ai GLM");
-    assert_eq!(snapshot.get(Provider::Zai).compact_text(), "15%");
+    assert_eq!(snapshot.get(Provider::Zai).compact_text(), "85%");
 
     active.0[Provider::Zai as usize] = false;
     assert!(!snapshot.visible_providers(active).has(Provider::Zai));

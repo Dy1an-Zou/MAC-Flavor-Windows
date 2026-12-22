@@ -326,6 +326,12 @@ impl App {
     /// another display changes nothing on the bar, and redrawing it took
     /// 25-50 ms of that move.
     pub(super) fn refresh_dock(&mut self) -> Result<()> {
+        self.download_shelf.sync(
+            self.input,
+            self.downloads
+                .as_deref()
+                .filter(|_| self.config.show_downloads),
+        );
         self.sync_display_apps();
         let monitor = self
             .dock_monitor()
@@ -383,9 +389,13 @@ impl App {
             self.close_group_view();
         }
         if let Some(view) = &self.folder_stack
-            && (popup_context_changed
-                || !view.matches_context(Theme::new(key.look), key.scale, key.edge)
-                || self.pinned_folder(&view.root_folder).is_none())
+            && ((view.dock == self.input
+                && (popup_context_changed
+                    || !view.matches_context(Theme::new(key.look), key.scale, key.edge)))
+                || !key
+                    .entries
+                    .iter()
+                    .any(|e| e.id.as_deref() == Some(view.root_folder.as_str())))
         {
             self.close_folder_stack();
         }
@@ -785,12 +795,15 @@ impl App {
             self.sync_weather();
             return Ok(());
         };
-        let mut state = magnify(
-            &stage.layout,
-            self.cursor,
-            self.amount.value,
-            &stage.magnifier,
-        );
+        // Keep the Download arrow under the measured origin when the cursor
+        // leaves the magnified Dock and travels up through the fan.
+        let (cursor, amount) = self
+            .folder_stack
+            .as_ref()
+            .filter(|v| v.dock == self.input)
+            .and_then(|v| v.magnification)
+            .unwrap_or((self.cursor, self.amount.value));
+        let mut state = magnify(&stage.layout, cursor, amount, &stage.magnifier);
         let now = Instant::now();
         if let Some(motion) = &stage.reorder {
             let elapsed = now.saturating_duration_since(motion.started);
@@ -811,7 +824,11 @@ impl App {
         let lift_of = |id: &str| {
             self.bounces.get(id).map_or(0.0, |bounce| {
                 let elapsed = now.duration_since(bounce.start).as_secs_f32();
-                bounce::lift(elapsed, stage.icon * BOUNCE_HEIGHT)
+                if self.downloads.as_deref() == Some(id) {
+                    super::feedback::download_lift(elapsed, stage.icon * BOUNCE_HEIGHT)
+                } else {
+                    bounce::lift(elapsed, stage.icon * BOUNCE_HEIGHT)
+                }
             })
         };
         // A group bounces for any of its apps (opening, asking for attention).
@@ -861,13 +878,21 @@ impl App {
                     .position(|entry| entry.id.as_deref() == Some(view.group_id.as_str()))
             })
             .or_else(|| {
-                self.folder_stack.as_ref().and_then(|view| {
-                    self.entries.iter().position(|entry| {
-                        entry.role == Role::PinnedFolder
-                            && entry.id.as_deref() == Some(view.root_folder.as_str())
+                self.folder_stack
+                    .as_ref()
+                    .filter(|v| v.dock == self.input)
+                    .and_then(|view| {
+                        self.entries.iter().position(|entry| {
+                            matches!(entry.role, Role::Folder | Role::PinnedFolder)
+                                && entry.id.as_deref() == Some(view.root_folder.as_str())
+                        })
                     })
-                })
             });
+        if let Some(view) = self.folder_stack.as_mut().filter(|v| v.dock == self.input)
+            && let Some(index) = open_group
+        {
+            view.mark_slot(&self.gfx, stage.scene.slot_visual(index))?;
+        }
         let at_rest = self.amount.value == 0.0
             && self.bounces.is_empty()
             && self.slide.is_settled()

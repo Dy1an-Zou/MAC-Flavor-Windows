@@ -120,6 +120,12 @@ const RADIO_STATE: PCWSTR =
     w!(r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState");
 
 fn airplane_mode() -> bool {
+    airplane_state().unwrap_or(false)
+}
+
+/// Keep a missing radio-management key distinct from a confirmed disabled mode.
+#[must_use]
+pub fn airplane_state() -> Option<bool> {
     let mut value = 0u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: Reads one DWORD into a local buffer of the given size.
@@ -134,7 +140,7 @@ fn airplane_mode() -> bool {
             Some(&mut size),
         )
     };
-    read.is_ok() && value == 1
+    (read.is_ok() && value <= 1).then_some(value == 1)
 }
 
 /// Posts `message` when airplane mode is turned on or off. Turning it on
@@ -174,25 +180,40 @@ struct DeviceChanged {
     window: isize,
     message: u32,
     default_changed: Arc<AtomicBool>,
+    devices_changed: Arc<AtomicBool>,
+}
+
+impl DeviceChanged_Impl {
+    fn topology(&self) {
+        // Endpoint arrivals often produce several callbacks in one burst.
+        if !self.devices_changed.swap(true, Ordering::AcqRel) {
+            notify(self.window, self.message);
+        }
+    }
 }
 
 impl IMMNotificationClient_Impl for DeviceChanged_Impl {
     fn OnDeviceStateChanged(&self, _id: &PCWSTR, _state: DEVICE_STATE) -> Result<()> {
+        self.topology();
         Ok(())
     }
 
     fn OnDeviceAdded(&self, _id: &PCWSTR) -> Result<()> {
+        self.topology();
         Ok(())
     }
 
     fn OnDeviceRemoved(&self, _id: &PCWSTR) -> Result<()> {
+        self.topology();
         Ok(())
     }
 
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _id: &PCWSTR) -> Result<()> {
         if flow == eRender && role == eConsole {
             self.default_changed.store(true, Ordering::Release);
-            notify(self.window, self.message);
+        }
+        if role == eConsole {
+            self.topology();
         }
         Ok(())
     }
@@ -205,6 +226,7 @@ impl IMMNotificationClient_Impl for DeviceChanged_Impl {
 /// The default speakers' volume, followed across device changes.
 pub struct AudioWatch {
     default_changed: Arc<AtomicBool>,
+    devices_changed: Arc<AtomicBool>,
     enumerator: IMMDeviceEnumerator,
     devices: IMMNotificationClient,
     /// Current default device, its volume control and our callback on it.
@@ -220,6 +242,7 @@ impl AudioWatch {
         // SAFETY: COM is initialized on this thread; the enumerator and the
         // registered client are released in `Drop`.
         let default_changed = Arc::new(AtomicBool::new(false));
+        let devices_changed = Arc::new(AtomicBool::new(false));
         let (enumerator, devices) = unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
@@ -227,6 +250,7 @@ impl AudioWatch {
                 window,
                 message,
                 default_changed: default_changed.clone(),
+                devices_changed: devices_changed.clone(),
             }
             .into();
             enumerator
@@ -236,12 +260,17 @@ impl AudioWatch {
         };
         Some(Self {
             default_changed,
+            devices_changed,
             enumerator,
             devices,
             endpoint: None,
             window,
             message,
         })
+    }
+
+    pub fn take_devices_changed(&self) -> bool {
+        self.devices_changed.swap(false, Ordering::AcqRel)
     }
 
     pub fn take_default_changed(&self) -> bool {
@@ -608,25 +637,61 @@ pub fn watch_privacy(hwnd: isize, message: u32) -> Option<crate::watch::Registry
 /// An app is using `capability` while its key has a start time and no stop
 /// time. Store apps have a key each; desktop programs sit under `NonPackaged`.
 fn capability_in_use(capability: &str) -> bool {
+    walk_active(capability, |_| true).unwrap_or(false)
+}
+
+/// The ConsentStore paths themselves never leave this function. Unreadable
+/// sources are distinct from a known empty list.
+#[must_use]
+pub fn active_clients(camera: bool) -> Option<Vec<String>> {
+    let mut rows = Vec::new();
+    walk_active(if camera { "webcam" } else { "microphone" }, |key| {
+        let name = String::from_utf16_lossy(key);
+        let label = if name.contains('#') {
+            name.rsplit('#')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(".exe")
+        } else {
+            name.rsplit_once('_').map_or(name.as_str(), |(s, _)| s)
+        };
+        let label: String = label
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect();
+        if !label.is_empty() {
+            rows.push(label);
+        }
+        false
+    })?;
+    rows.sort_unstable();
+    rows.dedup();
+    Some(rows)
+}
+
+fn walk_active(capability: &str, mut accept: impl FnMut(&[u16]) -> bool) -> Option<bool> {
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_QWORD, RegCloseKey, RegEnumKeyExW,
         RegGetValueW, RegOpenKeyExW,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-    let in_use = |parent: HKEY, path: &str| -> bool {
+    let mut in_use = |parent: HKEY, path: &str| -> Option<bool> {
         let mut key = HKEY::default();
         // SAFETY: Read-only registry walk; every opened key is closed.
         unsafe {
-            if RegOpenKeyExW(parent, &HSTRING::from(path), None, KEY_READ, &mut key).is_err() {
-                return false;
+            let opened = RegOpenKeyExW(parent, &HSTRING::from(path), None, KEY_READ, &mut key);
+            if opened.is_err() {
+                return (opened == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND)
+                    .then_some(false);
             }
             let mut found = false;
             let mut index = 0;
             loop {
                 let mut name = [0u16; 512];
                 let mut len = name.len() as u32;
-                if RegEnumKeyExW(
+                let result = RegEnumKeyExW(
                     key,
                     index,
                     Some(PWSTR(name.as_mut_ptr())),
@@ -635,10 +700,13 @@ fn capability_in_use(capability: &str) -> bool {
                     None,
                     None,
                     None,
-                )
-                .is_err()
-                {
+                );
+                if result == windows::Win32::Foundation::ERROR_NO_MORE_ITEMS {
                     break;
+                }
+                if result.is_err() {
+                    let _ = RegCloseKey(key);
+                    return None;
                 }
                 index += 1;
                 let read = |value: PCWSTR| {
@@ -658,17 +726,21 @@ fn capability_in_use(capability: &str) -> bool {
                 };
                 if read(w!("LastUsedTimeStart")).is_some_and(|start| start != 0)
                     && read(w!("LastUsedTimeStop")) == Some(0)
+                    && accept(&name[..len as usize])
                 {
                     found = true;
                     break;
                 }
             }
             let _ = RegCloseKey(key);
-            found
+            Some(found)
         }
     };
     let base = format!(
         r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capability}"
     );
-    in_use(HKEY_CURRENT_USER, &base) || in_use(HKEY_CURRENT_USER, &format!(r"{base}\NonPackaged"))
+    Some(
+        in_use(HKEY_CURRENT_USER, &base)?
+            || in_use(HKEY_CURRENT_USER, &format!(r"{base}\NonPackaged"))?,
+    )
 }

@@ -12,19 +12,20 @@ use windows::Win32::{
         Input::KeyboardAndMouse::GetCapture,
         WindowsAndMessaging::{
             DefWindowProcW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
-            EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-            EVENT_SYSTEM_MOVESIZEEND, HMENU, KillTimer, MA_ACTIVATE, MA_NOACTIVATE, OBJID_WINDOW,
-            PostMessageW, PostQuitMessage, SPI_SETDESKWALLPAPER, SetTimer, WM_CAPTURECHANGED,
-            WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED,
-            WM_INITMENUPOPUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-            WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_THEMECHANGED,
-            WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+            EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, HMENU,
+            KillTimer, MA_ACTIVATE, MA_NOACTIVATE, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+            SPI_SETDESKWALLPAPER, SetTimer, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_INITMENUPOPUP, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+            WM_RBUTTONUP, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_WTSSESSION_CHANGE,
+            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
 
-use crate::menubar::{MenuBar, StatusMenu};
+use crate::folder_stack_view::sources;
+use crate::menubar::MenuBar;
 use crate::{edge_watch, folder_menu, multi_window_view::MultiWindowAction};
 
 use super::{
@@ -93,14 +94,10 @@ pub(super) unsafe extern "system" fn on_win_event(
             // auto-hidden one: the dock had not hidden it (issue #230).
             with_app("barra de Windows visible", App::repair_taskbar);
         }
-        launcher::follow_panel(hwnd);
-        launcher::hidden_icons_lost_focus();
+        launcher::follow_start(hwnd);
         if tracker::is_task_switcher(hwnd) {
             with_app("Alt+Tab", App::task_switcher_opened);
-        } else if taskbar::is_hidden(hwnd)
-            && !launcher::opening_hidden_icons()
-            && !launcher::hidden_icons_open()
-        {
+        } else if taskbar::is_hidden(hwnd) {
             with_app("barra de tareas oculta", App::leave_hidden_taskbar);
         } else if !tracker::is_switch_transient(hwnd) {
             LAST_FRONT.store(hwnd.0 as isize, Ordering::Relaxed);
@@ -108,9 +105,7 @@ pub(super) unsafe extern "system" fn on_win_event(
         }
     } else if event == EVENT_OBJECT_LOCATIONCHANGE {
         if child == 0 {
-            launcher::follow_hidden_icons(hwnd);
-            launcher::follow_panel(hwnd);
-            launcher::handle_hidden_icons_tooltip(hwnd);
+            launcher::follow_start(hwnd);
             taskbar::hide_ghost_popup(hwnd);
             // An auto-hidden taskbar sliding in under the pointer (#230).
             if taskbar::is_exposed(hwnd) && !app_busy() {
@@ -139,14 +134,9 @@ pub(super) unsafe extern "system" fn on_win_event(
         if child == 0 && hwnd.0 as isize == tracker::foreground_window() {
             unsafe { SetTimer(Some(main_window()), FULLSCREEN_TIMER, SYNC_DELAY_MS, None) };
         }
-    } else if event == EVENT_OBJECT_CREATE
-        || event == EVENT_OBJECT_SHOW
-        || event == EVENT_OBJECT_NAMECHANGE
-    {
+    } else if event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_SHOW {
         if child == 0 {
-            launcher::follow_hidden_icons(hwnd);
-            launcher::follow_panel(hwnd);
-            launcher::handle_hidden_icons_tooltip(hwnd);
+            launcher::follow_start(hwnd);
         }
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if app_busy() {
@@ -202,23 +192,9 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
     });
 }
 
-/// Closes the hidden icons before a click or right-click at `x`, `y` on the
-/// bar `window` opens anything else, as one taskbar flyout closes another.
-fn close_hidden_icons_for(app: &mut App, window: isize, x: f32, y: f32) {
-    let on_arrow = app
-        .menubar
-        .as_mut()
-        .and_then(|bar| bar.bar_mut(window))
-        .is_some_and(|bar| bar.hidden_icons_at(x, y));
-    if !on_arrow {
-        launcher::close_hidden_icons();
-    }
-}
-
 /// A click at `x`, `y` on the menu bar, or its copy on another display, whose
 /// window is `window`.
 fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option<Outside>> {
-    close_hidden_icons_for(app, window, x, y);
     // What is under the pointer on that bar.
     fn on<T>(
         app: &mut App,
@@ -239,26 +215,6 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
     };
     let mut opened_notifications = false;
     let outside = primary.with_bar(&gfx, window, |bar| {
-        if let Some(anchor) = bar.input_switcher_anchor(x, y) {
-            bar.dismiss_island(&gfx)?;
-            return Ok(Some(Outside::InputMenu {
-                gfx: gfx.clone(),
-                anchor,
-                look: crate::appearance::menu_bar(),
-            }));
-        }
-        // The battery's power modes, as macOS's battery menu.
-        if let Some((kind @ StatusMenu::Power, anchor)) = bar.status_menu_at(x, y)
-            && super::status_menus::battery_has_menu()
-        {
-            bar.dismiss_island(&gfx)?;
-            return Ok(Some(Outside::StatusMenu {
-                gfx: gfx.clone(),
-                anchor,
-                look: crate::appearance::menu_bar(),
-                kind,
-            }));
-        }
         opened_notifications = bar.notifications_at(x, y);
         bar.click(&gfx, x, y)?;
         Ok(None)
@@ -290,7 +246,6 @@ pub fn menu_bar_tray_context(x: f32, y: f32) {
 /// whose window is `window`: the island's menu over the player or AI usage,
 /// the icon's own menu over a tray icon.
 fn context_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option<Outside>> {
-    close_hidden_icons_for(app, window, x, y);
     let gfx = app.gfx.clone();
     let Some(primary) = &mut app.menubar else {
         return Ok(None);
@@ -305,17 +260,8 @@ fn context_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Opti
                 section,
             }));
         }
-        // The speaker's devices, and the battery's power modes.
-        if let Some((kind, anchor)) = bar.status_menu_at(x, y)
-            && (kind == StatusMenu::Sound || super::status_menus::battery_has_menu())
-        {
-            bar.dismiss_island(&gfx)?;
-            return Ok(Some(Outside::StatusMenu {
-                gfx: gfx.clone(),
-                anchor,
-                look: crate::appearance::menu_bar(),
-                kind,
-            }));
+        if bar.status_menu_context(&gfx, x, y)? {
+            return Ok(None);
         }
         bar.tray_context(x, y);
         Ok(None)
@@ -346,6 +292,9 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::DpiChanged => {}
                 MirrorEvent::Context(x, y) => context = Some((x, y)),
                 MirrorEvent::Press(x, y) => {
+                    if bar.press_status(&gfx, x, y)? {
+                        return Ok(());
+                    }
                     bar.press_shelf(x, y);
                     if !bar.press_progress(&gfx, x, y)?
                         && !bar.press_library_search(&gfx, x, y)?
@@ -355,6 +304,9 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     }
                 }
                 MirrorEvent::Release(x, y) => {
+                    if bar.release_status(&gfx, Some((x, y)))? {
+                        return Ok(());
+                    }
                     let seek = bar.release_progress(Some(x));
                     let search = bar.release_library_search(&gfx, Some(x))?;
                     let library = bar.release_library_scroll(&gfx, Some(y))?;
@@ -367,6 +319,9 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     }
                 }
                 MirrorEvent::CaptureLost => {
+                    if bar.release_status(&gfx, None)? {
+                        return Ok(());
+                    }
                     bar.release_progress(None);
                     bar.release_library_search(&gfx, None)?;
                     bar.release_library_scroll(&gfx, None)?;
@@ -400,9 +355,23 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
     used
 }
 
+pub fn menu_bar_status_event(hwnd: HWND, event: crate::menubar::StatusEvent) {
+    with_app("status menu", |app| {
+        if let Some(primary) = &mut app.menubar {
+            primary.with_bar(&app.gfx, hwnd.0 as isize, |bar| {
+                bar.status_event(&app.gfx, event)
+            })?;
+        }
+        Ok(())
+    });
+}
+
 pub fn menu_bar_slider_press(x: f32, y: f32) {
     with_app("volumen", |app| {
         if let Some(bar) = &mut app.menubar {
+            if bar.press_status(&app.gfx, x, y)? {
+                return Ok(());
+            }
             bar.press_shelf(x, y);
         }
         if let Some(bar) = &mut app.menubar
@@ -426,6 +395,9 @@ pub fn menu_bar_scrolled(point: POINT, delta: i16) -> bool {
 pub fn menu_bar_slider_release(point: Option<(f32, f32)>) -> bool {
     with_app_value("control multimedia", |app| match &mut app.menubar {
         Some(bar) => {
+            if bar.release_status(&app.gfx, point)? {
+                return Ok(true);
+            }
             let seek = bar.release_progress(point.map(|point| point.0));
             let search = bar.release_library_search(&app.gfx, point.map(|point| point.0))?;
             let library = bar.release_library_scroll(&app.gfx, point.map(|point| point.1))?;
@@ -654,31 +626,41 @@ pub fn folder_stack_tick() {
             app.close_folder_stack();
             return Ok(None);
         }
-        if let Some(view) = &app.folder_stack
+        if let Some(view) = &mut app.folder_stack
             && let Some(path) = view.drag_started_from_tick()?
         {
-            app.close_folder_stack();
-            return Ok(Some(Outside::DragFile(path)));
+            return Ok(app.start_stack_drag(path));
         }
         Ok(None)
     });
 }
 
-pub fn folder_stack_press() {
+pub fn folder_stack_accepts_press(hwnd: HWND, screen: POINT) -> bool {
+    with_app_value("elemento de carpeta", |app| {
+        Ok(app
+            .folder_stack
+            .as_ref()
+            .is_some_and(|view| view.accepts_press(hwnd, screen)))
+    })
+}
+
+pub fn folder_stack_press(point: POINT) {
     with_app("carpeta en el dock", |app| match &mut app.folder_stack {
-        Some(view) => view.press(&app.gfx),
+        Some(view) => view.press(&app.gfx, point),
         None => Ok(()),
     });
 }
 
-pub fn folder_stack_moved(primary_down: bool) {
+pub fn folder_stack_moved(primary_down: bool, point: POINT) {
     with_app_then("arrastrar desde carpeta", |app| {
-        app.folder_stack_moved(primary_down)
+        app.folder_stack_moved(primary_down, point)
     });
 }
 
-pub fn folder_stack_release() {
-    with_app_then("abrir desde carpeta", App::folder_stack_released);
+pub fn folder_stack_release(point: POINT) {
+    with_app_then("abrir desde carpeta", |app| {
+        app.folder_stack_released(point)
+    });
 }
 
 pub fn folder_stack_menu() {
@@ -896,6 +878,29 @@ pub(super) unsafe extern "system" fn wndproc(
             // the button message so the same click also opens the chosen app.
             return LRESULT(if activate { MA_ACTIVATE } else { MA_NOACTIVATE } as isize);
         }
+        super::panels::COMMAND if hwnd == main_window() => {
+            let done = with_app_value("panel", |app| app.panel_command(w.0, l.0));
+            return LRESULT(isize::from(done));
+        }
+        crate::folder_stack_view::transfers::CHANGED => {
+            with_app("actividad de descargas", App::download_activity);
+        }
+        sources::DOWNLOADS_CHANGED => {
+            // Coalesce renames, creates and deletes from one download.
+            unsafe { SetTimer(Some(hwnd), sources::REFRESH, 240, None) };
+        }
+        WM_TIMER if w.0 == sources::REFRESH => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), w.0);
+            }
+            with_app("actualizar descargas", |app| {
+                app.download_shelf.refresh(app.input);
+                Ok(())
+            });
+        }
+        WM_TIMER if w.0 == sources::READY => {
+            with_app("descargas", App::downloads_ready);
+        }
         ASSETS_READY => {
             // SAFETY: Coalesce background results on this UI window.
             unsafe { SetTimer(Some(hwnd), ASSETS_TIMER, ASSETS_DELAY_MS, None) };
@@ -1088,6 +1093,9 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_TIMER if w.0 == super::COMPANION_TIMER => {
             with_app("mascota en reposo", App::companion_tick)
+        }
+        super::companion::ANIMATION_DONE => {
+            with_app("fin de animación de mascota", App::companion_animation_done)
         }
         WM_TIMER if w.0 == WELCOME_TIMER => with_app("bienvenida", App::welcome),
         WM_TIMER if w.0 == BREAK_TIMER => with_app("descanso", App::break_tick),

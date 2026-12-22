@@ -51,13 +51,17 @@ fn cache_path() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Muelle\\usage.json"))
 }
 
-/// A reading whose main window has already reset says nothing any more.
-fn outdated(usage: &ProviderUsage) -> bool {
-    usage
-        .windows
-        .first()
-        .and_then(|window| window.resets_at)
-        .is_some_and(|resets| SystemTime::from(resets) <= SystemTime::now())
+/// Never substitute a weekly limit for a reset primary window. A secondary
+/// limit can reset earlier and must disappear independently.
+fn expire_resets(usage: &mut ProviderUsage, now: SystemTime) -> bool {
+    let expired = |w: &super::Window| w.resets_at.is_some_and(|at| SystemTime::from(at) <= now);
+    if usage.windows.first().is_some_and(expired) {
+        *usage = ProviderUsage::default();
+        return true;
+    }
+    let before = usage.windows.len();
+    usage.windows.retain(|window| !expired(window));
+    usage.windows.len() != before
 }
 
 pub(super) fn load_cache(path: &Path) -> Snapshot {
@@ -65,16 +69,14 @@ pub(super) fn load_cache(path: &Path) -> Snapshot {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    let now = SystemTime::now();
     for usage in &mut snapshot.providers {
-        if outdated(usage) {
-            *usage = ProviderUsage::default();
-        }
+        expire_resets(usage, now);
     }
     snapshot
 }
 
-pub(super) fn save_cache(path: &Path, snapshot: &Snapshot) {
-    let mut kept = snapshot.clone();
+pub(super) fn save_cache(path: &Path, mut kept: Snapshot) {
     for usage in &mut kept.providers {
         // A Desktop observation is tied to the running app: never stored.
         if usage.windows.is_empty() || usage.local_account.is_some() {
@@ -121,17 +123,34 @@ impl Monitor {
             .current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        snapshot.providers[Provider::Claude as usize].expire_local(SystemTime::now());
-        snapshot.clone()
+        let now = SystemTime::now();
+        snapshot.providers[Provider::Claude as usize].expire_local(now);
+        let mut visible = snapshot.clone();
+        drop(snapshot);
+        for usage in &mut visible.providers {
+            expire_resets(usage, now);
+        }
+        visible
     }
 
     pub fn is_refreshing(&self) -> bool {
         self.running.load(Ordering::Acquire)
     }
 
-    /// The providers whose client is running, from the last scan (see `active`).
-    pub fn active_providers(&self) -> super::ActiveProviders {
-        self.active().providers
+    /// Hidden bars keep their last layout without waking a process scanner.
+    /// When shown, one scan result drives both visibility and refresh.
+    pub fn poll(&mut self, shown: bool) -> super::ActiveProviders {
+        if !shown {
+            return self
+                .clients
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0
+                .providers;
+        }
+        let active = self.active();
+        self.refresh_for(active, false);
+        active.providers
     }
 
     /// The AI clients running, from the last scan. A stale scan is redone on
@@ -209,13 +228,15 @@ impl Monitor {
         self.last_active = active;
     }
 
-    pub fn refresh(&mut self, force: bool) {
-        if self.running.swap(true, Ordering::AcqRel) {
+    pub fn refresh_now(&mut self) {
+        self.refresh_for(self.active(), true);
+    }
+
+    fn refresh_for(&mut self, active: ActiveClients, force: bool) {
+        if self.is_refreshing() {
             return;
         }
-        let active = self.active();
         if !active.providers.any() {
-            self.running.store(false, Ordering::Release);
             self.mark_inactive();
             return;
         }
@@ -225,9 +246,24 @@ impl Monitor {
                 .last_started
                 .is_some_and(|then| then.elapsed() < REFRESH_INTERVAL)
         {
-            self.running.store(false, Ordering::Release);
-            return;
+            // Consume each reset once. The response may still describe the old
+            // period, so merge filters those results before another refresh.
+            let now = SystemTime::now();
+            let mut current = self
+                .current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut reset = false;
+            for provider in Provider::ALL {
+                if active.providers.has(provider) {
+                    reset |= expire_resets(&mut current.providers[provider as usize], now);
+                }
+            }
+            if !reset {
+                return;
+            }
         }
+        self.running.store(true, Ordering::Release);
         self.last_started = Some(Instant::now());
         self.record_active(active);
         let current = Arc::clone(&self.current);
@@ -235,27 +271,35 @@ impl Monitor {
         let alive = Arc::clone(&self.alive);
         let hwnd = self.hwnd;
         let message = self.changed_message;
-        thread::spawn(move || {
-            let fetched = fetch_in_child();
-            {
-                let mut stored = current
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for (previous, fetched) in stored.providers.iter_mut().zip(fetched.providers) {
-                    merge(previous, fetched);
+        let started = thread::Builder::new()
+            .name("muelle-usage".into())
+            .spawn(move || {
+                let fetched = fetch_in_child();
+                let save = {
+                    let mut stored = current
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (previous, fetched) in stored.providers.iter_mut().zip(fetched.providers) {
+                        merge(previous, fetched);
+                    }
+                    cache_path().map(|path| (path, stored.clone()))
+                };
+                // File I/O must not block the UI thread's snapshot mutex.
+                if let Some((path, snapshot)) = save {
+                    save_cache(&path, snapshot);
                 }
-                if let Some(path) = cache_path() {
-                    save_cache(&path, &stored);
+                running.store(false, Ordering::Release);
+                if alive.load(Ordering::Acquire) {
+                    // SAFETY: The window is owned by the live menu bar; posting is asynchronous.
+                    unsafe {
+                        let _ =
+                            PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+                    }
                 }
-            }
-            running.store(false, Ordering::Release);
-            if alive.load(Ordering::Acquire) {
-                // SAFETY: The window is owned by the live menu bar; posting is asynchronous.
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
-                }
-            }
-        });
+            });
+        if started.is_err() {
+            self.running.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -314,12 +358,14 @@ impl Drop for Monitor {
     }
 }
 
-pub(super) fn merge(previous: &mut ProviderUsage, fetched: ProviderUsage) {
+pub(super) fn merge(previous: &mut ProviderUsage, mut fetched: ProviderUsage) {
+    let now = SystemTime::now();
+    expire_resets(&mut fetched, now);
+    expire_resets(previous, now);
     // A logout (`SignIn`) does clear it.
     if fetched.state == State::Unavailable
         && previous.local_account.is_none()
         && !previous.windows.is_empty()
-        && !outdated(previous)
     {
         previous.state = State::Unavailable;
     } else {
@@ -374,9 +420,9 @@ mod cache_tests {
         let mut snapshot = Snapshot::default();
         snapshot.providers[0] = reading(60);
         snapshot.providers[1] = reading(-1);
-        save_cache(&path, &snapshot);
+        save_cache(&path, snapshot);
         let loaded = load_cache(&path);
-        assert_eq!(loaded.providers[0].compact_text(), "42%");
+        assert_eq!(loaded.providers[0].compact_text(), "58%");
         assert_eq!(loaded.providers[1].compact_text(), "—");
         let _ = std::fs::remove_file(path);
     }
@@ -391,6 +437,59 @@ mod cache_tests {
                 ..ProviderUsage::default()
             },
         );
-        assert_eq!(previous.compact_text(), "42%");
+        assert_eq!(previous.compact_text(), "58%");
+        assert_eq!(previous.indicator_text(false), "≈58%");
+    }
+
+    #[test]
+    fn reset_boundaries_apply_to_live_primary_and_secondary_readings() {
+        let mut usage = reading(60);
+        let mut weekly = reading(30).windows.remove(0);
+        weekly.minutes = 10080;
+        weekly.used_percent = 89;
+        let edge = weekly
+            .resets_at
+            .map(SystemTime::from)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        usage.windows.push(weekly);
+        assert!(!expire_resets(&mut usage, edge - Duration::from_millis(1)));
+        assert_eq!(usage.indicator_text(true), "58% · 11%");
+        assert!(expire_resets(&mut usage, edge));
+        assert_eq!(usage.indicator_text(true), "58%");
+        assert!(!expire_resets(&mut usage, edge));
+        let mut old = reading(-1);
+        old.windows.push(usage.windows.remove(0));
+        let monitor = Monitor::new(0, 0);
+        monitor
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .providers[Provider::Codex as usize] = old.clone();
+        assert_eq!(
+            monitor.snapshot().get(Provider::Codex).indicator_text(true),
+            "—"
+        );
+        merge(&mut old, super::super::unavailable());
+        assert!(old.windows.is_empty());
+        let mut fresh = reading(10);
+        merge(&mut fresh, reading(-1));
+        assert_eq!(fresh.indicator_text(false), "—");
+    }
+
+    #[test]
+    fn hidden_refreshes_neither_scan_nor_query() {
+        let mut monitor = Monitor::new(0, 0);
+        let mut active = ActiveClients::default();
+        active.providers.0[Provider::Codex as usize] = true;
+        *monitor
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (active, None);
+        for _ in 0..100 {
+            assert!(monitor.poll(false).has(Provider::Codex));
+            assert!(!monitor.scanning.load(Ordering::Acquire));
+            assert!(!monitor.is_refreshing());
+        }
+        assert!(monitor.last_started.is_none());
     }
 }

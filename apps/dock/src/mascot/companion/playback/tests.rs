@@ -30,9 +30,231 @@ fn place(scale: f32) -> Place {
     }
 }
 
-const CHARACTERS: [Character; 7] = [
+// Measure the face in real compositor pixels. The tail, lifted paw and
+// barbell are deliberately outside the forehead band used for this check.
+fn face_x(gfx: &Gfx, view: &Companion) -> Result<i32> {
+    use crate::gfx::visual_test::{pixels, pump};
+    let commit = gfx.compositor.RequestCommitAsync()?;
+    let start = Instant::now();
+    while commit.Status()? == windows_future::AsyncStatus::Started {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(3),
+            "visual commit timed out"
+        );
+        pump();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    commit.GetResults()?;
+    let (width, height, image) = pixels(gfx, &view.playback.stage)?;
+    assert_eq!((width, height), (1543, 56));
+    let mut head = Vec::new();
+    for y in 18..25 {
+        for x in 0..width {
+            if image[((y * width + x) * 4 + 3) as usize] > 160 {
+                head.push(x as i32);
+            }
+        }
+    }
+    head.sort_unstable();
+    anyhow::ensure!(
+        head.len() > 90,
+        "missing Xiatiao, {} lit pixels",
+        head.len()
+    );
+    assert!(head.last().unwrap() - head.first().unwrap() < 60);
+    Ok(head[head.len() / 2])
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Capture only our offscreen Xiatiao visual; no desktop, input or device changes"
+)]
+fn native_xiatiao_both_walks_reach_the_last_frame_before_a_pose_change() -> Result<()> {
+    let _queue = queue()?;
+    let gfx = Gfx::new()?;
+    let lane = Place::Bar {
+        left: -32000,
+        right: -30457,
+        top: -32000,
+        bottom: -31944,
+    };
+    let mut view = Companion::new(&gfx, Character::Xiatiao, lane, 2., Entrance::Quiet, None)?;
+    view.playback
+        .stage
+        .SetRelativeSizeAdjustment(Vector2::new(0., 0.))?;
+    view.playback.stage.SetSize(Vector2::new(1543., 56.))?;
+    view.set_motion(true)?;
+    let home = face_x(&gfx, &view)?;
+    for spot in [Spot::Away, Spot::Home] {
+        let origin = view.x;
+        view.script = VecDeque::from([Act::Walk(spot), Act::Smile]);
+        assert_eq!(view.advance(&gfx)?, Next::Wait(Duration::from_secs(8)));
+        assert!(view.waiting_for_animation());
+        let clock = view.path.TryGetAnimationController(h!("Offset"))?;
+        view.pause()?;
+        let mut samples = Vec::new();
+        for n in 192..200 {
+            let t = n as f32 / 200.;
+            for c in view.playback.paused.as_ref().unwrap() {
+                c.SetProgress(t)?;
+            }
+            assert!((clock.Progress()? - t).abs() < 0.0001);
+            assert!(view.waiting_for_animation());
+            let x = face_x(&gfx, &view)?;
+            assert_eq!(view.x, origin, "walking must not commit its target early");
+            let expected =
+                home as f32 + origin - view.home + (view.destination.unwrap() - origin) * t;
+            anyhow::ensure!(
+                (x as f32 - expected).abs() <= 2.,
+                "t={t} x={x} expected={expected}"
+            );
+            samples.push(x);
+        }
+        view.resume()?;
+        let start = Instant::now();
+        while view.waiting_for_animation() {
+            crate::gfx::visual_test::pump();
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "missing Completed"
+            );
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(view.animation_finished());
+        samples.push(face_x(&gfx, &view)?);
+        assert_eq!(view.advance(&gfx)?, Next::Wait(SMILE));
+        samples.push(face_x(&gfx, &view)?);
+        eprintln!("XIATIAO_END {spot:?} pixels={samples:?}");
+        let sign = if spot == Spot::Home { -1 } else { 1 };
+        assert!(
+            samples
+                .windows(2)
+                .all(|s| (-1..=10).contains(&(sign * (s[1] - s[0]))))
+        );
+        assert!((samples[8] - samples[9]).abs() <= 1);
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Readback from a test-owned compositor, no desktop capture"
+)]
+fn native_xiatiao_never_changes_sides_when_a_module_moves() -> Result<()> {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
+    let _queue = queue()?;
+    let gfx = Gfx::new()?;
+    let lane = |lo, hi| Place::Bar {
+        left: -32000 + lo,
+        right: -32000 + hi,
+        top: -32000,
+        bottom: -31944,
+    };
+    let mut view = Companion::new(
+        &gfx,
+        Character::Xiatiao,
+        lane(0, 1543),
+        2.,
+        Entrance::Quiet,
+        None,
+    )?;
+    view.playback
+        .stage
+        .SetRelativeSizeAdjustment(Vector2::new(0., 0.))?;
+    view.playback.stage.SetSize(Vector2::new(1543., 56.))?;
+    view.set_motion(true)?;
+    let rect = |view: &Companion| -> Result<RECT> {
+        let mut r = RECT::default();
+        unsafe {
+            GetWindowRect(view.hwnd, &mut r)?;
+        }
+        Ok(r)
+    };
+    let host = rect(&view)?;
+    let home = face_x(&gfx, &view)?;
+    // Active relayout, independent of all timers and walking keyframes.
+    assert!(view.reflow_bar(lane(16, 1543))?);
+    let bound = view
+        .playback
+        .root
+        .Properties()?
+        .TryGetAnimationController(h!("Left"))?;
+    bound.Pause()?;
+    let mut nudges = vec![];
+    for i in 0..=4 {
+        bound.SetProgress(i as f32 / 4.)?;
+        nudges.push(face_x(&gfx, &view)?);
+    }
+    assert!(
+        nudges.windows(2).all(|p| (-1..=6).contains(&(p[1] - p[0]))),
+        "{nudges:?}"
+    );
+    assert!((nudges[4] - home - 16).abs() <= 2, "{nudges:?}");
+    bound.Resume()?;
+    let wait = |view: &Companion| -> Result<()> {
+        let start = Instant::now();
+        while view.waiting_for_animation() {
+            crate::gfx::visual_test::pump();
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "missing layout completion"
+            );
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        Ok(())
+    };
+    wait(&view)?;
+    assert!(view.reflow_bar(lane(0, 1543))?);
+    view.script = VecDeque::from([
+        Act::Walk(Spot::Away),
+        Act::Smile,
+        Act::Walk(Spot::Home),
+        Act::Smile,
+    ]);
+    let far_margin = 1543 - (home + (view.away - view.home).round() as i32);
+    for (lo, hi, expected) in [(140, 1260, 1260 - far_margin), (260, 1380, 260 + home)] {
+        view.advance(&gfx)?;
+        view.pause()?;
+        let progress = |view: &Companion, t| -> Result<()> {
+            for clock in view.playback.paused.as_ref().unwrap() {
+                clock.SetProgress(t)?;
+            }
+            Ok(())
+        };
+        progress(&view, 0.5)?;
+        let before = face_x(&gfx, &view)?;
+        assert!(view.reflow_bar(lane(lo, hi))?);
+        let middle = face_x(&gfx, &view)?;
+        assert!((before - middle).abs() <= 1);
+        progress(&view, 0.96)?;
+        let edge = face_x(&gfx, &view)?;
+        assert!((edge - expected).abs() <= 3, "{edge} {expected}");
+        assert!(view.reflow_bar(lane(0, 1543))?);
+        progress(&view, 0.995)?;
+        assert!((face_x(&gfx, &view)? - edge).abs() <= 1);
+        assert!(
+            !view.reflow_bar(lane(1840, 2800))?,
+            "cannot cross the capsule"
+        );
+        assert_eq!(rect(&view)?, host);
+        view.resume()?;
+        wait(&view)?;
+        assert_eq!(view.advance(&gfx)?, Next::Wait(SMILE));
+        let settled = face_x(&gfx, &view)?;
+        assert!((settled - edge).abs() <= 1, "{settled} {edge}");
+        eprintln!(
+            "XIATIAO_REFLOW nudges={nudges:?} middle=[{before},{middle}] edge=[{edge},{settled}] host=fixed disjoint=refused"
+        );
+    }
+    Ok(())
+}
+
+const CHARACTERS: [Character; 8] = [
     Character::Crab,
     Character::Cat,
+    Character::Xiatiao,
     Character::Fox,
     Character::Capybara,
     Character::Mochi,
@@ -41,7 +263,10 @@ const CHARACTERS: [Character; 7] = [
 ];
 
 #[test]
-#[ignore = "Offscreen owned compositor windows; no focus, pointer, settings or real Dock changes"]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Offscreen owned compositor windows; no focus, pointer, settings or real Dock changes"
+)]
 fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -> Result<()> {
     let _queue = queue()?;
     let gfx = Gfx::new()?;
@@ -110,7 +335,10 @@ fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -
 }
 
 #[test]
-#[ignore = "Offscreen owned compositor windows; only their geometry and clocks are changed"]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Offscreen owned compositor windows; only their geometry and clocks are changed"
+)]
 fn native_resumed_bar_motion_preserves_position_and_clamps_only_when_needed() -> Result<()> {
     let _queue = queue()?;
     let gfx = Gfx::new()?;
@@ -189,13 +417,14 @@ fn native_resumed_bar_motion_preserves_position_and_clamps_only_when_needed() ->
         assert_eq!(clock.Progress()?, 0.5);
         view.resume()?;
         assert_eq!(view.script, VecDeque::from([Act::Workout]));
-        let endpoint = view.playback.fit_x(view.x);
+        let endpoint = view.playback.fit_x(view.destination.unwrap());
         view.advance(&gfx)?;
         assert!(
             (view.x - endpoint).abs() < 0.01,
             "act boundary must preserve its fitted endpoint"
         );
-        assert_eq!(view.playback.fit.as_ref().map(|fit| fit.shift), Some(0.0));
+        assert_eq!(view.origin, (-32000, -32000), "the host must stay fixed");
+        assert_eq!(view.destination, None);
     }
     Ok(())
 }

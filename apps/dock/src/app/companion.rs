@@ -3,7 +3,10 @@
 //! dock and now and then visits the menu bar (see `mascot::companion`).
 
 use std::time::{Duration, Instant};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows::Win32::{
+    Foundation::{LPARAM, RECT, WPARAM},
+    UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP},
+};
 
 use super::{App, COMPANION_TIMER};
 use crate::mascot::{
@@ -42,7 +45,31 @@ pub(super) struct State {
 /// Between two visits to the menu bar.
 const TRIP_EVERY: Duration = Duration::from_secs(90);
 
+pub(super) const ANIMATION_DONE: u32 = WM_APP + 17;
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn companion_wake() {
+    let input = super::lifecycle::main_window();
+    if !input.is_invalid() {
+        // SAFETY: Only a wakeup, no pointers or state are passed to the UI.
+        unsafe {
+            let _ = PostMessageW(Some(input), ANIMATION_DONE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 impl App {
+    pub(super) fn active_walkway(&self) -> Option<(RECT, f32)> {
+        if !self.companion.on_bar
+            || self.companion.view.is_none()
+            || self.menu_open
+            || self.weather.popup.is_some()
+        {
+            return None;
+        }
+        self.menubar.as_ref()?.walkway()
+    }
+
     pub(super) fn suspend_companion(&mut self) {
         let active = self.companion.view.take().is_some()
             || self.companion.due.is_some()
@@ -72,13 +99,25 @@ impl App {
     /// No system reads or visual mutations for an unchanged, visible companion.
     /// The existing render path gives immediate hide/show and geometry updates.
     pub(super) fn sync_companion(&mut self) {
-        let wanted = self.config.mascot
+        let enabled = self.config.mascot
             && self.config.mascot_always_visible
             && !self.companion.locked
             && !self.fullscreen
-            && self.mascot.is_none()
-            && !self.menu_open
-            && self.weather.popup.is_none();
+            && self.mascot.is_none();
+        let covered = self.menu_open || self.weather.popup.is_some();
+        if enabled
+            && self.companion.on_bar
+            && self.companion.view.is_some()
+            && (covered
+                || self
+                    .menubar
+                    .as_ref()
+                    .is_some_and(|bar| bar.walkway_covered()))
+        {
+            self.pause_companion();
+            return;
+        }
+        let wanted = enabled && !covered;
         if self.switching {
             if wanted {
                 self.pause_companion();
@@ -112,6 +151,7 @@ impl App {
             // The bar hid (automatic or intelligent hiding, full screen) or
             // filled up: back to the dock at once, with a hop.
             self.companion.on_bar = false;
+            self.companion.next_trip = Some(Instant::now() + TRIP_EVERY);
             self.companion.entrance = Entrance::Arrive;
         }
         let motion = companion_motion();
@@ -236,7 +276,12 @@ impl App {
             return Ok(false);
         };
         if view.on_bar() && !view.reflow_bar(place)? {
-            self.pause_companion();
+            if view.same_bar_stretch(place) {
+                self.pause_companion();
+            } else {
+                // Do not reappear on the far side of the capsule.
+                self.travel_companion();
+            }
             return Ok(true);
         }
         if let Some(at) = self.companion.paused_at {
@@ -320,6 +365,10 @@ impl App {
         // Whatever this tick was for, the timer is gone now.
         self.companion.wake = None;
         self.sync_companion();
+        self.advance_companion_if_due()
+    }
+
+    fn advance_companion_if_due(&mut self) -> anyhow::Result<()> {
         if self.companion.paused_at.is_some() || self.switching {
             return Ok(());
         }
@@ -328,6 +377,9 @@ impl App {
         };
         if let Some(remaining) = due.checked_duration_since(Instant::now()) {
             self.arm_companion(Some(remaining));
+            return Ok(());
+        }
+        if !self.companion_ready(due) {
             return Ok(());
         }
         let next_trip = *self
@@ -345,6 +397,50 @@ impl App {
             Some(Ok(Next::Travel)) => self.travel_companion(),
             Some(Err(error)) => self.companion_failed(&error),
             None => {}
+        }
+        Ok(())
+    }
+
+    // The deadline is a minimum. Completion wakes the UI once. The watchdog
+    // only runs if that notification was lost and never forces a pose.
+    fn companion_ready(&mut self, due: Instant) -> bool {
+        if !self
+            .companion
+            .view
+            .as_ref()
+            .is_some_and(Companion::waiting_for_animation)
+        {
+            return true;
+        }
+        let wait = COMPLETION_TIMEOUT.saturating_sub(due.elapsed());
+        // SAFETY: Our UI thread owns the input HWND and its timer.
+        if wait.is_zero()
+            || unsafe {
+                SetTimer(
+                    Some(self.input),
+                    COMPANION_TIMER,
+                    wait.as_millis().max(10) as u32,
+                    None,
+                )
+            } == 0
+        {
+            self.companion_failed(&anyhow::anyhow!("la animación no terminó a tiempo"));
+        }
+        false
+    }
+
+    pub(super) fn companion_animation_done(&mut self) -> anyhow::Result<()> {
+        // The notification could belong to a dismissed or interrupted act.
+        if self.companion.paused_at.is_none()
+            && !self.switching
+            && self.companion.due.is_some_and(|due| due <= Instant::now())
+            && self
+                .companion
+                .view
+                .as_ref()
+                .is_some_and(Companion::animation_finished)
+        {
+            self.companion_tick()?;
         }
         Ok(())
     }

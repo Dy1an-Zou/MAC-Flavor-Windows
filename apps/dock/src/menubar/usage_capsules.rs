@@ -25,7 +25,7 @@ use super::{
         IslandGeometry, IslandProvider, bubble_surface, draw_bubble_usage, island_providers,
         panel_span, popup_surface,
     },
-    paint::{add_visual, rgba},
+    paint::{add_visual, indicator_ink, rgba},
     render::animate_island_enter,
 };
 
@@ -71,16 +71,20 @@ pub(super) fn draw_ring_usage(
     for (index, (provider, usage, accent)) in providers.iter().enumerate() {
         let slot_left = inset + index as f32 * slot;
         anchors.push((*provider, slot_left + slot / 2.0));
-        let percent = usage.main_window().map(|window| window.used_percent);
+        let percent = usage.main_window().map(usage::Window::remaining_percent);
         let ring = gfx.usage_ring(percent, geometry.scale, *accent)?;
-        let label = gfx.text_brush_sized(
-            &usage.compact_text(),
-            geometry.scale,
-            11.5,
-            true,
-            geometry.ink(),
-        )?;
-        let label = (numbers && ring.width + gap + label.width <= slot).then_some(label);
+        let label = if numbers {
+            let label = gfx.text_brush_sized(
+                &usage.indicator_text(false),
+                geometry.scale,
+                11.5,
+                true,
+                indicator_ink(usage, geometry.light),
+            )?;
+            (ring.width + gap + label.width <= slot).then_some(label)
+        } else {
+            None
+        };
         let group = ring.width + label.as_ref().map_or(0.0, |text| gap + text.width);
         let start = (slot_left + ((slot - group) / 2.0).max(0.0)).round();
         add_visual(
@@ -144,7 +148,7 @@ pub(super) fn usage_groups(
     let gauge = look.widgets.usage_gauge;
     let mut groups = Vec::with_capacity(providers.len());
     for (provider, usage, accent) in providers {
-        let percent = usage.main_window().map(|window| window.used_percent);
+        let percent = usage.main_window().map(usage::Window::remaining_percent);
         let ring = |lead: f32| -> Result<Part> {
             let ring = gfx.usage_ring(percent, scale, *accent)?;
             Ok(Part {
@@ -183,11 +187,15 @@ pub(super) fn usage_groups(
         }
         if numbers {
             let label = gfx.text_brush_sized(
-                &usage.bar_text(look.widgets.usage_weekly),
+                &usage.indicator_text(look.widgets.usage_weekly),
                 scale,
                 11.5,
                 true,
-                ink,
+                if look.widgets.usage_weekly {
+                    ink
+                } else {
+                    indicator_ink(usage, look.light)
+                },
             )?;
             parts.push(Part {
                 brush: label.brush.cast()?,
@@ -282,7 +290,7 @@ pub(super) fn resize_usage(
 }
 
 /// An outline just outside a capsule: a faint track, and over it the share
-/// of the plan used, in its colour.
+/// of the plan remaining, in its colour.
 fn draw_border_gauge(
     gfx: &Gfx,
     content: &VisualCollection,
@@ -310,7 +318,7 @@ fn draw_border_gauge(
         Ok(())
     };
     outline(geometry.border(), 1.0)?;
-    if let Some(percent) = percent {
+    if let Some(percent) = percent.filter(|&n| n > 0) {
         outline(accent, f32::from(percent.min(100)) / 100.0)?;
     }
     content.InsertAtTop(&visual)?;
@@ -399,7 +407,7 @@ impl MenuBar {
                 && look.widgets.usage_gauge == UsageGauge::Border
                 && let Some((_, usage, accent)) = group.first()
             {
-                let percent = usage.main_window().map(|window| window.used_percent);
+                let percent = usage.main_window().map(usage::Window::remaining_percent);
                 draw_border_gauge(gfx, &content, geometry, height, percent, *accent)?;
             }
             self.usage_anchors.extend(
@@ -448,7 +456,8 @@ impl MenuBar {
         bar_height: f32,
     ) -> Result<()> {
         let previous = self.look.as_ref().and_then(|previous| previous.panel);
-        if previous != look.panel && system::animations_enabled() {
+        if previous != look.panel && look.widgets.layout.animations && system::animations_enabled()
+        {
             let _ = animate_island_enter(
                 gfx,
                 group,

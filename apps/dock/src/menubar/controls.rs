@@ -212,7 +212,7 @@ impl MenuBar {
             (point.x - self.bounds.left) as f32,
             (point.y - self.bounds.top) as f32,
         );
-        if self.scroll_volume_at(gfx, x, y, delta)? {
+        if self.status_wheel(gfx, x, y, delta)? || self.scroll_volume_at(gfx, x, y, delta)? {
             return Ok(true);
         }
         if let Some(viewport) = &self.library_viewport {
@@ -241,22 +241,18 @@ impl MenuBar {
                 .zones
                 .iter()
                 .any(|(left, right, action)| *action == Action::Sound && x >= *left && x < *right);
-        let on_panel = self.panel == Some(Island::Volume)
-            && y >= bar
-            && x >= self.panel_span.left
-            && x < self.panel_span.right;
         let on_player = self.island_hits.iter().any(|hit| {
             matches!(hit.action, IslandAction::Volume(_) | IslandAction::Mute) && hit.at(x, y)
         });
-        if !(on_icon || on_panel || on_player) {
+        if !(on_icon || on_player) {
             return Ok(false);
         }
         let Some(volume) = self.status.volume else {
             return Ok(false);
         };
-        // The capsule shows the level while it changes.
-        if on_icon && self.panel != Some(Island::Volume) {
-            self.open_volume_panel(gfx)?;
+        // The wheel gives transient feedback without activating the bar.
+        if on_icon && self.held != Some(Action::Sound) {
+            self.show_status(gfx, Action::Sound, false)?;
         }
         // Two fingers on a touchpad go the other way round from the wheel.
         let delta = if from_touchpad(&mut self.touchpad_at, Instant::now(), delta) {
@@ -666,21 +662,6 @@ pub(super) fn volume_percent(span: VolumeTrack, x: f32, y: f32) -> u8 {
         return 0;
     }
     (((at - span.start) / length).clamp(0.0, 1.0) * 100.0).round() as u8
-}
-
-/// The volume capsule centred under the speaker icon at `center`, kept on
-/// screen.
-pub(super) fn volume_span_under(center: f32, width: f32, scale: f32) -> Span {
-    let px = |value: f32| (value * scale).round();
-    let capsule = px(44.0);
-    let margin = px(8.0);
-    let left = (center - capsule / 2.0)
-        .round()
-        .clamp(margin, (width - margin - capsule).max(margin));
-    Span {
-        left,
-        right: left + capsule,
-    }
 }
 
 /// Prefer the player's right edge, then its left. On narrow displays reserve

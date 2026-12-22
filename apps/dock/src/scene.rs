@@ -7,6 +7,8 @@
 #[path = "scene/material_tests.rs"]
 mod material_tests;
 
+mod download;
+
 use std::{cell::Cell, rc::Rc};
 
 use anyhow::Result;
@@ -47,6 +49,7 @@ pub struct Theme {
     pub light: bool,
     /// Native DWM blur, translucent alpha without a host backdrop, or opaque.
     glass: Glass,
+    backdrop_strength: u8,
     tint: Color,
     /// A neutral, static optical coating; no capture, shader or animation loop.
     lens: bool,
@@ -204,6 +207,7 @@ impl Theme {
         Self {
             light,
             glass,
+            backdrop_strength: 100,
             tint,
             lens: material == Material::LiquidGlass && translucent,
             panel_tint,
@@ -254,6 +258,35 @@ impl Theme {
         }
     }
 
+    /// The host supplies a fixed blur kernel. Blend only the native blur
+    /// layer, separately from the menu tint, text and icon opacity.
+    pub(crate) fn menu_surface(mut self, opacity: Option<u8>, blur: u8) -> Self {
+        if self.glass.is_translucent() {
+            self.backdrop_strength = blur.min(100);
+            if let Some(v) = opacity {
+                let a = (u16::from(v.clamp(20, 100)) * 255 / 100) as u8;
+                self.tint.A = a;
+                self.panel_tint.A = a.max(155);
+            }
+            if !self.glass.has_backdrop() || blur < 35 {
+                self.panel_tint.A = self.panel_tint.A.max(UNBLURRED_PANEL_ALPHA);
+                self.tint.A = self.tint.A.max(172);
+            }
+        }
+        self
+    }
+
+    pub(crate) fn apply_backdrop_strength(
+        &self,
+        fill: &windows::UI::Composition::SpriteVisual,
+        index: usize,
+    ) -> Result<()> {
+        if index == 0 && self.glass.has_backdrop() && self.backdrop_strength < 100 {
+            fill.SetOpacity(f32::from(self.backdrop_strength) * 0.01)?;
+        }
+        Ok(())
+    }
+
     /// The bar in exactly the colour of the window under it: opaque and
     /// without coating, so the wallpaper cannot shade it unevenly.
     pub(crate) fn tinted(self, [r, g, b]: [u8; 3]) -> Self {
@@ -275,6 +308,7 @@ impl Theme {
         Self {
             light: false,
             glass,
+            backdrop_strength: 100,
             tint,
             lens: false,
             panel_tint: tint,
@@ -499,8 +533,9 @@ impl GlassSurface {
             )?;
             fills.push(sheen.cast()?);
         }
-        for brush in &fills {
+        for (index, brush) in fills.iter().enumerate() {
             let fill = c.CreateSpriteVisual()?;
+            theme.apply_backdrop_strength(&fill, index)?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
@@ -1281,7 +1316,10 @@ mod attention_tests {
     }
 
     #[test]
-    #[ignore = "Requires Windows desktop composition"]
+    #[cfg_attr(
+        not(feature = "motion-lab"),
+        ignore = "Requires Windows desktop composition"
+    )]
     fn progress_bars_keep_their_visual_follow_the_icon_and_go() -> Result<()> {
         use muelle_shell::taskband::{Progress, ProgressState};
         use windows::Win32::System::WinRT::{
@@ -1322,6 +1360,8 @@ mod attention_tests {
             state: ProgressState::Normal,
             fraction: 0.4,
         };
+        scene.set_download(&gfx, Some((0, downloading)))?;
+        let dial = scene.download.as_ref().unwrap().1.visual.clone();
         scene.set_progress(&gfx, [Some(downloading), None].into_iter())?;
         let visual = scene.progress[0]
             .as_ref()
@@ -1341,6 +1381,8 @@ mod attention_tests {
             state: ProgressState::Paused,
             fraction: 0.7,
         };
+        scene.set_download(&gfx, Some((0, paused)))?;
+        assert!(scene.download.as_ref().unwrap().1.visual == dial);
         scene.set_progress(&gfx, [Some(paused), None].into_iter())?;
         let bar = scene.progress[0]
             .as_ref()
@@ -1353,6 +1395,7 @@ mod attention_tests {
             state: ProgressState::Indeterminate,
             fraction: 0.7,
         };
+        scene.set_download(&gfx, Some((0, busy)))?;
         scene.set_progress(&gfx, [Some(busy), None].into_iter())?;
         assert_eq!(
             scene.progress[0].as_ref().map(|bar| bar
@@ -1385,6 +1428,11 @@ mod attention_tests {
         assert!(visual.Size()?.X > 0.0 && visual.Size()?.X < icon.width);
         assert!(visual.Offset()?.X > icon.x);
         assert_eq!(visual.Opacity()?, 1.0);
+        assert_eq!(dial.Opacity()?, 1.);
+        assert!(dial.Offset()?.X > icon.x);
+        assert!((dial.Scale()?.X * 48. - icon.width * 0.60).abs() < 1.);
+        scene.set_download(&gfx, None)?;
+        assert!(scene.download.is_none());
         scene.set_progress(&gfx, [None, None].into_iter())?;
         assert!(scene.progress.iter().all(Option::is_none));
         Ok(())
@@ -1564,6 +1612,7 @@ pub struct Scene {
     counts: Vec<Option<(Badge, SpriteVisual, f32)>>,
     /// Each app's progress bar, from its taskbar button.
     progress: Vec<Option<ProgressBar>>,
+    download: Option<(usize, download::Dial)>,
     attention_theme: Theme,
     scale: f32,
     indicators: Vec<Option<ShapeVisual>>,
@@ -1590,6 +1639,10 @@ impl Scene {
     }
 
     /// Where the slot is drawn now, along the dock, in dock coordinates.
+    pub(crate) fn slot_visual(&self, index: usize) -> Option<&SpriteVisual> {
+        self.slots.get(index)
+    }
+
     pub fn slot_along(&self, index: usize) -> Option<f32> {
         let offset = self.slots.get(index)?.Offset().ok()?;
         let size = self.slots.get(index)?.Size().ok()?;
@@ -1743,6 +1796,7 @@ impl Scene {
             overlays: (0..layout.slots.len()).map(|_| None).collect(),
             counts: (0..layout.slots.len()).map(|_| None).collect(),
             progress: (0..layout.slots.len()).map(|_| None).collect(),
+            download: None,
             attention_theme: theme,
             scale,
             indicators,
@@ -1859,6 +1913,24 @@ impl Scene {
 
     /// Each slot's progress bar, if any. A bar keeps its visual while it
     /// shows; only what changed is redrawn.
+    pub fn set_download(&mut self, gfx: &Gfx, next: Option<(usize, Progress)>) -> Result<()> {
+        if let Some((index, progress)) = next {
+            if self.download.is_none() {
+                let dial = download::Dial::new(gfx)?;
+                self.content.Children()?.InsertAtTop(&dial.visual)?;
+                self.download = Some((index, dial));
+            }
+            if let Some((slot, dial)) = &mut self.download {
+                *slot = index;
+                dial.show(gfx, progress)?;
+            }
+        } else if let Some((_, dial)) = self.download.take() {
+            dial.stop()?;
+            self.content.Children()?.Remove(&dial.visual)?;
+        }
+        Ok(())
+    }
+
     pub fn set_progress(
         &mut self,
         gfx: &Gfx,
@@ -2035,6 +2107,24 @@ impl Scene {
                     1.0
                 })?;
             }
+            if let Some((slot, dial)) = &self.download
+                && *slot == index
+            {
+                dial.place(
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    visible,
+                    if dragged.is_some_and(|d| d.ghost || d.removing) {
+                        0.4
+                    } else {
+                        1.
+                    },
+                )?;
+            }
             if let Some(Some(bar)) = self.progress.get(index) {
                 bar.place(
                     Rect {
@@ -2140,6 +2230,12 @@ impl Scene {
             if let Some(Some((_, count, _))) = index.and_then(|index| self.counts.get(index)) {
                 children.Remove(count)?;
                 children.InsertAtTop(count)?;
+            }
+            if let Some((slot, dial)) = &self.download
+                && Some(*slot) == index
+            {
+                children.Remove(&dial.visual)?;
+                children.InsertAtTop(&dial.visual)?;
             }
             if let Some(Some(bar)) = index.and_then(|index| self.progress.get(index)) {
                 children.Remove(&bar.visual)?;

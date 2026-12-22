@@ -121,6 +121,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_stack_file_round_trips_as_one_real_file() -> anyhow::Result<()> {
+        use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+        let path = std::env::temp_dir().join(format!("Muelle 拖出 {}.txt", std::process::id()));
+        std::fs::File::create_new(&path)?;
+        // SAFETY: The shell object is released on this test thread before uninitializing OLE.
+        unsafe { OleInitialize(None)? };
+        let received = muelle_shell::folder::file_drag_data(&path.to_string_lossy())
+            .map(|data| dropped_files(&data));
+        unsafe { OleUninitialize() };
+        std::fs::remove_file(&path)?;
+        assert_eq!(received?, vec![path.to_string_lossy().into_owned()]);
+        Ok(())
+    }
+
+    #[test]
     fn pin_drop_prefers_link_and_falls_back_when_source_omits_it() {
         let all = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0);
         assert_eq!(resolve_drop_effect(all, DROPEFFECT_LINK), DROPEFFECT_LINK);

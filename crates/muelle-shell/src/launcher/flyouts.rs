@@ -52,11 +52,6 @@ pub(super) fn foreground() -> Option<HWND> {
     foreground_impl(shell_panel)
 }
 
-/// Placement excludes Start, Search and third-party CoreWindow applications.
-pub(super) fn foreground_panel() -> Option<HWND> {
-    foreground_impl(positionable)
-}
-
 /// Start's own window, in StartMenuExperienceHost: a host as large as the
 /// display's work area, with the menu drawn inside it. It never comes to the
 /// front, so it is matched whether or not it has the focus.
@@ -70,24 +65,6 @@ fn start_host(class: &str, image: &str) -> bool {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|name| name.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
-}
-
-fn positionable(class: &str, image: &str) -> bool {
-    let name = Path::new(image)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    match class {
-        "ControlCenterWindow" => name.eq_ignore_ascii_case("ShellHost.exe"),
-        "Windows.UI.Core.CoreWindow" => [
-            "ShellExperienceHost.exe",
-            "ShellHost.exe",
-            "NetworkUXBroker.exe",
-        ]
-        .iter()
-        .any(|known| name.eq_ignore_ascii_case(known)),
-        _ => false,
-    }
 }
 
 fn foreground_impl(accepts: fn(&str, &str) -> bool) -> Option<HWND> {
@@ -190,27 +167,6 @@ fn dismiss_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn placement_excludes_start_search_and_unrelated_core_windows() {
-        assert!(positionable(
-            "ControlCenterWindow",
-            "C:\\Windows\\SystemApps\\ShellHost.exe"
-        ));
-        assert!(positionable(
-            "Windows.UI.Core.CoreWindow",
-            "NetworkUXBroker.exe"
-        ));
-        for image in [
-            "StartMenuExperienceHost.exe",
-            "SearchHost.exe",
-            "Video.UI.exe",
-            "brave.exe",
-        ] {
-            assert!(!positionable("Windows.UI.Core.CoreWindow", image));
-        }
-        assert!(!positionable("Chrome_WidgetWin_1", "ShellHost.exe"));
-    }
-
     #[test]
     fn start_is_only_its_own_host() {
         assert!(start_host(

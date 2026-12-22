@@ -7,9 +7,13 @@ mod backdrop;
 pub(crate) mod fitness;
 #[path = "gfx/media.rs"]
 pub(crate) mod media;
+#[path = "gfx/menu_canvas.rs"]
+pub(crate) mod menu_canvas;
 #[cfg(test)]
 #[path = "gfx/startup_tests.rs"]
 mod startup_tests;
+#[cfg(test)]
+pub(crate) mod visual_test;
 #[path = "gfx/weather.rs"]
 mod weather;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,11 +63,12 @@ use windows::{
         Graphics::{
             Direct2D::{
                 Common::{
-                    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
-                    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
-                    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-                    D2D1_PIXEL_FORMAT,
+                    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+                    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+                    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
                 },
+                D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
                 D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
                 D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
                 D2D1_COLOR_SPACE_SRGB, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
@@ -71,7 +76,8 @@ use windows::{
                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
                 D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
-                D2D1CreateDevice, ID2D1Device, ID2D1DeviceContext, ID2D1Multithread,
+                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1CreateDevice, ID2D1Device, ID2D1DeviceContext,
+                ID2D1Multithread,
             },
             Direct3D::D3D_DRIVER_TYPE_WARP,
             Direct3D11::{
@@ -295,6 +301,14 @@ impl Gfx {
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             DirectXAlphaMode::Premultiplied,
         )?;
+        Self::repaint(&surface, paint)?;
+        Ok(surface)
+    }
+
+    fn repaint(
+        surface: &CompositionDrawingSurface,
+        paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<()> {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
 
         // SAFETY: BeginDraw and EndDraw are paired, and `offset` lives through the call.
@@ -309,7 +323,7 @@ impl Gfx {
             interop.EndDraw()?;
             painted?;
         }
-        Ok(surface)
+        Ok(())
     }
 
     pub fn icon_brush(&self, icon: &IconImage, side: u32) -> Result<CompositionSurfaceBrush> {
@@ -531,7 +545,7 @@ impl Gfx {
 
     pub fn usage_ring(
         &self,
-        used_percent: Option<u8>,
+        remaining_percent: Option<u8>,
         scale: f32,
         accent: Color,
     ) -> Result<LabelBrush> {
@@ -542,21 +556,14 @@ impl Gfx {
         let brush = self.draw(side as u32, side as u32, |dc| {
             // SAFETY: Brushes remain alive for the drawing calls.
             unsafe {
+                let circle = D2D1_ELLIPSE {
+                    point: Vector2::new(center, center),
+                    radiusX: radius,
+                    radiusY: radius,
+                };
                 let track = dc.CreateSolidColorBrush(&rgb(0.53, 0.56, 0.6, 0.4), None)?;
-                dc.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 {
-                            X: center,
-                            Y: center,
-                        },
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    &track,
-                    stroke,
-                    None,
-                );
-                if let Some(percent) = used_percent {
+                dc.DrawEllipse(&circle, &track, stroke, None);
+                if let Some(percent) = remaining_percent.filter(|&n| n > 0) {
                     let foreground = dc.CreateSolidColorBrush(
                         &rgb(
                             f32::from(accent.R) / 255.0,
@@ -566,20 +573,19 @@ impl Gfx {
                         ),
                         None,
                     )?;
-                    let steps = usize::from(percent) * 36 / 100;
-                    for index in 0..steps {
-                        let start = -std::f32::consts::FRAC_PI_2
-                            + index as f32 * std::f32::consts::TAU / 36.0;
-                        let end = start + std::f32::consts::TAU / 36.0;
-                        let a = Vector2 {
-                            X: center + radius * start.cos(),
-                            Y: center + radius * start.sin(),
-                        };
-                        let b = Vector2 {
-                            X: center + radius * end.cos(),
-                            Y: center + radius * end.sin(),
-                        };
-                        dc.DrawLine(a, b, &foreground, stroke, None);
+                    if percent >= 100 {
+                        dc.DrawEllipse(&circle, &foreground, stroke, None);
+                    } else {
+                        let shape = dc.GetFactory()?.CreatePathGeometry()?;
+                        let sink = shape.Open()?;
+                        sink.BeginFigure(
+                            Vector2::new(center, center - radius),
+                            D2D1_FIGURE_BEGIN_HOLLOW,
+                        );
+                        sink.AddArc(&quota_arc(percent, center, radius));
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink.Close()?;
+                        dc.DrawGeometry(&shape, &foreground, stroke, None);
                     }
                 }
             }
@@ -1533,7 +1539,7 @@ impl Gfx {
     /// Wi-Fi fan can sit behind the bars actually received.
     pub fn glyph_brush(&self, layers: &[(char, f32)], scale: f32, ink: Ink) -> Result<LabelBrush> {
         let side = (18.0 * scale).round();
-        // SAFETY: The format lives for the drawing below.
+        // SAFETY: The format is used only while drawing the symbol.
         let format = unsafe {
             let format = self.dwrite.CreateTextFormat(
                 icon_font(),
@@ -1592,6 +1598,70 @@ impl Gfx {
         if !unread {
             return self.glyph_brush(&[(glyph, 1.0)], scale, ink);
         }
+        self.indicator_brush(glyph, scale, ink, Ink::Rgb(255, 59, 48))
+    }
+
+    fn paint_bolt(
+        dc: &ID2D1DeviceContext,
+        center: Vector2,
+        height: f32,
+        stroke: f32,
+        ink: Ink,
+    ) -> Result<()> {
+        // SAFETY: The geometry, pen and brush all live on this drawing context.
+        unsafe {
+            let bolt = dc.GetFactory()?.CreatePathGeometry()?;
+            let sink = bolt.Open()?;
+            let (bolt_width, bolt_height) = (height * 0.62, height * 1.04);
+            let left = center.X - bolt_width / 2.0;
+            let top = center.Y - bolt_height / 2.0;
+            let at = |x: f32, y: f32| Vector2 {
+                X: left + x * bolt_width,
+                Y: top + y * bolt_height,
+            };
+            sink.BeginFigure(at(0.62, 0.0), D2D1_FIGURE_BEGIN_FILLED);
+            for (x, y) in [
+                (0.08, 0.58),
+                (0.46, 0.58),
+                (0.36, 1.0),
+                (0.92, 0.40),
+                (0.54, 0.40),
+            ] {
+                sink.AddLine(at(x, y));
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            let clear = dc.CreateSolidColorBrush(&TRANSPARENT, None)?;
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc.DrawGeometry(&bolt, &clear, 2.0 * stroke, None);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
+            dc.FillGeometry(&bolt, &ink, None);
+        }
+        Ok(())
+    }
+
+    pub fn charge_brush(&self, glyph: char, scale: f32, ink: Ink) -> Result<LabelBrush> {
+        self.marked_glyph(glyph, scale, ink, None)
+    }
+
+    pub fn indicator_brush(
+        &self,
+        glyph: char,
+        scale: f32,
+        ink: Ink,
+        dot: Ink,
+    ) -> Result<LabelBrush> {
+        self.marked_glyph(glyph, scale, ink, Some(dot))
+    }
+
+    fn marked_glyph(
+        &self,
+        glyph: char,
+        scale: f32,
+        ink: Ink,
+        dot: Option<Ink>,
+    ) -> Result<LabelBrush> {
         let side = (18.0 * scale).round();
         // SAFETY: The format lives for the drawing below.
         let format = unsafe {
@@ -1633,12 +1703,24 @@ impl Gfx {
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
-                let dot_color = D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 0.231,
-                    b: 0.188,
-                    a: 1.0,
+                let Some(dot) = dot else {
+                    let color = if matches!(ink, Ink::Dark) {
+                        Ink::Rgb(0, 128, 60)
+                    } else {
+                        Ink::Rgb(65, 224, 120)
+                    };
+                    return Self::paint_bolt(
+                        dc,
+                        Vector2 {
+                            X: side * 0.78,
+                            Y: side * 0.38,
+                        },
+                        side * 0.68,
+                        scale.max(1.),
+                        color,
+                    );
                 };
+                let dot_color = dot.color();
                 let dot_brush = dc.CreateSolidColorBrush(&dot_color, None)?;
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
@@ -1867,33 +1949,16 @@ impl Gfx {
                 if charging {
                     // A bolt over the middle of the body, as on a Mac, with a
                     // clear gap cut around it so it reads over the level.
-                    let bolt = dc.GetFactory()?.CreatePathGeometry()?;
-                    let sink = bolt.Open()?;
-                    let (bolt_width, bolt_height) = (height * 0.62, height * 1.04);
-                    let left = (body_right - bolt_width) / 2.0;
-                    let top = (height - bolt_height) / 2.0;
-                    let at = |x: f32, y: f32| Vector2 {
-                        X: left + x * bolt_width,
-                        Y: top + y * bolt_height,
-                    };
-                    sink.BeginFigure(at(0.62, 0.0), D2D1_FIGURE_BEGIN_FILLED);
-                    for (x, y) in [
-                        (0.08, 0.58),
-                        (0.46, 0.58),
-                        (0.36, 1.0),
-                        (0.92, 0.40),
-                        (0.54, 0.40),
-                    ] {
-                        sink.AddLine(at(x, y));
-                    }
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    sink.Close()?;
-                    let clear = dc.CreateSolidColorBrush(&TRANSPARENT, None)?;
-                    dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-                    dc.DrawGeometry(&bolt, &clear, 2.0 * stroke, None);
-                    dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                    let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
-                    dc.FillGeometry(&bolt, &ink, None);
+                    Self::paint_bolt(
+                        dc,
+                        Vector2 {
+                            X: body_right / 2.,
+                            Y: height / 2.,
+                        },
+                        height,
+                        stroke,
+                        ink,
+                    )?;
                 }
             }
             Ok(())
@@ -2299,6 +2364,26 @@ fn input_badge_label(text: &str) -> &str {
     }
 }
 
+/// Clockwise from 12 o’clock, for partial rings only. Direct2D draws one
+/// continuous arc, including 1% and 2% which a 36-step polygon rounded away.
+fn quota_arc(percent: u8, center: f32, radius: f32) -> D2D1_ARC_SEGMENT {
+    let (sin, cos) = (std::f32::consts::TAU * f32::from(percent) / 100.0).sin_cos();
+    D2D1_ARC_SEGMENT {
+        point: Vector2::new(center + radius * sin, center - radius * cos),
+        size: D2D_SIZE_F {
+            width: radius,
+            height: radius,
+        },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        arcSize: if percent > 50 {
+            D2D1_ARC_SIZE_LARGE
+        } else {
+            D2D1_ARC_SIZE_SMALL
+        },
+    }
+}
+
 /// Foreground color of menu bar content, by theme.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Ink {
@@ -2306,6 +2391,8 @@ pub enum Ink {
     Dark,
     /// Light content for a dark bar.
     Light,
+    /// Semantic foreground on a known panel or capsule surface.
+    Rgb(u8, u8, u8),
 }
 
 impl Ink {
@@ -2313,6 +2400,12 @@ impl Ink {
         match self {
             Self::Dark => rgb(0.0, 0.0, 0.0, 0.86),
             Self::Light => rgb(1.0, 1.0, 1.0, 0.94),
+            Self::Rgb(r, g, b) => rgb(
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+                1.0,
+            ),
         }
     }
 
@@ -2320,6 +2413,10 @@ impl Ink {
         match self {
             Self::Dark => rgb(0.0, 0.0, 0.0, 0.5),
             Self::Light => rgb(1.0, 1.0, 1.0, 0.55),
+            Self::Rgb(..) => D2D1_COLOR_F {
+                a: 0.55,
+                ..self.color()
+            },
         }
     }
 }

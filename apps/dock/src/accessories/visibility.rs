@@ -74,6 +74,12 @@ impl Controller {
             let _ = SetEvent(HANDLE(self.changed as *mut _));
         }
     }
+    pub fn refresh_power(&self) {
+        // The live controller owns this auto-reset event. Multiple clicks coalesce.
+        unsafe {
+            let _ = SetEvent(HANDLE(self.changed as *mut _));
+        }
+    }
     pub fn audio_changed(&self) {
         // Auto-reset coalesces pending route changes; no UI pipe IO or wait.
         unsafe {

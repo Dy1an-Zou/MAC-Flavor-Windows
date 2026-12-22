@@ -52,11 +52,13 @@ const RESTART: u32 = 10;
 const SHUT_DOWN: u32 = 11;
 const LOCK: u32 = 12;
 const SIGN_OUT: u32 = 13;
+const RECENT: u32 = 14;
+const RECENT_FILES: u32 = 15;
 const FIRST_APP: u32 = 100;
 /// Icon pixels asked for; the menu scales them to its rows.
 const ICON_PIXELS: u32 = 32;
 /// Space between the menu bar and the menu.
-const GAP: i32 = 6;
+const GAP: f32 = 4.;
 
 /// A question is on screen: another waits for it.
 static ASKING: AtomicBool = AtomicBool::new(false);
@@ -82,6 +84,7 @@ pub(crate) struct Request {
     /// The window in front.
     front: isize,
     extra_actions: bool,
+    recent: Vec<String>,
 }
 
 /// Something that ends what the user is doing, or pauses it.
@@ -99,7 +102,8 @@ impl Act {
     fn question(&self) -> Option<String> {
         let text = text();
         match self {
-            Self::Sleep | Self::Lock => None,
+            Self::Sleep => Some(format!("{}?", text.system_sleep.trim_end_matches('…'))),
+            Self::Lock => Some(format!("{}?", text.system_lock.trim_end_matches('…'))),
             Self::Restart => Some(text.system_ask_restart.into()),
             Self::ShutDown => Some(text.system_ask_shut_down.into()),
             Self::SignOut => Some(text.system_ask_sign_out.into()),
@@ -227,6 +231,10 @@ fn main_items(front: Option<&str>, extra_actions: bool, user: &str) -> Vec<MenuI
         MenuItem::Separator,
         MenuItem::action(WINDOWS_SETTINGS, text.system_windows_settings),
         MenuItem::action(MUELLE_SETTINGS, text.system_muelle_settings),
+        MenuItem::action(
+            RECENT,
+            format!("{}…", text.jump_recent.trim_end_matches('…')),
+        ),
         MenuItem::Separator,
     ];
     if let Some(name) = front {
@@ -287,6 +295,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         shown,
         front,
         extra_actions,
+        recent,
     } = request;
     let below = |items: &[MenuItem]| match spring {
         Some(origin) => menu::show_springing(&gfx, owner, items, anchor, look, origin),
@@ -312,6 +321,27 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
                 page: crate::shell_work::SettingsPage::Any,
                 point: anchor,
             });
+        }
+        RECENT => {
+            let mut items = vec![MenuItem::Header(text().jump_recent.into())];
+            for (i, id) in recent.iter().enumerate() {
+                let (name, icon) = describe(id);
+                items.push(app_row(i, &name, icon, true));
+            }
+            if !recent.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            let files = if crate::strings::language() == muelle_config::Language::Zh {
+                "最近使用的文件…"
+            } else {
+                "Recent files…"
+            };
+            items.push(MenuItem::action(RECENT_FILES, files));
+            let command = below(&items)?;
+            if command == RECENT_FILES {
+                return open("shell:Recent");
+            }
+            return open(recent.get(command.checked_sub(FIRST_APP)? as usize)?);
         }
         TASK_MANAGER => return open("taskmgr.exe"),
         FORCE_FRONT => {
@@ -383,14 +413,20 @@ impl App {
             .menubar
             .as_mut()
             .and_then(|bar| bar.bar_at(button).system_menu_origin())
-            .filter(|_| system::animations_enabled());
+            .filter(|_| self.config.menu_bar_layout.animations && system::animations_enabled());
         self.menu_open = true;
         self.render()?;
         Ok(Some(Outside::SystemMenu(Request {
             gfx: self.gfx.clone(),
             anchor: POINT {
                 x: button.left,
-                y: button.bottom + GAP,
+                y: button.bottom
+                    + (GAP
+                        * self
+                            .menubar
+                            .as_mut()
+                            .map_or(1., |b| b.bar_at(button).display_scale()))
+                    .round() as i32,
             },
             look: appearance::menu_bar(),
             spring,
@@ -398,6 +434,7 @@ impl App {
             shown: self.windows.clone(),
             front,
             extra_actions: self.config.menu_bar_circle_extra_actions,
+            recent: self.roster.recent().iter().take(10).cloned().collect(),
         })))
     }
 
@@ -448,10 +485,14 @@ mod tests {
     }
 
     #[test]
-    fn only_what_loses_work_asks_first() {
-        assert!(Act::Sleep.question().is_none());
-        assert!(Act::Lock.question().is_none());
-        for act in [Act::Restart, Act::ShutDown, Act::SignOut] {
+    fn interruptions_always_ask_first() {
+        for act in [
+            Act::Sleep,
+            Act::Lock,
+            Act::Restart,
+            Act::ShutDown,
+            Act::SignOut,
+        ] {
             assert!(act.question().is_some_and(|asked| !asked.is_empty()));
         }
     }
@@ -470,7 +511,7 @@ mod tests {
         assert!(commands(Some("Notes"), false).contains(&FORCE_FRONT));
         let without = commands(None, false);
         assert!(!without.contains(&FORCE_FRONT));
-        for wanted in [FORCE, SLEEP, RESTART, SHUT_DOWN] {
+        for wanted in [RECENT, FORCE, SLEEP, RESTART, SHUT_DOWN] {
             assert!(without.contains(&wanted));
         }
         for removed in [4u32, 5, LOCK, SIGN_OUT] {

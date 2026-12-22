@@ -41,8 +41,33 @@ pub struct Device {
     pub percent: Option<u8>,
     pub conflicting: bool,
     pub active_audio: bool,
+    /// The reading came from an enumerated USB receiver.
+    #[serde(default)]
+    pub usb: bool,
+    /// True only when the device explicitly reports charging.
+    #[serde(default)]
+    pub charging: bool,
 }
 
+/// Information already received from the paired Bluetooth endpoint watcher.
+/// The UI must probe operation support independently for each open menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WirelessDevice {
+    pub id: String,
+    pub container: String,
+    pub name: String,
+    pub kind: Option<Kind>,
+    pub controller: bool,
+    pub paired: bool,
+    #[serde(skip)]
+    pub can_pair: bool,
+    pub connected: Option<bool>,
+    pub percent: Option<u8>,
+    #[serde(skip)]
+    pub audio_action: Option<bool>,
+    pub battery_status: Option<String>,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -57,6 +82,9 @@ pub enum State {
 pub struct Snapshot {
     pub state: State,
     pub devices: Vec<Device>,
+    /// None while enumerating or after a provider failure. Some(empty) means no pairings.
+    #[serde(default)]
+    pub paired: Option<Vec<WirelessDevice>>,
     /// Time Windows' cached data was received, not a measurement by the peripheral.
     pub received_at: Option<u64>,
 }
@@ -64,7 +92,27 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn valid(&self) -> bool {
         let mut ids = BTreeSet::new();
-        self.devices.len() <= MAX_DEVICES
+        let mut paired_ids = BTreeSet::new();
+        self.paired.as_ref().is_none_or(|rows| {
+            rows.len() <= MAX_DEVICES * 2
+                && rows.iter().all(|device| {
+                    device.paired
+                        && !device.can_pair
+                        && device.audio_action.is_none()
+                        && !device.id.is_empty()
+                        && device.id.len() <= 512
+                        && paired_ids.insert(&device.id)
+                        && !device.container.is_empty()
+                        && device.container.len() <= 512
+                        && !device.name.is_empty()
+                        && device.name.len() <= 512
+                        && device
+                            .battery_status
+                            .as_ref()
+                            .is_none_or(|s| s.len() <= 256)
+                        && device.percent.is_none_or(|percent| percent <= 100)
+                })
+        }) && self.devices.len() <= MAX_DEVICES
             && self.devices.iter().all(|device| {
                 !device.id.is_empty()
                     && device.id.len() <= 512
@@ -127,6 +175,8 @@ pub fn assemble(endpoints: Vec<Endpoint>, levels: BTreeMap<String, BTreeSet<u8>>
             percent,
             conflicting,
             active_audio: false,
+            charging: false,
+            usb: false,
         };
         // A2DP, hands-free and BLE endpoints may describe the same accessory.
         devices
@@ -218,6 +268,7 @@ mod tests {
         let mut snapshot = Snapshot {
             state: State::Ready,
             devices: assemble(vec![endpoint("a", Some(true))], BTreeMap::new()),
+            paired: None,
             received_at: Some(1),
         };
         assert_eq!(snapshot.compact().into_iter().flatten().count(), 1);
@@ -262,6 +313,8 @@ mod tests {
                 percent: Some(50),
                 conflicting: false,
                 active_audio: id == "b",
+                charging: false,
+                usb: false,
             })
             .collect();
         assert_eq!(
@@ -282,6 +335,7 @@ mod tests {
         let mut data = Snapshot {
             state: State::Ready,
             devices: assemble(vec![endpoint("a", Some(true))], BTreeMap::new()),
+            paired: None,
             received_at: None,
         };
         assert!(data.valid());

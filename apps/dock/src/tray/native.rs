@@ -8,6 +8,9 @@
 //! cached images when Explorer replaces them; it is not a live NIM_MODIFY image
 //! source (issue #121). More registry/property events cannot supply those pixels.
 use super::Signal;
+#[cfg(all(test, feature = "tray-lab"))]
+#[path = "owned_control.rs"]
+mod owned_control;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT},
@@ -47,6 +50,7 @@ pub(super) struct Button {
     pub element: IUIAutomationElement,
     pub rect: RECT,
     pub name: String,
+    pub overflow: bool,
 }
 
 impl Client {
@@ -67,10 +71,9 @@ impl Client {
         }
     }
 
-    fn connect(&mut self) -> windows::core::Result<IUIAutomationElement> {
-        if let Some(root) = &self.root {
-            return Ok(root.clone());
-        }
+    /// Both the tray and the overflow can be empty accessibility hosts, with
+    /// the actual XAML fragment on either of two child window classes.
+    fn bridges(host: HWND) -> Vec<isize> {
         unsafe extern "system" fn child(window: HWND, data: LPARAM) -> BOOL {
             let result = unsafe { &mut *(data.0 as *mut Vec<isize>) };
             let mut class = [0u16; 128];
@@ -85,19 +88,23 @@ impl Client {
             }
             (result.len() < 8).into()
         }
-        // SAFETY: Read-only traversal. The bridge exposes the real tray buttons even
-        // when Shell_TrayWnd itself exposes only its legacy, empty accessibility tree.
+        let mut bridges = Vec::<isize>::new();
+        // SAFETY: The callback borrows our list for this synchronous call only.
+        unsafe {
+            let _ = EnumChildWindows(Some(host), Some(child), LPARAM((&raw mut bridges) as isize));
+        }
+        bridges.push(host.0 as isize);
+        bridges
+    }
+
+    fn connect(&mut self) -> windows::core::Result<IUIAutomationElement> {
+        if let Some(root) = &self.root {
+            return Ok(root.clone());
+        }
+        // SAFETY: Read-only traversal on the owning MTA.
         unsafe {
             let taskbar = FindWindowW(w!("Shell_TrayWnd"), None)?;
-            let mut bridges = Vec::<isize>::new();
-            let _ = EnumChildWindows(
-                Some(taskbar),
-                Some(child),
-                LPARAM((&raw mut bridges) as isize),
-            );
-            if bridges.is_empty() {
-                bridges.push(taskbar.0 as isize);
-            }
+            let bridges = Self::bridges(taskbar);
             let condition = self.automation.CreateOrCondition(
                 &self.automation.CreatePropertyCondition(
                     UIA_AutomationIdPropertyId,
@@ -137,6 +144,57 @@ impl Client {
 
     pub fn buttons(&mut self) -> windows::core::Result<Vec<Button>> {
         let root = self.connect()?;
+        let mut buttons = match self.scan(&root, false) {
+            Ok(visible) => visible,
+            Err(e) => {
+                self.disconnect();
+                return Err(e);
+            }
+        };
+        // Only inspect an existing provider from Explorer itself. Never
+        // open, show, reparent or relocate the Windows overflow.
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+            let mut shell_pid = 0;
+            if let Ok(shell) = FindWindowW(w!("Shell_TrayWnd"), None) {
+                GetWindowThreadProcessId(shell, Some(&mut shell_pid));
+            }
+            for class in [
+                w!("TopLevelWindowForOverflowXamlIsland"),
+                w!("NotifyIconOverflowWindow"),
+            ] {
+                let Ok(window) = FindWindowW(class, None) else {
+                    continue;
+                };
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                if pid == 0 || pid != shell_pid {
+                    continue;
+                }
+                // InputSite often mirrors the whole ContentBridge tree. Read
+                // just one nonempty fragment, without exposing the flyout.
+                for handle in Self::bridges(window) {
+                    let child = HWND(handle as _);
+                    let mut owner = 0;
+                    GetWindowThreadProcessId(child, Some(&mut owner));
+                    if owner == shell_pid
+                        && let Ok(root) = self.automation.ElementFromHandle(child)
+                        && let Ok(hidden) = self.scan(&root, true)
+                        && !hidden.is_empty()
+                    {
+                        buttons.extend(hidden);
+                        return Ok(buttons);
+                    }
+                }
+            }
+        }
+        Ok(buttons)
+    }
+    fn scan(
+        &self,
+        root: &IUIAutomationElement,
+        overflow: bool,
+    ) -> windows::core::Result<Vec<Button>> {
         // SAFETY: Batched property cache avoids one cross-process call per property.
         let result = (|| unsafe {
             let cache = self.automation.CreateCacheRequest()?;
@@ -148,34 +206,53 @@ impl Client {
             ] {
                 cache.AddProperty(property)?;
             }
+            cache.AddPattern(UIA_InvokePatternId)?;
             let condition = self
                 .automation
                 .CreatePropertyCondition(UIA_AutomationIdPropertyId, &"NotifyItemIcon".into())?;
             let nodes = root.FindAllBuildCache(TreeScope_Descendants, &condition, &cache)?;
             let mut buttons = Vec::new();
-            for index in 0..nodes.Length()?.min(32) {
-                let element = nodes.GetElement(index)?;
-                if !element.CachedIsEnabled()?.as_bool() {
+            #[cfg(all(test, feature = "tray-interaction-lab"))]
+            eprintln!("MUELLE_TREE hidden={overflow} entries={}", nodes.Length()?);
+            for index in 0..nodes.Length()?.min(128) {
+                let Ok(element) = nodes.GetElement(index) else {
+                    continue;
+                };
+                #[cfg(all(test, feature = "tray-interaction-lab"))]
+                if element
+                    .CachedName()
+                    .is_ok_and(|n| n.to_string().contains("Muelle test"))
+                {
+                    eprintln!(
+                        "MUELLE_PROBE hidden={overflow} index={index} enabled={:?} pattern={}",
+                        element.CachedIsEnabled(),
+                        element
+                            .GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                            .is_ok()
+                    );
+                }
+                if !element.CachedIsEnabled().is_ok_and(|b| b.as_bool()) {
                     continue;
                 }
                 // An image alone is not an actionable notification icon.
                 if element
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .GetCachedPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
                     .is_err()
                 {
                     continue;
                 }
+                let Ok(name) = element.CachedName() else {
+                    continue;
+                };
                 buttons.push(Button {
-                    rect: element.CachedBoundingRectangle()?,
-                    name: element.CachedName()?.to_string(),
+                    rect: element.CachedBoundingRectangle().unwrap_or_default(),
+                    name: super::binding::caption(&name.to_string()),
+                    overflow,
                     element,
                 });
             }
             Ok(buttons)
         })();
-        if result.is_err() {
-            self.disconnect();
-        }
         result
     }
 
@@ -183,10 +260,133 @@ impl Client {
         self.root.is_some()
     }
 
-    pub fn invoke(button: &Button, context: bool) -> windows::core::Result<()> {
+    /// Only an explicit user request may cause Explorer to materialize new
+    /// buttons. Normal menu opens and background refreshes are read-only.
+    pub fn sync_overflow(&mut self) -> windows::core::Result<()> {
+        use std::time::{Duration, Instant};
+        use windows::Win32::{
+            Foundation::E_FAIL,
+            UI::WindowsAndMessaging::{
+                GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindowAsync,
+            },
+        };
+        let root = self.connect()?;
+        let unavailable = || windows::core::Error::from_hresult(E_FAIL);
+        // SAFETY: Only the verified taskbar's expansion control can be invoked.
+        // No keyboard fallback, synthetic pointer events, or window relocation.
+        unsafe {
+            let tray = FindWindowW(w!("Shell_TrayWnd"), None)?;
+            let mut shell = 0;
+            GetWindowThreadProcessId(tray, Some(&mut shell));
+            if shell == 0 {
+                return Err(unavailable());
+            }
+            let panel = || {
+                let hwnd = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok()?;
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                (pid == shell && IsWindowVisible(hwnd).as_bool()).then_some(hwnd)
+            };
+            let visible = || panel().is_some();
+            // Do not close a flyout that the user already has open.
+            if visible() {
+                return Ok(());
+            }
+            let condition = self
+                .automation
+                .CreatePropertyCondition(UIA_AutomationIdPropertyId, &"SystemTrayIcon".into())?;
+            let glyph = self
+                .automation
+                .CreatePropertyCondition(UIA_AutomationIdPropertyId, &"InnerTextBlock".into())?;
+            let candidates = root.FindAll(TreeScope_Descendants, &condition)?;
+            let mut found = None;
+            for i in 0..candidates.Length()?.min(48) {
+                let item = candidates.GetElement(i)?;
+                if item.CurrentProcessId()? as u32 != shell
+                    || !item.CurrentIsEnabled()?.as_bool()
+                    || item.CurrentClassName()?.to_string() != "SystemTray.NormalButton"
+                {
+                    continue;
+                }
+                let text = item.CurrentName()?.to_string();
+                let arrow = item
+                    .FindFirst(TreeScope_Children, &glyph)
+                    .and_then(|g| g.CurrentName())
+                    .is_ok_and(|s| {
+                        matches!(
+                            s.to_string().trim(),
+                            "\u{e971}" | "\u{e972}" | "\u{e70e}" | "\u{e70d}"
+                        )
+                    });
+                if !arrow
+                    && !matches!(
+                        text.trim(),
+                        "显示隐藏的图标" | "显示隐藏图标" | "Show hidden icons"
+                    )
+                {
+                    continue;
+                }
+                if found.is_some() {
+                    return Err(unavailable());
+                }
+                found = Some(
+                    item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?,
+                );
+            }
+            let toggle = found.ok_or_else(unavailable)?;
+            if visible() {
+                return Ok(());
+            }
+            let _ = AllowSetForegroundWindow(shell);
+            let open = toggle.Invoke();
+            let wait = |shown| {
+                let start = Instant::now();
+                while visible() != shown && start.elapsed() < Duration::from_millis(1200) {
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+                visible() == shown
+            };
+            if !wait(true) {
+                open?;
+                return Err(unavailable());
+            }
+            // The overflow button is an open command on some builds, *not*
+            // a toggle. Do not issue two Invokes. Pair a short exposure with
+            // SW_HIDE on this one HWND before doing any other UIA work.
+            let host = panel().ok_or_else(unavailable)?;
+            std::thread::sleep(Duration::from_millis(160));
+            if panel() == Some(host) {
+                let _ = ShowWindowAsync(host, SW_HIDE);
+                if !wait(false) {
+                    if panel() != Some(host) {
+                        return Err(unavailable());
+                    }
+                    let _ = ShowWindowAsync(host, SW_HIDE);
+                    if !wait(false) {
+                        return Err(unavailable());
+                    }
+                }
+            }
+            #[cfg(all(test, feature = "tray-interaction-lab"))]
+            eprintln!("MUELLE_OVERFLOW opened=true closed={}", !visible());
+            Ok(())
+        }
+    }
+
+    pub fn invoke(button: &Button, gesture: super::Gesture) -> windows::core::Result<()> {
         // SAFETY: Only the real, currently bound button is invoked. No fabricated
         // callback message, keyboard focus changes or Explorer memory access.
         unsafe {
+            // A stale control must never redirect a gesture to an icon that
+            // has just replaced it. Do not retry a failed action on a new node.
+            if !button.element.CurrentIsEnabled()?.as_bool()
+                || super::binding::caption(&button.element.CurrentName()?.to_string())
+                    != button.name
+            {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    UIA_E_ELEMENTNOTAVAILABLE as i32,
+                )));
+            }
             // The click belongs to Muelle, not the tray app. UIA invokes
             // through Explorer, so let Shell hand the user's temporary
             // foreground right to the actual callback owner. Without it, an
@@ -194,7 +394,16 @@ impl Client {
             // behind others or not at all (#206), and Electron abandons its
             // menu when SetForegroundWindow is refused (#122).
             let _ = AllowSetForegroundWindow(ASFW_ANY);
-            if context {
+            if gesture == super::Gesture::DefaultAction
+                && let Ok(action) = button
+                    .element
+                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                        UIA_LegacyIAccessiblePatternId,
+                    )
+            {
+                return action.DoDefaultAction();
+            }
+            if gesture == super::Gesture::Context {
                 button
                     .element
                     .cast::<IUIAutomationElement3>()?

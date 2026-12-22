@@ -9,6 +9,12 @@ workspace = true
 
 [features]
 recover-browser-z-order = []
+# Only controls offscreen tests that require a live Windows compositor.
+motion-lab = []
+# Opt-in Windows integration tests. Never invoke a user's notification icon.
+tray-lab = []
+# May briefly expand the Windows overflow to materialize our test button.
+tray-interaction-lab = ["tray-lab"]
 
 [build-dependencies]
 winresource = "0.1"
@@ -30,6 +36,7 @@ windows-collections = "0.3"
 windows-future = "0.3"
 windows-numerics.workspace = true
 windows = { workspace = true, features = [
+    "Devices_Bluetooth",
     "Devices_Enumeration",
     "Devices_Geolocation",
     "Devices_Radios",
@@ -46,8 +53,12 @@ windows = { workspace = true, features = [
     "Storage_Streams",
     "System",
     "UI",
+    "ApplicationModel",
+    "UI_Notifications_Management",
+    "UI_Shell",
     "UI_Composition",
     "UI_Composition_Desktop",
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Graphics_Direct2D",
@@ -59,8 +70,17 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_Rras",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
@@ -69,7 +89,11 @@ windows = { workspace = true, features = [
     "Win32_System_JobObjects",
     "Win32_System_IO",
     "Win32_Storage_FileSystem",
+    "Win32_System_Power",
     "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Wmi",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
     "Win32_System_Ole",
@@ -88,4 +112,4 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-windows = { workspace = true, features = ["Win32_System_Pipes", "Win32_System_ProcessStatus"] }
+windows = { workspace = true, features = ["Win32_System_Pipes", "Win32_System_ProcessStatus", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT_Direct3D11"] }

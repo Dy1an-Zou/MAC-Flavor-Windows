@@ -19,7 +19,7 @@ mod assets;
 mod backdrops;
 mod clock;
 mod companion;
-pub(crate) use companion::companion_poke;
+pub(crate) use companion::{companion_poke, companion_wake};
 mod display_apps;
 mod drag;
 mod events;
@@ -31,11 +31,11 @@ mod input;
 mod lifecycle;
 mod menus;
 mod mirrors;
+pub(crate) mod panels;
 mod preferences;
 mod previews;
 mod recent_dedup;
 mod rendering;
-mod status_menus;
 mod system_menu;
 mod tint;
 mod visibility;
@@ -103,21 +103,21 @@ use crate::{
 use menus::run_outside;
 
 pub use events::{
-    drag_enter, drag_leave, drag_over, drop_files, folder_stack_menu, folder_stack_moved,
-    folder_stack_press, folder_stack_press_lost, folder_stack_release, folder_stack_scroll,
-    folder_stack_tick, group_view_menu, group_view_moved, group_view_press, group_view_press_lost,
-    group_view_release, group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
-    menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
-    menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
-    menu_bar_finish_panel_close, menu_bar_finish_window_shrink, menu_bar_input_tick,
-    menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
+    drag_enter, drag_leave, drag_over, drop_files, folder_stack_accepts_press, folder_stack_menu,
+    folder_stack_moved, folder_stack_press, folder_stack_press_lost, folder_stack_release,
+    folder_stack_scroll, folder_stack_tick, group_view_menu, group_view_moved, group_view_press,
+    group_view_press_lost, group_view_release, group_view_tick, menu_bar_accessories_changed,
+    menu_bar_accessories_reset, menu_bar_audio_changed, menu_bar_bluetooth_changed,
+    menu_bar_check_pointer, menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island,
+    menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_finish_window_shrink,
+    menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
     menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost, menu_bar_music_key,
     menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
     menu_bar_registry_changed, menu_bar_scrolled, menu_bar_seconds_tick, menu_bar_shelf_changed,
-    menu_bar_shelf_drag, menu_bar_slider_press, menu_bar_slider_release, menu_bar_tick,
-    menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush, multi_window_view_dismiss,
-    multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
-    multi_window_view_scroll, multi_window_view_tick,
+    menu_bar_shelf_drag, menu_bar_slider_press, menu_bar_slider_release, menu_bar_status_event,
+    menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush,
+    multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
+    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -509,26 +509,14 @@ pub(crate) enum Outside {
         id: String,
         initial: Option<[u8; 3]>,
     },
-    /// Starts an OLE drag out of a folder stack (issue #176).
-    DragFile(String),
-    InputMenu {
-        gfx: Gfx,
-        anchor: POINT,
-        look: crate::appearance::Look,
-    },
+    /// Keep the popup and its HWND alive until the modal drag returns.
+    DragFile(Box<FolderStackView>, String),
     /// Hide the part of the island right-clicked, or open its Settings page.
     IslandMenu {
         gfx: Gfx,
         anchor: POINT,
         look: crate::appearance::Look,
         section: crate::menubar::IslandSection,
-    },
-    /// The speaker's or the battery's menu on the menu bar.
-    StatusMenu {
-        gfx: Gfx,
-        anchor: POINT,
-        look: crate::appearance::Look,
-        kind: crate::menubar::StatusMenu,
     },
     QuitDock,
     OpenSettings {
@@ -863,6 +851,7 @@ pub(crate) struct App {
     entries: Vec<Entry>,
     icons: Visuals,
     downloads: Option<String>,
+    download_shelf: crate::folder_stack_view::sources::Downloads,
     bin_full: bool,
     _bin_watch: Option<BinWatch>,
     /// Energy saver on or off: glass follows (see `system::transparency_enabled`).
@@ -1057,7 +1046,16 @@ pub(crate) fn with_app_then(what: &str, action: impl FnOnce(&mut App) -> Result<
             ));
             return None;
         };
-        match app.as_mut().map(action) {
+        match app.as_mut().map(|app| {
+            // Panels can open and close without drawing the Dock. A bar
+            // visitor must pause and resume even during an otherwise idle act.
+            let walkway = app.active_walkway();
+            let result = action(app);
+            if walkway != app.active_walkway() {
+                app.sync_companion();
+            }
+            result
+        }) {
             Some(Ok(outside)) => outside,
             Some(Err(error)) => {
                 crate::recovery::graphics_error(&error);

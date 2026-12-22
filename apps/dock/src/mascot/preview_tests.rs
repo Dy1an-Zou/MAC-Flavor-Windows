@@ -1,9 +1,10 @@
 //! Explicit export of the actual renderer, keeping Settings previews in sync.
 use super::*;
 
-const CHARACTERS: [(&str, Character); 7] = [
+const CHARACTERS: [(&str, Character); 8] = [
     ("crab", Character::Crab),
     ("cat", Character::Cat),
+    ("xiatiao", Character::Xiatiao),
     ("fox", Character::Fox),
     ("capybara", Character::Capybara),
     ("mochi", Character::Mochi),

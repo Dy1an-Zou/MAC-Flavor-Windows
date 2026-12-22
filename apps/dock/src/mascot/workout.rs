@@ -53,7 +53,7 @@ impl Rig {
                 3.6,
                 0.9,
             ),
-            Character::Cat => (
+            Character::Cat | Character::Xiatiao => (
                 11.5,
                 [(6.2, 13.7), (17.0, 13.7)],
                 [7.3, 15.7],
@@ -208,6 +208,7 @@ pub(crate) fn hand_color(character: Character) -> Color {
     let (r, g, b) = match character {
         Character::Crab => (232, 116, 64),
         Character::Cat => (246, 170, 78),
+        Character::Xiatiao => (241, 203, 157),
         Character::Fox => (238, 112, 38),
         Character::Capybara => (226, 150, 86),
         Character::Mochi => (246, 245, 252),
@@ -416,6 +417,7 @@ mod tests {
         for character in [
             Character::Crab,
             Character::Cat,
+            Character::Xiatiao,
             Character::Fox,
             Character::Capybara,
             Character::Mochi,
@@ -468,6 +470,7 @@ mod tests {
         for (character, face_bottom) in [
             (Character::Crab, 9.0),
             (Character::Cat, 13.0),
+            (Character::Xiatiao, 13.0),
             (Character::Fox, 13.0),
             (Character::Capybara, 12.0),
             (Character::Mochi, 9.0),

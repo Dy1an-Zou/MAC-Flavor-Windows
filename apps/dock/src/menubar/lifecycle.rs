@@ -18,13 +18,10 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
-        UI::{
-            Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
-            WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, GetCursorPos, IDC_ARROW, LoadCursorW,
-                RegisterClassW, UnhookWindowsHookEx, WNDCLASSW, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-            },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetCursorPos, IDC_ARROW, LoadCursorW, RegisterClassW,
+            UnhookWindowsHookEx, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
     core::{Interface, h, w},
@@ -42,9 +39,8 @@ use crate::{
 
 use super::{
     ACCESSORIES_CHANGED, APPBAR_CALLBACK, AUDIO_CHANGED, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
-    HEIGHT, Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror, REGISTRY_CHANGED,
-    STATUS_CHANGED, Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, keyboard,
-    shelf_panel,
+    Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror, REGISTRY_CHANGED, STATUS_CHANGED,
+    Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, keyboard, shelf_panel,
     window::{ISLAND_HOOK_WINDOW, bar_proc, mirror_proc, set_hit_zones},
 };
 
@@ -138,6 +134,9 @@ impl MenuBar {
         dimmer.Children()?.InsertAtTop(&surface)?;
         target.SetRoot(&dimmer)?;
         let mut bar = Self {
+            status_strip: None,
+            flyout: None,
+            status_pressed: None,
             accessories: None,
             accessories_enabled: false,
             accessory_retry_at: Instant::now() + Duration::from_secs(60),
@@ -149,7 +148,12 @@ impl MenuBar {
             surface,
             dimmer,
             dimmed: false,
-            appbar: AppBar::register(hwnd, APPBAR_CALLBACK),
+            // A hidden test mirror must never negotiate with Explorer.
+            appbar: if cfg!(test) && !primary {
+                None
+            } else {
+                AppBar::register(hwnd, APPBAR_CALLBACK)
+            },
             app_name: String::new(),
             window_source: 0,
             window_color: None,
@@ -336,7 +340,7 @@ impl MenuBar {
     pub fn tint_row(&self, screen: RECT, scale: f32) -> Option<i32> {
         self.panel
             .is_none()
-            .then(|| screen.top + Self::strip_height(scale) + 2)
+            .then(|| screen.top + Self::strip_height(scale, self.widgets.layout.height) + 2)
     }
 
     /// Takes `color`, read from the window `source`; `None` returns the bar
@@ -358,14 +362,15 @@ impl MenuBar {
     /// Hidden while an app is full screen.
     /// How tall the bar is at `scale`: the strip it keeps at the top of the
     /// primary display unless it hides itself. A side dock starts below it.
-    pub fn strip_height(scale: f32) -> i32 {
-        (HEIGHT * scale).round() as i32
+    pub fn strip_height(scale: f32, height: u8) -> i32 {
+        (f32::from(height.clamp(24, 40)) * scale).round() as i32
     }
 
     pub fn set_visible(&mut self, visible: bool) -> Result<()> {
         if !visible {
             self.cancel_island_hover();
             self.cancel_panel_close();
+            self.detach_status();
             self.keyboard = None;
             self.cancel_progress();
             self.release_volume(None)?;
@@ -538,10 +543,10 @@ impl MenuBar {
 
     /// Closes the popup of this bar and of every copy, before a menu opens.
     pub fn dismiss_panels(&mut self, gfx: &Gfx) -> Result<()> {
-        self.dismiss_island(gfx)?;
+        self.retire_island(gfx)?;
         for index in 0..self.mirrors.len() {
             if self.mirrors[index].panel.is_some() {
-                self.lend(index, |bar| bar.dismiss_island(gfx))?;
+                self.lend(index, |bar| bar.retire_island(gfx))?;
             }
         }
         Ok(())
@@ -600,11 +605,11 @@ impl MenuBar {
         };
         let active = self.active_display;
         // One popup at a time: the primary bar's closes the copies'.
-        let open_here = self.panel.is_some();
+        let open_here = self.panel.is_some() && self.panel_exit.is_none();
         for index in 0..self.mirrors.len() {
             let result = self.lend(index, |bar| {
                 if open_here && bar.panel.is_some() {
-                    bar.dismiss_island(gfx)?;
+                    bar.retire_island(gfx)?;
                 }
                 bar.follow(gfx, &look, active)
             });
@@ -620,15 +625,19 @@ impl MenuBar {
     /// and nothing is read twice. They come back afterwards.
     pub(super) fn lend<R>(&mut self, index: usize, action: impl FnOnce(&mut MenuBar) -> R) -> R {
         let bar = &mut self.mirrors[index];
+        bar.notifications = self.notifications;
+        bar.notifications_seen = self.notifications_seen;
         bar.media = self.media.take();
         bar.audio = self.audio.take();
         bar.usage = self.usage.take();
         bar.tray = self.tray.take();
+        bar.accessories = self.accessories.take();
         let result = action(bar);
         self.media = bar.media.take();
         self.audio = bar.audio.take();
         self.usage = bar.usage.take();
         self.tray = bar.tray.take();
+        self.accessories = bar.accessories.take();
         self.sync_music_meter();
         result
     }
@@ -641,6 +650,7 @@ impl MenuBar {
         hwnd: isize,
         action: impl FnOnce(&mut MenuBar) -> Result<R>,
     ) -> Result<Option<R>> {
+        let mut seen_on_copy = false;
         let result = if self.hwnd.0 as isize == hwnd {
             action(self)?
         } else {
@@ -651,26 +661,41 @@ impl MenuBar {
             else {
                 return Ok(None);
             };
-            self.lend(index, action)?
+            let result = self.lend(index, action)?;
+            seen_on_copy = self.mirrors[index].notifications_seen > self.notifications_seen;
+            result
         };
         self.close_other_panels(gfx, hwnd)?;
+        if seen_on_copy {
+            self.mark_notifications_seen(gfx)?;
+        }
         Ok(Some(result))
     }
 
     /// Closes the popups of the bars other than `hwnd` once it has one open.
     pub(super) fn close_other_panels(&mut self, gfx: &Gfx, hwnd: isize) -> Result<()> {
-        let opened = std::iter::once(&*self)
-            .chain(&self.mirrors)
-            .any(|bar| bar.hwnd.0 as isize == hwnd && bar.panel.is_some());
+        let opened = std::iter::once(&*self).chain(&self.mirrors).any(|bar| {
+            bar.hwnd.0 as isize == hwnd && bar.panel.is_some() && bar.panel_exit.is_none()
+        });
         if !opened {
             return Ok(());
         }
+        // When focus moved directly to another bar, Escape must still
+        // return to the user's original typing window.
+        if let Some(prior) = std::iter::once(&*self)
+            .chain(&self.mirrors)
+            .filter(|b| b.hwnd.0 as isize != hwnd)
+            .find_map(|b| b.keyboard.as_ref().map(keyboard::MusicKeyboard::origin))
+            && let Some(next) = self.bar_mut(hwnd).and_then(|b| b.keyboard.as_mut())
+        {
+            next.inherit_origin(prior);
+        }
         if self.hwnd.0 as isize != hwnd && self.panel.is_some() {
-            self.dismiss_island(gfx)?;
+            self.retire_island(gfx)?;
         }
         for index in 0..self.mirrors.len() {
             if self.mirrors[index].hwnd.0 as isize != hwnd && self.mirrors[index].panel.is_some() {
-                self.lend(index, |bar| bar.dismiss_island(gfx))?;
+                self.lend(index, |bar| bar.retire_island(gfx))?;
             }
         }
         Ok(())
@@ -717,7 +742,11 @@ impl MenuBar {
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
         self.exit_animation = None;
         self.place()?;
-        if was_hidden && self.visible && system::animations_enabled() {
+        if was_hidden
+            && self.visible
+            && self.widgets.layout.animations
+            && system::animations_enabled()
+        {
             // `place` showed it in its final state; slide it in from there.
             self.surface
                 .SetOffset(Vector3::new(0.0, -self.reveal_lift(), 0.0))?;
@@ -825,6 +854,7 @@ impl MenuBar {
     }
 
     pub fn accessories_changed(&mut self, gfx: &Gfx) -> Result<()> {
+        self.status_accessories(gfx)?;
         if self.accessories_enabled && self.visible && (!self.auto_hide || self.revealed) {
             self.refresh(gfx)?;
         }
@@ -859,36 +889,23 @@ impl MenuBar {
         if !widgets.island_hover_expand {
             self.cancel_island_hover();
         }
-        self.widgets = widgets;
-        self.refresh(gfx)
-    }
-
-    /// The volume slider under the speaker icon (issue #55).
-    pub(super) fn open_volume_panel(&mut self, gfx: &Gfx) -> Result<()> {
-        self.open_icon_panel(gfx, Island::Volume)
-    }
-
-    pub(super) fn open_icon_panel(&mut self, gfx: &Gfx, island: Island) -> Result<()> {
-        // A panel still closing, as the island the click dismissed, would
-        // take this one with it when its animation ends.
-        self.cancel_panel_close();
-        // The panel tells the figure: the tip over its icon goes.
-        if let Some(tip) = &mut self.status_tip {
-            tip.cover(None, 0, String::new);
+        if self.widgets.layout != widgets.layout && self.flyout.is_some() {
+            self.cancel_panel_close();
+            self.detach_status();
         }
-        self.panel = Some(island);
-        let mut track = TRACKMOUSEEVENT {
-            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE,
-            hwndTrack: self.hwnd,
-            dwHoverTime: 0,
-        };
-        // SAFETY: `track` describes our live window.
-        unsafe { TrackMouseEvent(&mut track)? };
+        self.widgets = widgets;
+        if self.mirror.is_none() {
+            self.schedule_next_second();
+        }
         self.refresh(gfx)
     }
 
     /// What clicking the clock opens; `None` for the notification center.
+    pub fn set_tray_layout(&self, layout: &muelle_config::TrayLayout) {
+        if let Some(tray) = &self.tray {
+            tray.preferences(layout);
+        }
+    }
     pub fn set_clock_target(&mut self, target: Option<&str>) {
         for mirror in &mut self.mirrors {
             mirror.set_clock_target(target);
@@ -901,6 +918,7 @@ impl MenuBar {
 
 impl Drop for MenuBar {
     fn drop(&mut self) {
+        self.drop_status();
         self.music_meter = None;
         self.tray_registry = None;
         self.tray = None;

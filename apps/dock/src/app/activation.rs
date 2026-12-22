@@ -1121,9 +1121,7 @@ impl App {
     /// so that no tooltip of the invisible taskbar shows (issue #48).
     pub(super) fn leave_hidden_taskbar(&mut self) -> Result<()> {
         // WinEvent delivery is asynchronous; a newer app activation wins.
-        if !muelle_shell::taskbar::is_hidden(HWND(tracker::foreground_window() as *mut _))
-            || launcher::opening_hidden_icons()
-        {
+        if !muelle_shell::taskbar::is_hidden(HWND(tracker::foreground_window() as *mut _)) {
             return Ok(());
         }
         muelle_shell::taskbar::dismiss_hidden_tooltips();

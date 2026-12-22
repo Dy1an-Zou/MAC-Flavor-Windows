@@ -3,7 +3,7 @@
 use anyhow::Result;
 use muelle_config::{FolderSort, FolderView, PinnedFolder};
 use muelle_core::magnify::magnify;
-use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::SetTimer};
 
 use crate::{
     folder_stack_view::{FolderStackView, StackAction, StackPlacement},
@@ -39,93 +39,169 @@ impl App {
             .find(|folder| folder.path.eq_ignore_ascii_case(path))
     }
 
-    pub(super) fn open_folder_stack(&mut self, path: &str) -> Result<Option<Outside>> {
-        let Some(folder) = self.pinned_folder(path).cloned() else {
+    pub(super) fn open_stack_on(
+        &mut self,
+        hwnd: windows::Win32::Foundation::HWND,
+        role: Role,
+        path: &str,
+    ) -> Result<Option<Outside>> {
+        use crate::folder_stack_view::sources::Kind;
+        if !matches!(role, Role::Folder | Role::PinnedFolder) {
             return Ok(None);
-        };
-        if folder.view == FolderView::List {
-            return self.folder_menu_sorted(folder.path, folder.sort);
         }
+        if self
+            .folder_stack
+            .as_ref()
+            .is_some_and(|view| view.dock == hwnd && view.root_folder == path)
+        {
+            self.dismiss_stack()?;
+            return Ok(None);
+        }
+        let pin = if role == Role::PinnedFolder {
+            let Some(folder) = self.pinned_folder(path).cloned() else {
+                return Ok(None);
+            };
+            if folder.view == FolderView::List {
+                return self.folder_menu_sorted(folder.path, folder.sort);
+            }
+            Some(folder)
+        } else {
+            None
+        };
         self.close_preview();
         self.close_group_view();
         self.close_folder_stack();
-        let Some(stage) = &self.stage else {
+        let (stage, cursor, amount) = if hwnd == self.input {
+            (&self.stage, self.cursor, self.amount.value)
+        } else {
+            let Some(mirror) = self.dock_mirrors.iter().find(|m| m.input == hwnd) else {
+                return Ok(None);
+            };
+            (&mirror.stage, mirror.cursor, mirror.amount.value)
+        };
+        let Some(stage) = stage else { return Ok(None) };
+        let Some(index) = stage
+            .key
+            .entries
+            .iter()
+            .position(|e| e.role == role && e.id.as_deref() == Some(path))
+        else {
             return Ok(None);
         };
-        let Some(index) = self.entries.iter().position(|entry| {
-            entry.role == Role::PinnedFolder && entry.id.as_deref() == Some(path)
-        }) else {
-            return Ok(None);
-        };
-        let state = magnify(
-            &stage.layout,
-            self.cursor,
-            self.amount.value,
-            &stage.magnifier,
-        );
+        let state = magnify(&stage.layout, cursor, amount, &stage.magnifier);
         let Some(rect) = state.rects.get(index) else {
             return Ok(None);
         };
-        let anchor = stage.screen_rect(*rect);
-        let (icon, scale) = (stage.icon.round(), stage.scale);
-        let theme = Theme::new(stage.key.look);
-        let (screen, edge) = (stage.key.screen, stage.frame.edge);
-        self.folder_stack = Some(FolderStackView::show(
-            &self.gfx,
-            folder.path,
-            folder.view,
-            folder.sort,
-            &StackPlacement {
-                anchor,
-                screen,
-                edge,
-                scale,
-                icon,
-                theme,
-                dock: self.input,
-            },
-        )?);
+        let place = StackPlacement {
+            anchor: stage.screen_rect(*rect),
+            screen: stage.key.screen,
+            edge: stage.frame.edge,
+            scale: stage.scale,
+            icon: stage.icon.round(),
+            theme: Theme::new(stage.key.look),
+            dock: hwnd,
+        };
+        let mut view = if let Some(folder) = pin {
+            FolderStackView::show(&self.gfx, folder.path, folder.view, folder.sort, &place)?
+        } else {
+            let snapshot = self.download_shelf.snapshot(self.input);
+            FolderStackView::downloads(&self.gfx, path.to_owned(), &place, snapshot)?
+        };
+        if view.kind == Kind::Downloads {
+            view.magnification = Some((cursor, amount));
+        }
+        view.mark_slot(&self.gfx, stage.scene.slot_visual(index))?;
+        self.folder_stack = Some(view);
         self.render()?;
         Ok(None)
     }
 
-    pub(super) fn close_folder_stack(&mut self) {
-        if self.folder_stack.take().is_some()
-            && self.config.hides_automatically()
-            && !self.hovering
-            && self.drag.is_none()
+    pub(super) fn downloads_ready(&mut self) -> Result<()> {
+        if !self.download_shelf.receive(self.input) {
+            return Ok(());
+        }
+        if let (Some(view), Some(snapshot)) = (&mut self.folder_stack, &self.download_shelf.current)
         {
+            view.supply_downloads(&self.gfx, snapshot.clone())?;
+        }
+        if let Some(id) = &self.downloads {
+            self.assets.remove(id);
+        }
+        self.stage = None;
+        for mirror in &mut self.dock_mirrors {
+            mirror.stage = None;
+        }
+        self.refresh_dock()
+    }
+
+    pub(super) fn dismiss_stack(&mut self) -> Result<()> {
+        if let Some(view) = &mut self.folder_stack
+            && view.reverse(&self.gfx)?
+        {
+            return Ok(());
+        }
+        self.close_folder_stack();
+        Ok(())
+    }
+
+    pub(super) fn close_folder_stack(&mut self) {
+        drop(self.take_folder_stack());
+    }
+
+    fn take_folder_stack(&mut self) -> Option<FolderStackView> {
+        let view = self.folder_stack.take()?;
+        if view.dock == self.input
+            && let Some((_, amount)) = view.magnification
+        {
+            self.amount.value = amount;
+            self.amount.velocity = 0.;
+            if !self.hovering {
+                self.amount.target = 0.;
+            }
+            self.last_frame = std::time::Instant::now();
+        }
+        if self.config.hides_automatically() && !self.hovering && self.drag.is_none() {
             // SAFETY: Timer on our own input window.
             unsafe { SetTimer(Some(self.input), HIDE_TIMER, HIDE_DELAY_MS, None) };
         }
+        Some(view)
     }
 
-    pub(super) fn folder_stack_moved(&mut self, primary_down: bool) -> Result<Option<Outside>> {
+    pub(super) fn start_stack_drag(&mut self, path: String) -> Option<Outside> {
+        self.take_folder_stack()
+            .map(|view| Outside::DragFile(Box::new(view), path))
+    }
+
+    pub(super) fn folder_stack_moved(
+        &mut self,
+        primary_down: bool,
+        point: POINT,
+    ) -> Result<Option<Outside>> {
         let Some(view) = &mut self.folder_stack else {
             return Ok(None);
         };
         if !primary_down && view.has_pressed() {
             view.cancel_press();
-        } else if let Some(path) = view.drag_started(primary_down)? {
-            // Release capture and dismiss the stack before entering the modal OLE drag loop.
-            self.close_folder_stack();
-            return Ok(Some(Outside::DragFile(path)));
+        } else if let Some(path) = view.drag_started(primary_down, point) {
+            return Ok(self.start_stack_drag(path));
         }
         view.update(&self.gfx)?;
         Ok(None)
     }
 
-    pub(super) fn folder_stack_released(&mut self) -> Result<Option<Outside>> {
+    pub(super) fn folder_stack_released(&mut self, point: POINT) -> Result<Option<Outside>> {
         let Some(view) = &mut self.folder_stack else {
             return Ok(None);
         };
-        match view.release(&self.gfx)? {
+        match view.release(&self.gfx, point)? {
             StackAction::Open(path) => {
                 self.close_folder_stack();
                 Ok(Some(Outside::Open(path)))
             }
             StackAction::Dismiss => {
-                self.close_folder_stack();
+                if self.folder_stack.as_ref().is_some_and(|v| !v.closing()) {
+                    self.dismiss_stack()?;
+                }
                 Ok(None)
             }
             StackAction::Nothing => Ok(None),

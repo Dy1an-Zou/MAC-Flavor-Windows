@@ -324,17 +324,27 @@ pub fn item_icon(item: &IShellItem, size: u32) -> Option<IconImage> {
 /// a thread with COM initialized.
 #[must_use]
 pub fn thumbnail(path: &str, size: u32) -> Option<IconImage> {
+    shell_image(path, size, SIIGBF_RESIZETOFIT)
+}
+
+/// A dock preview should not decode an entire file or hydrate a cloud item.
+pub fn cached_thumbnail(path: &str, size: u32) -> Option<IconImage> {
+    use windows::Win32::UI::Shell::{SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY};
+    shell_image(path, size, SIIGBF_INCACHEONLY | SIIGBF_THUMBNAILONLY)
+}
+
+fn shell_image(
+    path: &str,
+    size: u32,
+    flags: windows::Win32::UI::Shell::SIIGBF,
+) -> Option<IconImage> {
     let side = size as i32;
     // SAFETY: The strings passed remain alive for each call; the bitmap is
     // owned from here.
     let bitmap = unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
-        OwnedBitmap(
-            factory
-                .GetImage(SIZE { cx: side, cy: side }, SIIGBF_RESIZETOFIT)
-                .ok()?,
-        )
+        OwnedBitmap(factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?)
     };
     read_pixels(&bitmap).map(|image| centred_square(&image))
 }

@@ -6,6 +6,9 @@ mod tests;
 mod usb;
 mod visibility;
 mod worker;
+#[cfg(test)]
+pub(crate) use worker::paired_sample;
+pub(crate) use worker::wireless;
 
 use std::{
     env,
@@ -41,7 +44,8 @@ pub const USB_FLAG: &str = usb::FLAG;
 pub fn usb_worker_main() -> Result<()> {
     usb::query_main()
 }
-const MAX_FRAME: u64 = 64 * 1024;
+// The frame now includes up to 64 cached paired endpoints in addition to the 32 active peripherals.
+const MAX_FRAME: u64 = 192 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(
@@ -188,6 +192,9 @@ impl Monitor {
     }
     pub fn set_visible(&self, visible: bool) {
         self.shared.visibility.set(visible);
+    }
+    pub fn refresh_power(&self) {
+        self.shared.visibility.refresh_power();
     }
     pub fn audio_changed(&self) {
         self.shared.visibility.audio_changed();

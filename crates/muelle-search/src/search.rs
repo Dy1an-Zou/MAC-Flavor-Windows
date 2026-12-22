@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use muelle_config::{SearchConfig, SearchKeyword};
 
+pub(crate) mod quick;
 use crate::calc;
 use crate::contents;
 use crate::dictionary::Definition;
@@ -29,7 +30,7 @@ pub enum Kind {
 }
 
 /// Something that can be searched for and opened.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub kind: Kind,
     pub name: String,

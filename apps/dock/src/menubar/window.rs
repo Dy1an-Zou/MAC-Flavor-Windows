@@ -18,6 +18,7 @@ use windows::Win32::{
     },
 };
 
+use super::{StatusEvent, flyout};
 use crate::app;
 
 use super::{
@@ -113,7 +114,27 @@ pub(super) unsafe extern "system" fn mirror_proc(
     l: LPARAM,
 ) -> LRESULT {
     let at = || ((l.0 & 0xFFFF) as i16 as f32, (l.0 >> 16) as i16 as f32);
+    if let Some(event) = status_message(msg, w) {
+        app::menu_bar_status_event(hwnd, event);
+        return LRESULT(0);
+    }
     let event = match msg {
+        WM_CHAR => {
+            app::menu_bar_status_event(hwnd, StatusEvent::Char(w.0 as u16));
+            return LRESULT(0);
+        }
+        WM_KEYDOWN => {
+            if l.0 as usize & (1 << 30) == 0 || !matches!(w.0, 0x0d | 0x1b | 0x20) {
+                app::menu_bar_status_event(hwnd, StatusEvent::Key(w.0 as u16));
+            }
+            return LRESULT(0);
+        }
+        WM_ACTIVATE if w.0 & 0xffff == 0 => {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), flyout::FOCUS_LOST, WPARAM(0), LPARAM(0));
+            }
+            return LRESULT(0);
+        }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // DirectComposition renders the window (`WS_EX_NOREDIRECTIONBITMAP`);
         // never let `DefWindowProcW` run GDI background erasure on resize.
@@ -191,12 +212,26 @@ pub(super) unsafe extern "system" fn mirror_proc(
     LRESULT(0)
 }
 
+fn status_message(msg: u32, w: WPARAM) -> Option<StatusEvent> {
+    Some(match msg {
+        flyout::CHANGED => StatusEvent::Changed,
+        flyout::FOCUS_LOST => StatusEvent::Blur,
+        WM_TIMER if w.0 == flyout::HOVER => StatusEvent::Hover,
+        WM_TIMER if w.0 == flyout::REFRESH => StatusEvent::Refresh,
+        _ => return None,
+    })
+}
+
 pub(super) unsafe extern "system" fn bar_proc(
     hwnd: HWND,
     msg: u32,
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    if let Some(event) = status_message(msg, w) {
+        app::menu_bar_status_event(hwnd, event);
+        return LRESULT(0);
+    }
     match msg {
         // Deliver the click without activating a persistent shell surface.
         // The music popup requests keyboard focus explicitly when opened.

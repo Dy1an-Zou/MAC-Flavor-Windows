@@ -154,26 +154,28 @@ export function PlayerStylePreview({ style, wallpaper }: { style: PlayerStyle; w
   </span>;
 }
 
-/** A quota's circle, filled as far as it is used. */
-function UsageRing({ used, color }: { used: number; color: string }) {
+/** Same convention as the dock. A full ring means the entire budget is available. */
+function UsageRing({ remaining, color }: { remaining: number; color: string }) {
   return <svg className="bar-ring" viewBox="0 0 20 20">
     <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeOpacity=".22" strokeWidth="2.6" />
-    <circle cx="10" cy="10" r="7.5" fill="none" stroke={color} strokeWidth="2.6" strokeLinecap="round"
-      strokeDasharray={`${(used / 100) * 47.1} 47.1`} transform="rotate(-90 10 10)" />
+    <circle cx="10" cy="10" r="7.5" fill="none" stroke={color} strokeWidth="2.6" pathLength="100"
+      strokeDasharray={`${remaining} 100`} transform="rotate(-90 10 10)" />
   </svg>;
 }
 
-/** One AI's usage in the bar with each design of its percentage: in the notch,
+/** One AI's remaining quota in the bar with each design of its percentage: in the notch,
  * classic shows logo, percentage and circle; in capsules, logo and percentage;
  * circle puts the circle before the percentage; border fills the rim. */
 export function UsageGaugePreview({ gauge, notch = false, wallpaper }: { gauge: UsageGauge; notch?: boolean; wallpaper: string | null }) {
+  const remaining = 40;
+  const label = `${remaining}%`;
   const inNotch = notch && gauge !== "border";
   const content = gauge === "ring"
-    ? <><UsageRing used={40} color="#d97757" /><b>40%</b></>
+    ? <><UsageRing remaining={remaining} color="#d97757" /><b>{label}</b></>
     : <>
         <img src={claudeLogo} alt="" />
-        <b>40%</b>
-        {inNotch ? <UsageRing used={40} color="#d97757" /> : null}
+        <b>{label}</b>
+        {inNotch ? <UsageRing remaining={remaining} color="#d97757" /> : null}
       </>;
   return <span className="preview-screen preview-gauge" data-notch={inNotch ? "" : undefined}>
     {wallpaper ? <img className="preview-wallpaper" src={wallpaper} alt="" /> : null}
@@ -186,7 +188,7 @@ export function UsageGaugePreview({ gauge, notch = false, wallpaper }: { gauge: 
       : <span className="island-bubble gauge-capsule" data-gauge={gauge}>
           {gauge === "border" ? <svg className="gauge-rim" viewBox="0 0 52 19">
             <rect x="1" y="1" width="50" height="17" rx="8.5" />
-            <rect x="1" y="1" width="50" height="17" rx="8.5" pathLength="100" strokeDasharray="40 100" />
+            <rect x="1" y="1" width="50" height="17" rx="8.5" pathLength="100" strokeDasharray={`${remaining} 100`} />
           </svg> : null}
           {content}
         </span>}
@@ -296,11 +298,19 @@ export function MusicTilePreview() {
   </BarStrip>;
 }
 
-/** Two providers' limits with their own logos and rings, as the island shows them. */
+/** One number drives both the text and the arc, including at low balances. */
 export function UsageTilePreview() {
   return <BarStrip>
-    <span className="bar-item"><img className="bar-logo" src={claudeLogo} alt="" /><b>40%</b><UsageRing used={40} color="#d97757" /></span>
-    <span className="bar-item"><img className="bar-logo" src={codexLogo} alt="" /><b>57%</b><UsageRing used={57} color="#7fb2ff" /></span>
+    {[
+      { logo: claudeLogo, remaining: 40, color: "#d97757" },
+      { logo: codexLogo, remaining: 57, color: "#87bef5" },
+    ].map(({ logo, remaining, color }) =>
+      <span className="bar-item" key={logo}>
+        <img className="bar-logo" src={logo} alt="" />
+        <b>{`${remaining}%`}</b>
+        <UsageRing remaining={remaining} color={color} />
+      </span>
+    )}
   </BarStrip>;
 }
 

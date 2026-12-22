@@ -57,6 +57,7 @@ import {
   SpeedPreview, ThemePreview, UsageGaugePreview, UsageTilePreview, IconStylePreview, TintSwatches,
 } from "./visuals";
 import { type SectionId, SectionIcon } from "./icons";
+import { MenuLayoutEditor } from "./MenuLayoutEditor";
 import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
@@ -824,6 +825,7 @@ export function App() {
                       { value: "santa", label: t.mascotSanta, preview: <MascotPreview character="santa" enabled={animations && config.mascot} /> },
                       { value: "crab", label: t.mascotCrab, preview: <MascotPreview character="crab" enabled={animations && config.mascot} /> },
                       { value: "cat", label: t.mascotCat, preview: <MascotPreview character="cat" enabled={animations && config.mascot} /> },
+                      { value: "xiatiao", label: language === "zh" ? "虾条" : "Xiatiao", preview: <MascotPreview character="xiatiao" enabled={animations && config.mascot} /> },
                       { value: "fox", label: t.mascotFox, preview: <MascotPreview character="fox" enabled={animations && config.mascot} /> },
                       { value: "capybara", label: t.mascotCapybara, preview: <MascotPreview character="capybara" enabled={animations && config.mascot} /> },
                       { value: "mochi", label: t.mascotMochi, preview: <MascotPreview character="mochi" enabled={animations && config.mascot} /> },
@@ -1070,6 +1072,7 @@ export function App() {
               </Card>
               {config.menuBar ? (
                 <>
+                  <MenuLayoutEditor config={config} zh={language === "zh"} update={update} />
                   <Card title={t.menuBarLook}>
                     <Row label={t.menuBarIconSize}>
                       <Slider

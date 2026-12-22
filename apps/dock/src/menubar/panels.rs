@@ -189,7 +189,11 @@ impl MenuBar {
             .filter_map(|provider| provider.1.age_minutes())
             .max();
         if let Some(minutes) = oldest_age {
-            let status = format!("{} {minutes} min", title.usage_updated);
+            let status = match (look.language, minutes) {
+                (muelle_config::Language::Zh, 0) => "刚刚更新".to_owned(),
+                (muelle_config::Language::Zh, n) => format!("{n} 分钟前更新"),
+                _ => format!("{} {minutes} min", title.usage_updated),
+            };
             let label = gfx.text_brush_sized(&status, scale, 11.0, false, ink)?;
             add_visual(
                 c,
@@ -200,7 +204,7 @@ impl MenuBar {
                 label.width,
                 label.height,
             )?
-            .SetOpacity(0.53)?;
+            .SetOpacity(0.74)?;
         }
         Ok(())
     }

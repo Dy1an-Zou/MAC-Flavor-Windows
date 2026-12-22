@@ -512,6 +512,149 @@ input:focus-visible {
   grid-template-rows: 0fr;
   opacity: 0;
 }
+/* Menu bar editor. Native pointer capture avoids WebView file drag-and-drop. */
+.layout-editor {
+  padding: 12px 14px;
+}
+
+.layout-switch .segmented {
+  width: 100%;
+  display: flex;
+}
+
+.layout-switch .segment {
+  justify-content: center;
+  text-align: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.layout-guide {
+  margin: 12px 0 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.layout-sample {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 7px 10px;
+  min-height: 34px;
+  background: var(--slider-bg);
+  border-radius: 7px;
+  gap: clamp(3px, .78vw, 10px);
+  margin-bottom: 9px;
+  overflow: hidden;
+}
+
+.layout-sample span,
+.layout-icon {
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 14px;
+  text-align: center;
+}
+
+.layout-sample span {
+  flex: 0 1 16px;
+  min-width: 0;
+}
+
+.layout-sample .moving {
+  color: var(--accent);
+}
+
+.layout-order {
+  list-style: none;
+  margin: 0;
+  padding: 1px 0;
+  max-height: min(37vh, 314px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.layout-order li {
+  display: flex;
+  align-items: center;
+  height: 39px;
+  border-radius: 6px;
+  position: relative;
+  padding-inline-end: 8px;
+  gap: 4px;
+}
+
+.layout-order li:is(:hover, :focus-within) {
+  background: var(--slider-bg);
+}
+
+.layout-order li[data-drag=true] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.layout-order li[data-insert]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 5px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.layout-order li[data-insert=before]::before { top: 0; }
+.layout-order li[data-insert=after]::before { bottom: 0; }
+.layout-order li[data-off=true] :is(.layout-name, .layout-icon) { color: var(--text-dim); }
+
+.layout-icon {
+  width: 22px;
+}
+
+.layout-name {
+  flex: 1;
+  min-width: 0;
+  margin-inline-start: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.layout-order button:is(.layout-handle, .layout-step) {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  color: var(--text-dim);
+  border-radius: 5px;
+}
+
+.layout-order .layout-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.layout-order .layout-handle:active { cursor: grabbing; }
+.layout-order .layout-step { font-size: 15px; }
+.layout-order .layout-step:disabled { opacity: .28; }
+.layout-order .layout-step:not(:disabled):hover { background: var(--hover); color: var(--text); }
+.layout-order :is(.select-wrap, .toggle) { margin-inline-start: 8px; }
+.layout-order .select-control { min-width: 84px; width: auto; max-width: 130px; }
+.layout-inherit { margin-inline-start: 9px; vertical-align: top; line-height: 22px; }
+
+.layout-footer {
+  border-top: 1px solid var(--line);
+  padding: 10px 14px;
+  text-align: end;
+}
+
+@media (forced-colors: active) {
+  .layout-order li[data-insert]::before { background: Highlight; }
+  .layout-order li[data-drag=true] { outline: 1px solid Highlight; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout-order .toggle, .layout-order .toggle * { transition: none; }
+}
 
 .row-sub-clip {
   min-height: 0;

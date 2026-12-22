@@ -397,6 +397,7 @@ impl App {
             );
         }
         let widgets = MenuBarWidgets {
+            layout: (&self.config.menu_bar_layout).into(),
             island_style: self.config.menu_bar_island_style,
             island_hover_expand: self.config.menu_bar_island_hover_expand,
             music_visualizer: self.config.menu_bar_music_visualizer,
@@ -455,6 +456,7 @@ impl App {
             .ok();
         }
         if let Some(bar) = &mut self.menubar {
+            bar.set_tray_layout(&self.config.menu_bar_tray);
             bar.set_clock_target(self.config.menu_bar_clock_target.as_deref());
             let applied = bar
                 .set_auto_hide(self.config.menu_bar_auto_hide)

@@ -20,6 +20,7 @@ mod preview_tests;
 mod santa;
 #[path = "mascot/workout.rs"]
 pub(crate) mod workout;
+mod xiatiao;
 
 use std::time::{Duration, Instant};
 
@@ -99,6 +100,15 @@ fn color(cell: u8) -> Option<[u8; 3]> {
         b'X' => [88, 62, 110],
         b'P' => [156, 118, 220],
         b'Q' => [186, 160, 240],
+        // Xiatiao's LibreSprite palette.
+        b'1' => [50, 32, 31],
+        b'2' => [241, 203, 157],
+        b'3' => [250, 240, 225],
+        b'4' => [23, 21, 24],
+        b'5' => [253, 253, 253],
+        b'6' => [253, 147, 154],
+        b'7' => [219, 170, 118],
+        b'8' => [220, 101, 104],
         // Santa's warm red suit, gold buckle, peach skin and ivory fur.
         b'C' => [255, 63, 39],
         b'D' => [215, 36, 28],
@@ -986,6 +996,7 @@ fn pet(character: Character) -> Option<&'static Pet> {
     match character {
         Character::Crab => None,
         Character::Cat => Some(&CAT),
+        Character::Xiatiao => Some(&xiatiao::XIATIAO),
         Character::Fox => Some(&FOX),
         Character::Capybara => Some(&CAPYBARA),
         Character::Mochi => Some(&MOCHI),
@@ -1011,6 +1022,11 @@ fn pose_image(character: Character, face: Face, step: bool, cell: u32) -> IconIm
 
 /// Exercise faces use bare bodies: the lifting rig supplies both arms and hands.
 pub(crate) fn workout_image(character: Character, face: Face, cell: u32) -> IconImage {
+    // All expression patches belong to the glasses and face. This pet has
+    // no painted hands to remove before attaching the native lifting rig.
+    if character == Character::Xiatiao {
+        return pose_image(character, face, false, cell);
+    }
     if let Some(pet) = pet(character) {
         // Pose-specific fists belong to greetings/resting, not to the lifting
         // rig. Render the bare sprite so the animated grip is its only hands.
@@ -2036,6 +2052,7 @@ mod tests {
     fn pets_are_symmetric_and_their_faces_stay_on_their_faces() {
         for (name, pet) in [
             ("cat", &CAT),
+            ("xiatiao", &xiatiao::XIATIAO),
             ("fox", &FOX),
             ("capybara", &CAPYBARA),
             ("mochi", &MOCHI),
@@ -2129,6 +2146,7 @@ mod tests {
             for character in [
                 Character::Crab,
                 Character::Cat,
+                Character::Xiatiao,
                 Character::Fox,
                 Character::Capybara,
                 Character::Mochi,

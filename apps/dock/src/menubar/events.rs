@@ -29,8 +29,8 @@ use crate::{
 };
 
 use super::{
-    Action, CLOCK_TIMER, HEIGHT, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction, IslandSection,
-    Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER, OFFLINE_GRACE,
+    Action, CLOCK_TIMER, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction, IslandSection, Look,
+    MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER, OFFLINE_GRACE,
     SECONDS_TIMER, Status, TRACK_GAP, TRACK_GAP_TIMER, accessory_readings,
     controls::same_volume_indicator,
     island::{available_panel, toggle_panel, usage_moment},
@@ -54,6 +54,7 @@ impl MenuBar {
         self.status.buttons = status::taskbar_buttons();
         self.status.battery_percentage = status::battery_percentage_enabled();
         self.status.privacy = status::privacy();
+        self.status_privacy();
         self.status.clock_seconds = status::clock_seconds_enabled();
         self.schedule_next_second();
         let Some(mut look) = self.look.clone() else {
@@ -67,8 +68,21 @@ impl MenuBar {
         if let Some(watch) = &mut self.airplane_watch {
             watch.arm();
         }
+        let previous = self.status.network;
         self.update_status();
+        if previous != self.status.network {
+            self.status_network();
+        }
         self.watch_network();
+        self.status_power();
+        self.status_clock(gfx)?;
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(AudioWatch::take_devices_changed)
+        {
+            self.status_audio(gfx, true)?;
+        }
         let audio_changed = self
             .audio
             .as_ref()
@@ -108,7 +122,12 @@ impl MenuBar {
         {
             monitor.audio_changed();
         }
-        self.apply_volume_reading(gfx, volume)
+        self.apply_volume_reading(gfx, volume)?;
+        let topology = self
+            .audio
+            .as_ref()
+            .is_some_and(AudioWatch::take_devices_changed);
+        self.status_audio(gfx, route_changed || topology)
     }
 
     pub(super) fn apply_volume_reading(&mut self, gfx: &Gfx, volume: Option<Volume>) -> Result<()> {
@@ -148,6 +167,7 @@ impl MenuBar {
     }
 
     pub fn bluetooth_changed(&mut self, gfx: &Gfx) -> Result<()> {
+        self.status_bluetooth();
         let on = self
             .bluetooth
             .as_ref()
@@ -201,7 +221,7 @@ impl MenuBar {
         // SAFETY: Read-only query, then a timer on our own window (setting an
         // existing timer id replaces it; killing a missing one is harmless).
         unsafe {
-            if self.status.clock_seconds {
+            if self.status.clock_seconds && self.widgets.layout.visible(Action::Clock) {
                 let now: SYSTEMTIME = GetLocalTime();
                 SetTimer(
                     Some(self.hwnd),
@@ -218,7 +238,7 @@ impl MenuBar {
     /// Redraws the clock with the new second.
     pub fn seconds_tick(&mut self, gfx: &Gfx) -> Result<()> {
         self.schedule_next_second();
-        if !self.status.clock_seconds {
+        if !self.status.clock_seconds || !self.widgets.layout.visible(Action::Clock) {
             return Ok(());
         }
         let Some(mut look) = self.look.clone() else {
@@ -244,12 +264,15 @@ impl MenuBar {
                 .as_ref()
                 .map_or_else(tray::Snapshot::default, tray::Watch::snapshot);
             self.apply_look(gfx, look)?;
+            if self.tray.as_ref().is_some_and(tray::Watch::take_failed) {
+                self.tray_action_failed(gfx)?;
+            }
         }
         Ok(())
     }
 
     pub fn tray_context(&self, x: f32, y: f32) {
-        if y < 0.0 || y >= HEIGHT * self.look.as_ref().map_or(1.0, |look| look.scale) {
+        if y < 0.0 || y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return;
         }
         if let Some((_, _, Action::TrayIcon(id))) = self
@@ -264,6 +287,9 @@ impl MenuBar {
 
     pub fn click(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
         self.cancel_island_hover();
+        if self.panel_exit.is_some() && self.flyout.is_some() {
+            self.detach_status();
+        }
         self.cancel_panel_close();
         self.shelf_press = None;
         if let Some(action) = self
@@ -303,6 +329,7 @@ impl MenuBar {
                 }
                 IslandAction::Toggle(_) if self.holds_notice() => return Ok(()),
                 IslandAction::Toggle(island) => {
+                    self.detach_status();
                     self.panel = toggle_panel(self.panel, island);
                     if self.panel == Some(Island::Music)
                         && self.local_music_enabled
@@ -332,7 +359,7 @@ impl MenuBar {
                 }
                 IslandAction::Refresh => {
                     if let Some(usage) = &mut self.usage {
-                        usage.refresh(true);
+                        usage.refresh_now();
                     }
                 }
                 IslandAction::Media(control) => {
@@ -424,8 +451,16 @@ impl MenuBar {
         if y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return Ok(());
         }
-        // A second click on the speaker closes its panel, as macOS does.
-        let icon_panel_was_open = self.panel.filter(|panel| panel.hangs_from_icon());
+        if let Some((_, _, action)) = self
+            .zones
+            .iter()
+            .find(|(l, r, _)| x >= *l && x < *r)
+            .copied()
+            && !(action == Action::Clock && self.clock_target.is_some())
+            && self.show_status(gfx, action, true)?
+        {
+            return Ok(());
+        }
         self.dismiss_island(gfx)?;
         let hit = self
             .zones
@@ -449,50 +484,38 @@ impl MenuBar {
                     tray.invoke(id, false);
                 }
             }
-            Some(Action::AccessoryIndicator) => {}
+            Some(
+                Action::Accessory(_)
+                | Action::Power
+                | Action::Microphone
+                | Action::Camera
+                | Action::InputLanguage,
+            ) => {}
             // The dock opens it: it knows the apps that are running.
             Some(Action::SystemMenu) => {}
-            Some(Action::QuickSettings) => launcher::open_quick_settings_from(origin),
-            Some(Action::Notifications) => launcher::open_notifications_from(origin),
+            Some(
+                Action::QuickSettings
+                | Action::Sound
+                | Action::Network
+                | Action::Bluetooth
+                | Action::Display,
+            ) => {}
+            Some(Action::Notifications) => {}
             Some(Action::Clock) => match &self.clock_target {
                 // A target that no longer opens (an uninstalled app) falls
                 // back to what the clock always opened.
                 Some(target) if launcher::open_from(target, origin).is_ok() => {}
-                _ => launcher::open_calendar_from(origin),
-            },
-            Some(Action::Power) => {
-                let _ = launcher::open_from("ms-settings:powersleep", origin);
-            }
-            // Windows' own list of networks, anchored under the clicked icon.
-            Some(Action::Network) => launcher::open_network_list_from(origin),
-            // Without an output device there is nothing to slide: Windows'
-            // own sound page says why.
-            Some(Action::Sound) if self.status.volume.is_none() => {
-                launcher::open_sound_from(origin)
-            }
-            Some(Action::Sound) => {
-                if icon_panel_was_open != Some(Island::Volume) {
-                    self.open_volume_panel(gfx)?;
+                _ => {
+                    self.show_status(gfx, Action::Clock, true)?;
                 }
-            }
-            Some(Action::Search) => crate::search_worker::open(),
+            },
+            Some(Action::Search) => {}
             Some(Action::TaskView) => launcher::open_task_view(),
             Some(Action::Widgets) => launcher::open_widgets(),
-            Some(Action::Bluetooth) => {
-                let _ = launcher::open_from("ms-settings:bluetooth", origin);
-            }
             Some(Action::SystemMonitor) => {
                 let _ = launcher::open_from("taskmgr.exe", origin);
             }
-            Some(Action::HiddenIcons) => launcher::toggle_hidden_icons(anchor),
-            Some(Action::InputLanguage) => {} // Opened outside the app borrow.
-            // Windows' own pages list which apps use each device.
-            Some(Action::Microphone) => {
-                let _ = launcher::open_from("ms-settings:privacy-microphone", origin);
-            }
-            Some(Action::Camera) => {
-                let _ = launcher::open_from("ms-settings:privacy-webcam", origin);
-            }
+            Some(Action::HiddenIcons) => {}
             None => {}
         }
         Ok(())
@@ -545,7 +568,11 @@ impl MenuBar {
     /// Updates active Windows toast notifications and redraws only when the
     /// bell's unread dot visibility changes.
     pub fn set_notifications(&mut self, gfx: &Gfx, summary: ToastSummary) -> Result<()> {
+        let changed = self.notifications != summary;
         self.notifications = summary;
+        if changed {
+            self.status_inbox(gfx, summary.count)?;
+        }
         if summary.count == 0 {
             self.notifications_seen = 0;
         }
@@ -570,11 +597,6 @@ impl MenuBar {
             self.refresh(gfx)?;
         }
         Ok(())
-    }
-
-    /// Whether `x`, `y` (window pixels) are on the arrow of the hidden icons.
-    pub fn hidden_icons_at(&self, x: f32, y: f32) -> bool {
-        self.button_at(Action::HiddenIcons, x, y).is_some()
     }
 
     fn button_at(&self, wanted: Action, x: f32, y: f32) -> Option<RECT> {
@@ -609,25 +631,10 @@ impl MenuBar {
         Ok(())
     }
 
-    pub fn input_switcher_anchor(&self, x: f32, y: f32) -> Option<POINT> {
-        if y < 0.0 || y >= (self.bounds.bottom - self.bounds.top) as f32 {
-            return None;
-        }
-        self.zones
-            .iter()
-            .find(|(left, right, action)| {
-                x >= *left && x < *right && matches!(action, Action::InputLanguage)
-            })
-            .map(|(left, right, _)| POINT {
-                x: self.bounds.left + ((left + right) * 0.5) as i32,
-                y: self.bounds.bottom + (6.0 * self.scale).round() as i32,
-            })
-    }
-
     /// The part of the island under a right click at `x`, `y` on the bar, and
     /// where its menu hangs: centred under that part, below the bar.
     pub fn island_section_at(&self, x: f32, y: f32) -> Option<(IslandSection, POINT)> {
-        if y < 0.0 || y >= HEIGHT * self.look.as_ref().map_or(1.0, |look| look.scale) {
+        if y < 0.0 || y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return None;
         }
         self.island_hits.iter().find_map(|hit| {
@@ -685,33 +692,21 @@ impl MenuBar {
         let Some(monitor) = system::primary_monitor() else {
             return Ok(());
         };
-        // From the last scan of the running clients: scanning walks every
-        // process and runs on a worker (see `UsageMonitor::active`).
+        let shown = self.visible && (!self.auto_hide || self.revealed);
         let active_providers = self
             .usage
-            .as_ref()
-            .map_or_else(ActiveProviders::default, UsageMonitor::active_providers);
+            .as_mut()
+            .map_or_else(ActiveProviders::default, |usage| usage.poll(shown));
         let track = self.current_track();
         self.panel = available_panel(
             self.panel,
             track.is_some(),
             active_providers.any(),
-            self.status.volume.is_some(),
+            self.flyout.is_some(),
         );
-        if !active_providers.any() {
-            if let Some(usage) = &mut self.usage {
-                usage.mark_inactive();
-            }
-        } else if self.visible
-            && (!self.auto_hide || self.revealed)
-            && let Some(usage) = &mut self.usage
-        {
-            usage.refresh(false);
-        }
         let appearance = appearance::menu_bar();
         let input = system::input_language();
         let tint = self.window_color.filter(|_| self.widgets.window_tint);
-        let shown = self.visible && (!self.auto_hide || self.revealed);
         self.sync_input_timer(shown, input.is_some());
         let look = Look {
             tray: self
@@ -732,6 +727,7 @@ impl MenuBar {
             light: tint.map_or(appearance.light, muelle_shell::sample::is_light),
             glass: appearance.glass,
             tint,
+            contrast: super::flyout::contrast_color(),
             app_name: self.app_name.clone(),
             dim_app: !self.mirrors.is_empty()
                 && self
@@ -803,7 +799,13 @@ impl MenuBar {
     /// Polls the foreground input layout/IME mode only on the primary visible
     /// bar when a language indicator is shown (2+ layouts or an IME).
     pub(super) fn sync_input_timer(&mut self, shown: bool, has_indicator: bool) {
-        let wanted = should_poll_input(shown, self.mirror.is_some(), has_indicator);
+        let wanted = should_poll_input(
+            shown,
+            self.mirror.is_some(),
+            has_indicator
+                && self.widgets.layout.visible(Action::InputLanguage)
+                && self.widgets.layout.labels,
+        );
         if wanted == self.input_timer_active {
             return;
         }
@@ -913,7 +915,7 @@ impl MenuBar {
             self.panel,
             look.track.is_some(),
             look.usage_enabled,
-            look.status.volume.is_some(),
+            self.flyout.is_some(),
         );
         look.panel = self.panel;
         self.apply_look(gfx, look)
@@ -953,17 +955,28 @@ impl MenuBar {
     }
 
     pub(super) fn apply_look(&mut self, gfx: &Gfx, mut look: Look) -> Result<()> {
+        if let Some(color) = look.contrast {
+            look.glass = muelle_config::Glass::Solid;
+            look.light = muelle_shell::sample::is_light(color);
+            look.tint = Some(color);
+            look.dim_app = false;
+            look.widgets.layout.animations = false;
+        }
         look.active_providers = look.usage.visible_providers(look.active_providers);
         look.usage_enabled &= look.active_providers.any();
         self.panel = available_panel(
             look.panel,
             look.track.is_some(),
             look.usage_enabled,
-            look.status.volume.is_some(),
+            self.flyout.is_some(),
         );
         // The notice takes the popup's place while it is up.
         if self.notice.is_some() && self.mirror.is_none() {
             self.panel = Some(Island::Notice);
+        }
+        if self.panel != Some(Island::Status) && self.flyout.is_some() {
+            self.drop_status();
+            look.held = self.held;
         }
         look.notice = self.notice.clone();
         look.panel = self.panel;
@@ -988,7 +1001,7 @@ impl MenuBar {
             .look
             .as_ref()
             .is_some_and(|old| old.screen != look.screen || old.scale != look.scale);
-        if !matches!(look.panel, Some(Island::Music | Island::Volume)) || moved {
+        if !matches!(look.panel, Some(Island::Music | Island::Status)) || moved {
             self.release_volume(None)?;
             self.release_library_scroll(gfx, None)?;
             self.release_library_search(gfx, None)?;
@@ -1016,8 +1029,10 @@ impl MenuBar {
         // A crowded bar can have no room even for a compact trigger. Do not
         // keep a ghost popup that reappears by itself when space returns.
         if look.panel.is_some() && self.panel_span.width() <= 0.0 {
+            self.detach_status();
             self.panel = None;
             look.panel = None;
+            look.held = self.held;
             self.build(gfx, &look)?;
         }
         self.look = Some(look);
@@ -1047,7 +1062,11 @@ impl MenuBar {
         ))
     }
 
-    /// Whether the bar is on screen now.
+    /// A menu is a temporary obstruction, not a new visit to the bar.
+    pub fn walkway_covered(&self) -> bool {
+        self.panel.is_some()
+    }
+
     /// Where the mascot can walk in the bar now, with the bar's scale: the
     /// primary bar's free stretch while it shows, with no popup open.
     pub fn walkway(&self) -> Option<(RECT, f32)> {

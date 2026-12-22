@@ -2,7 +2,13 @@
 //! dock folder as a translucent glass grid (with scroll, subfolder navigation,
 //! and virtualized on-demand icons) or a curved macOS fan.
 
-use std::{collections::HashMap, path::Path, time::Instant};
+mod fan;
+#[cfg(all(test, feature = "motion-lab"))]
+mod lab;
+pub(crate) mod sources;
+pub(crate) mod transfers;
+use sources::{Kind, Snapshot};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Instant};
 
 use anyhow::Result;
 use muelle_config::{FolderSort, FolderView};
@@ -32,11 +38,13 @@ use windows::{
                 VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics,
-                HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW,
-                RegisterClassW, SM_CXDRAG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
-                WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
+                GetMessagePos, GetSystemMetrics, GetWindowLongPtrW, HTTRANSPARENT, HWND_TOPMOST,
+                IDC_ARROW, KillTimer, LoadCursorW, MA_ACTIVATE, MA_NOACTIVATE, PostMessageW,
+                RegisterClassW, SM_CXDRAG, SM_CYDRAG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, WM_APP, WM_CANCELMODE,
+                WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
                 WindowFromPoint,
             },
@@ -77,13 +85,7 @@ const SCROLLBAR_WIDTH: f32 = 4.0;
 const SCROLLBAR_MARGIN: f32 = 6.0;
 const WHEEL_STEP: f32 = 56.0;
 const OPEN_SECONDS: f32 = 0.20;
-const STAGGER_SECONDS: f32 = 0.022;
-
 const FAN_MAX: usize = 10;
-const FAN_SPACING: f32 = 14.0;
-const FAN_LABEL_MAX: f32 = 220.0;
-const FAN_LABEL_GAP: f32 = 10.0;
-const FAN_CURVE: f32 = 0.6;
 const GLOW: f32 = 6.0;
 
 pub struct StackPlacement {
@@ -125,15 +127,9 @@ struct GridMetrics {
     footer_rect: RECT,
 }
 
-struct FanMetrics {
-    bounds: RECT,
-    icons: Vec<RECT>,
-    targets: Vec<RECT>,
-}
-
 enum StackLayout {
     Grid(GridMetrics),
-    Fan(FanMetrics),
+    Fan(fan::Metrics),
 }
 
 impl StackLayout {
@@ -152,6 +148,7 @@ impl StackLayout {
 struct CellVisual {
     root: ContainerVisual,
     highlight: SpriteVisual,
+    label: Option<SpriteVisual>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +159,33 @@ struct Pressed {
     /// An elevated foreground window blocks `GetAsyncKeyState` via UIPI, so
     /// timer ticks must not cancel a live press when async polling reads 0.
     async_observable: bool,
+}
+
+// Mouse messages are client-relative, including negative coordinates under
+// capture. Read the queued point: the live pointer may already be on a different row.
+fn mouse_point(l: LPARAM) -> POINT {
+    POINT {
+        x: l.0 as i16 as i32,
+        y: (l.0 >> 16) as i16 as i32,
+    }
+}
+
+impl Pressed {
+    fn moved(self, point: POINT, x: i32, y: i32) -> bool {
+        self.at.x.abs_diff(point.x) >= x.max(1) as u32
+            || self.at.y.abs_diff(point.y) >= y.max(1) as u32
+    }
+
+    fn past_threshold(self, point: POINT) -> bool {
+        // SAFETY: Read-only queries for the two system drag distances.
+        unsafe {
+            self.moved(
+                point,
+                GetSystemMetrics(SM_CXDRAG),
+                GetSystemMetrics(SM_CYDRAG),
+            )
+        }
+    }
 }
 
 /// Whether the timer tick should clear `pressed` as a stale press whose
@@ -177,7 +201,13 @@ fn should_cancel_stale_press(
 pub struct FolderStackView {
     pub root_folder: String,
     hwnd: HWND,
-    dock: HWND,
+    pub(crate) dock: HWND,
+    pub(crate) kind: Kind,
+    snapshot: Option<Arc<Snapshot>>,
+    motion: fan::Motion,
+    timer_ms: u32,
+    pub(crate) magnification: Option<(f32, f32)>,
+    marker: Option<(SpriteVisual, CompositionBrush)>,
     target: Option<DesktopWindowTarget>,
     anchor: RECT,
     screen: RECT,
@@ -196,7 +226,7 @@ pub struct FolderStackView {
     scrollbar: Option<SpriteVisual>,
     back_highlight: Option<SpriteVisual>,
     footer_highlight: Option<SpriteVisual>,
-    /// Virtualized cells for Grid mode, or all items for Fan mode (<= 10).
+    /// Grid cells are virtualized. A fan has at most sixteen rows.
     loaded_cells: HashMap<usize, CellVisual>,
     scroll_y: f32,
     opened: Instant,
@@ -216,15 +246,47 @@ impl FolderStackView {
         sort: FolderSort,
         place: &StackPlacement,
     ) -> Result<Self> {
+        Self::create(gfx, root_folder, view_mode, sort, place, Kind::Pinned, None)
+    }
+
+    pub(crate) fn downloads(
+        gfx: &Gfx,
+        root_folder: String,
+        place: &StackPlacement,
+        snapshot: Option<Arc<Snapshot>>,
+    ) -> Result<Self> {
+        Self::create(
+            gfx,
+            root_folder,
+            FolderView::Fan,
+            FolderSort::DateAdded,
+            place,
+            Kind::Downloads,
+            snapshot,
+        )
+    }
+
+    fn create(
+        gfx: &Gfx,
+        root_folder: String,
+        view_mode: FolderView,
+        sort: FolderSort,
+        place: &StackPlacement,
+        kind: Kind,
+        snapshot: Option<Arc<Snapshot>>,
+    ) -> Result<Self> {
         let hwnd = create_window()?;
-        let (entries, unavailable) = match folder::list_stack(&root_folder, sort, MAX_STACK_ITEMS) {
-            Ok((list, _)) => (list, false),
-            Err(_) => (Vec::new(), true),
-        };
-        let layout = compute_layout(place, view_mode, entries.len(), false);
+        let (entries, unavailable) = contents(&root_folder, sort, kind, snapshot.as_deref());
+        let layout = compute_layout(place, view_mode, entries.len(), false, kind);
         let mut view = Self {
             root_folder: root_folder.clone(),
             hwnd,
+            kind,
+            snapshot,
+            motion: fan::Motion::opening(),
+            timer_ms: 0,
+            magnification: None,
+            marker: None,
             dock: place.dock,
             target: None,
             anchor: place.anchor,
@@ -262,13 +324,95 @@ impl FolderStackView {
                 .CreateDesktopWindowTarget(hwnd, true)?
         });
         view.rebuild_scene(gfx)?;
+        view.start_motion(gfx)?;
         view.place_window()?;
-        // SAFETY: Timer owned by this popup HWND.
-        unsafe {
-            SetTimer(Some(hwnd), TIMER, 16, None);
-        }
         view.update(gfx)?;
         Ok(view)
+    }
+
+    pub(crate) fn supply_downloads(&mut self, gfx: &Gfx, snapshot: Arc<Snapshot>) -> Result<()> {
+        if self.kind == Kind::Downloads && self.snapshot.is_none() {
+            self.snapshot = Some(snapshot);
+            self.reload_current_folder(gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn mark_slot(&mut self, gfx: &Gfx, slot: Option<&SpriteVisual>) -> Result<()> {
+        if self.kind != Kind::Downloads {
+            return Ok(());
+        }
+        let Some(slot) = slot else { return Ok(()) };
+        if self
+            .marker
+            .as_ref()
+            .is_some_and(|(current, _)| current == slot)
+        {
+            return Ok(());
+        }
+        let original = slot.Brush()?;
+        let arrow = arrow_brush(gfx, (self.dock_icon * 1.5).ceil() as u32, true)?;
+        slot.SetBrush(&arrow)?;
+        self.marker = Some((slot.clone(), original));
+        Ok(())
+    }
+
+    pub(crate) fn is_fan(&self) -> bool {
+        self.layout.is_fan()
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        // SAFETY: The popup and target live for the lifetime of this view.
+        let visible = (unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool()
+        }) && self.target.as_ref().and_then(|t| t.Root().ok()).is_some()
+            && (!self.is_fan() || !self.loaded_cells.is_empty());
+        // Only an explicit panel query emits this. Never log paths or names.
+        if visible && self.kind == Kind::Downloads {
+            muelle_shell::log::line(&format!(
+                "Downloads panel: fan={} rows={} ready={} animated={}",
+                self.is_fan(),
+                self.loaded_cells.len(),
+                self.snapshot.is_some() && !self.unavailable,
+                self.animated
+            ));
+        }
+        visible
+    }
+
+    pub(crate) fn closing(&self) -> bool {
+        self.motion.closing
+    }
+
+    fn start_motion(&mut self, gfx: &Gfx) -> Result<()> {
+        if let StackLayout::Fan(fan) = &self.layout {
+            for (&i, cell) in &self.loaded_cells {
+                if let Some(label) = &cell.label {
+                    fan.animate(
+                        &gfx.compositor,
+                        i,
+                        &cell.root,
+                        label,
+                        self.motion,
+                        self.animated,
+                    )?;
+                }
+            }
+        }
+        self.opened = Instant::now();
+        self.drawn = None;
+        Ok(())
+    }
+
+    pub(crate) fn reverse(&mut self, gfx: &Gfx) -> Result<bool> {
+        if !self.is_fan() || !self.animated {
+            return Ok(false);
+        }
+        self.cancel_press();
+        self.motion = self.motion.reverse(self.opened.elapsed().as_secs_f32());
+        self.start_motion(gfx)?;
+        self.update(gfx)?;
+        Ok(true)
     }
 
     pub fn current_folder(&self) -> &str {
@@ -296,6 +440,14 @@ impl FolderStackView {
         let bounds = self.layout.bounds();
         // SAFETY: Positions our popup without stealing focus.
         unsafe {
+            // The animation spans the Dock icon. Let that strip pass pointer
+            // input to the underlying same-thread Dock for a second click.
+            let cutoff = if self.is_fan() {
+                self.anchor.top - bounds.top
+            } else {
+                0
+            };
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, cutoff as isize);
             SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
@@ -323,15 +475,20 @@ impl FolderStackView {
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
 
-        match &self.layout {
+        match &mut self.layout {
             StackLayout::Fan(fan) => {
-                let icon_px = self.dock_icon.round().max(32.0) as u32;
+                let side = fan.side;
+                let icon_px = side.round().max(32.) as u32;
                 let glow_brush = hover_brush(c, self.theme)?;
                 let glow = (GLOW * s).round();
-                let icons = fan.icons.clone();
-                let mut targets = Vec::with_capacity(self.entries.len());
-                for (index, (entry, icon_rect)) in self.entries.iter().zip(&icons).enumerate() {
-                    let side = (icon_rect.right - icon_rect.left) as f32;
+                for index in 0..fan.count {
+                    let explorer = self.kind == Kind::Downloads && index + 1 == fan.count;
+                    let entry = self.entries.get(index);
+                    let title = if explorer {
+                        text().open_in_explorer
+                    } else {
+                        entry.map_or("", |e| e.name.as_str())
+                    };
                     let cell = c.CreateContainerVisual()?;
                     let children = cell.Children()?;
 
@@ -349,41 +506,42 @@ impl FolderStackView {
 
                     let picture = c.CreateSpriteVisual()?;
                     picture.SetSize(v2(side, side))?;
-                    if let Some(brush) =
-                        load_cell_brush(gfx, &entry.path, icon_px, self.theme.light)
-                    {
+                    let brush = if explorer {
+                        Some(arrow_brush(gfx, icon_px, false)?)
+                    } else {
+                        stack_brush(
+                            gfx,
+                            self.snapshot.as_deref(),
+                            index,
+                            entry,
+                            icon_px,
+                            self.theme.light,
+                        )
+                    };
+                    if let Some(brush) = brush {
                         picture.SetBrush(&brush)?;
                     }
                     children.InsertAtTop(&picture)?;
-
-                    let label =
-                        gfx.pill_brush(&entry.name, s, self.theme.light, FAN_LABEL_MAX * s)?;
+                    let label = gfx.pill_brush(title, s, self.theme.light, fan.label_max)?;
                     let name = c.CreateSpriteVisual()?;
-                    name.SetSize(v2(label.width, label.height))?;
                     name.SetBrush(&label.brush)?;
-                    let left = -(FAN_LABEL_GAP * s).round() - label.width;
-                    name.SetOffset(v3(left, ((side - label.height) / 2.0).round()))?;
+                    fan.place_label(&name, label.width, label.height)?;
                     children.InsertAtTop(&name)?;
-
-                    let margin = glow as i32;
-                    let target = RECT {
-                        left: (icon_rect.left - margin).min(icon_rect.left + left.floor() as i32),
-                        top: icon_rect.top - margin,
-                        right: icon_rect.right + margin,
-                        bottom: icon_rect.bottom + margin,
+                    let target = if explorer {
+                        HitTarget::OpenExplorer
+                    } else {
+                        HitTarget::Item(index)
                     };
-                    targets.push(target);
-                    layers.InsertAtTop(&cell)?;
+                    fan.add_target(label.width, label.height, target);
+                    layers.InsertAtBottom(&cell)?;
                     self.loaded_cells.insert(
                         index,
                         CellVisual {
                             root: cell,
                             highlight,
+                            label: Some(name),
                         },
                     );
-                }
-                if let StackLayout::Fan(fan) = &mut self.layout {
-                    fan.targets = targets;
                 }
             }
             StackLayout::Grid(grid) => {
@@ -424,7 +582,8 @@ impl FolderStackView {
                     layers.InsertAtTop(&hl)?;
                     self.back_highlight = Some(hl);
 
-                    let folder_name = folder_display_name(self.current_folder());
+                    let folder_name =
+                        folder_display_name(self.nav_stack.last().unwrap_or(&self.root_folder));
                     let title = format!("‹  {folder_name}");
                     let label = gfx.text_brush_fitted(
                         &title,
@@ -465,7 +624,13 @@ impl FolderStackView {
                 self.content_layer = Some(content);
 
                 if self.entries.is_empty() {
-                    let message = if self.unavailable {
+                    let message = if self.kind != Kind::Pinned && self.snapshot.is_none() {
+                        if chinese() {
+                            "正在读取…"
+                        } else {
+                            "Loading…"
+                        }
+                    } else if self.unavailable {
                         text().folder_unavailable
                     } else {
                         text().folder_empty
@@ -653,7 +818,13 @@ impl FolderStackView {
                 ((cell_w - icon_side) / 2.0).round(),
                 (ICON_TOP * s).round(),
             ))?;
-            if let Some(brush) = load_cell_brush(gfx, &entry.path, icon_px, self.theme.light) {
+            let snapshot = self
+                .snapshot
+                .as_deref()
+                .filter(|_| self.nav_stack.len() == 1);
+            if let Some(brush) =
+                stack_brush(gfx, snapshot, idx, Some(entry), icon_px, self.theme.light)
+            {
                 picture.SetBrush(&brush)?;
             }
             cell_children.InsertAtTop(&picture)?;
@@ -681,6 +852,7 @@ impl FolderStackView {
                 CellVisual {
                     root: cell,
                     highlight,
+                    label: None,
                 },
             );
         }
@@ -702,10 +874,12 @@ impl FolderStackView {
 
     fn reload_current_folder(&mut self, gfx: &Gfx) -> Result<()> {
         let dir = self.current_folder().to_owned();
-        let (entries, unavailable) = match folder::list_stack(&dir, self.sort, MAX_STACK_ITEMS) {
-            Ok((list, _)) => (list, false),
-            Err(_) => (Vec::new(), true),
+        let kind = if self.nav_stack.len() > 1 {
+            Kind::Pinned
+        } else {
+            self.kind
         };
+        let (entries, unavailable) = contents(&dir, self.sort, kind, self.snapshot.as_deref());
         self.entries = entries;
         self.unavailable = unavailable;
         self.scroll_y = 0.0;
@@ -724,9 +898,11 @@ impl FolderStackView {
             self.view_mode,
             self.entries.len(),
             self.nav_stack.len() > 1,
+            kind,
         );
-        self.opened = Instant::now();
+        self.motion = fan::Motion::opening();
         self.rebuild_scene(gfx)?;
+        self.start_motion(gfx)?;
         self.place_window()?;
         self.update(gfx)
     }
@@ -765,28 +941,31 @@ impl FolderStackView {
         let elapsed = self.opened.elapsed().as_secs_f32();
         let hovered = self.hit(self.local_cursor()?);
         let lit = self.pressed.map(|press| press.target).or(hovered);
-        let moving = if self.layout.is_fan() {
-            let last_start = self.entries.len().saturating_sub(1) as f32 * STAGGER_SECONDS;
-            self.animated && elapsed < last_start + OPEN_SECONDS
-        } else {
-            self.animated && elapsed < OPEN_SECONDS
-        };
-        if moving || self.drawn != Some(lit) {
+        let moving = self.animated
+            && elapsed
+                < if self.is_fan() {
+                    self.motion.duration()
+                } else {
+                    OPEN_SECONDS
+                };
+        // Composition runs fan keyframes without waiting for the UI thread.
+        let paint_motion = moving && !self.is_fan();
+        if paint_motion || self.drawn != Some(lit) {
             self.draw(elapsed, lit)?;
         }
-        self.drawn = (!moving).then_some(lit);
-        // SAFETY: Timer owned by this popup HWND.
-        unsafe {
-            SetTimer(
-                Some(self.hwnd),
-                TIMER,
-                if moving || self.pressed.is_some_and(|press| press.async_observable) {
-                    16
-                } else {
-                    50
-                },
-                None,
-            );
+        self.drawn = (!paint_motion).then_some(lit);
+        let interval = if moving || self.pressed.is_some_and(|press| press.async_observable) {
+            16
+        } else {
+            50
+        };
+        // Resetting the timer on every pointer move can starve dismissal.
+        if self.timer_ms != interval {
+            // SAFETY: Only this popup owns TIMER.
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER, interval, None);
+            }
+            self.timer_ms = interval;
         }
         Ok(())
     }
@@ -794,34 +973,14 @@ impl FolderStackView {
     fn draw(&self, elapsed: f32, lit: Option<HitTarget>) -> Result<()> {
         match &self.layout {
             StackLayout::Fan(fan) => {
-                let start = (
-                    ((self.anchor.left + self.anchor.right) / 2 - fan.bounds.left) as f32,
-                    (self.anchor.top - fan.bounds.top) as f32,
-                );
-                for (index, icon) in fan.icons.iter().enumerate() {
-                    let Some(cell) = self.loaded_cells.get(&index) else {
-                        continue;
-                    };
-                    let progress = if self.animated {
-                        ((elapsed - index as f32 * STAGGER_SECONDS) / OPEN_SECONDS).clamp(0.0, 1.0)
+                for (&index, cell) in &self.loaded_cells {
+                    let target = if self.kind == Kind::Downloads && index + 1 == fan.count {
+                        HitTarget::OpenExplorer
                     } else {
-                        1.0
+                        HitTarget::Item(index)
                     };
-                    let eased = 1.0 - (1.0 - progress).powi(3);
-                    let side = (icon.right - icon.left) as f32;
-                    let (left, top) = (icon.left as f32, icon.top as f32);
-                    let (from_x, from_y) = (start.0 - side / 2.0, start.1 - side);
-                    cell.root.SetOffset(v3(
-                        from_x + (left - from_x) * eased,
-                        from_y + (top - from_y) * eased,
-                    ))?;
-                    cell.root.SetOpacity(eased)?;
                     cell.highlight
-                        .SetOpacity(if lit == Some(HitTarget::Item(index)) {
-                            1.0
-                        } else {
-                            0.0
-                        })?;
+                        .SetOpacity(if lit == Some(target) { 1. } else { 0. })?;
                 }
             }
             StackLayout::Grid(_) => {
@@ -863,12 +1022,15 @@ impl FolderStackView {
     }
 
     pub fn tick(&mut self, gfx: &Gfx) -> Result<bool> {
+        if self.motion.closing {
+            return Ok(self.opened.elapsed().as_secs_f32() < self.motion.duration());
+        }
         let front = tracker::foreground_window();
         if front != self.foreground
             && front != self.dock.0 as isize
             && front != self.hwnd.0 as isize
         {
-            return Ok(false);
+            return self.reverse(gfx);
         }
         let mut point = POINT::default();
         // SAFETY: Read-only pointer, window and key state queries.
@@ -885,8 +1047,8 @@ impl FolderStackView {
         };
         let over_popup = contains(self.layout.bounds(), point);
         let inside = over_dock || over_popup || contains(self.anchor, point);
-        if escape || (mouse_down && !self.mouse_was_down && !inside) {
-            return Ok(false);
+        if escape || (self.pressed.is_none() && mouse_down && !self.mouse_was_down && !inside) {
+            return self.reverse(gfx);
         }
         self.mouse_was_down = mouse_down;
         if back && !self.back_was_down && self.nav_stack.len() > 1 {
@@ -902,12 +1064,13 @@ impl FolderStackView {
         Ok(true)
     }
 
-    pub fn press(&mut self, gfx: &Gfx) -> Result<()> {
-        let mut point = POINT::default();
-        // SAFETY: Valid output buffer for a read-only query.
-        unsafe { GetCursorPos(&mut point)? };
+    pub(crate) fn accepts_press(&self, hwnd: HWND, screen: POINT) -> bool {
+        hwnd == self.hwnd && matches!(self.hit(self.to_local(screen)), Some(HitTarget::Item(_)))
+    }
+
+    pub fn press(&mut self, gfx: &Gfx, point: POINT) -> Result<()> {
         let async_observable = app::primary_button_down();
-        self.pressed = self.hit(self.to_local(point)).map(|target| Pressed {
+        self.pressed = self.hit(point).map(|target| Pressed {
             target,
             at: point,
             async_observable,
@@ -925,45 +1088,72 @@ impl FolderStackView {
         self.pressed.is_some()
     }
 
-    pub fn drag_started(&self, button_down: bool) -> Result<Option<String>> {
-        let Some(Pressed {
-            target: HitTarget::Item(index),
-            at,
-            ..
-        }) = self.pressed
-        else {
-            return Ok(None);
+    pub fn drag_started(&mut self, button_down: bool, point: POINT) -> Option<String> {
+        let press = self.pressed?;
+        let HitTarget::Item(index) = press.target else {
+            return None;
         };
-        if !button_down {
-            return Ok(None);
+        if !button_down || !press.past_threshold(point) {
+            return None;
         }
-        let mut point = POINT::default();
-        // SAFETY: Read-only pointer and system metric queries.
-        let threshold = unsafe {
-            GetCursorPos(&mut point)?;
-            GetSystemMetrics(SM_CXDRAG).max(1)
-        };
-        let moved = (point.x - at.x).abs() > threshold || (point.y - at.y).abs() > threshold;
-        Ok(moved
-            .then(|| self.entries.get(index).map(|entry| entry.path.clone()))
-            .flatten())
+        // Keep the pressed row, even when crossing another item or leaving
+        // the popup. The list is immutable until reload, which cancels presses.
+        let path = self.entries.get(index)?.path.clone();
+        // Consume the click now. Release capture outside the App borrow, when
+        // the popup has been detached and is ready to hand input to OLE.
+        self.pressed = None;
+        Some(path)
     }
 
-    pub fn drag_started_from_tick(&self) -> Result<Option<String>> {
+    /// A zero-sized window cannot cover a drop target. Unlike hiding or
+    /// destroying the active window, resizing preserves its input queue for
+    /// the Windows drag loop. No activation occurs on show, hover or timer.
+    pub(crate) fn with_drag_source<R>(
+        &mut self,
+        start: impl FnOnce(HWND) -> windows::core::Result<R>,
+    ) -> windows::core::Result<R> {
+        self.cancel_press();
+        if let Some((slot, brush)) = self.marker.take() {
+            let _ = slot.SetBrush(&brush);
+        }
+        // SAFETY: Our own top-level popup, still owned by self until the
+        // nested Shell loop exits. No cursor movement or focus override.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER);
+            SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )?;
+        }
+        start(self.hwnd)
+    }
+
+    pub fn drag_started_from_tick(&mut self) -> Result<Option<String>> {
         let Some(press) = self.pressed else {
             return Ok(None);
         };
-        self.drag_started(press.async_observable && app::primary_button_down())
+        if !press.async_observable || !app::primary_button_down() {
+            return Ok(None);
+        }
+        let point = self.local_cursor()?;
+        Ok(self.drag_started(true, point))
     }
 
-    pub fn release(&mut self, gfx: &Gfx) -> Result<StackAction> {
-        let point = self.local_cursor()?;
-        let pressed = self.pressed.take();
+    pub fn release(&mut self, gfx: &Gfx, point: POINT) -> Result<StackAction> {
+        let pressed = self.pressed;
         if pressed.is_some() {
-            // SAFETY: Releases capture acquired in `press`.
-            unsafe {
-                let _ = ReleaseCapture();
-            }
+            self.cancel_press();
+        }
+        // A coalesced move followed by button-up must never launch a file.
+        if pressed
+            .is_some_and(|p| matches!(p.target, HitTarget::Item(_)) && p.past_threshold(point))
+        {
+            return Ok(StackAction::Nothing);
         }
         let hit = self.hit(point);
         match pressed.map(|press| press.target) {
@@ -1016,12 +1206,16 @@ impl FolderStackView {
     }
 
     fn hit(&self, point: POINT) -> Option<HitTarget> {
+        if self.motion.closing {
+            return None;
+        }
         match &self.layout {
-            StackLayout::Fan(fan) => fan
-                .targets
-                .iter()
-                .position(|rect| contains(*rect, point))
-                .map(HitTarget::Item),
+            StackLayout::Fan(fan) => {
+                if self.animated && self.opened.elapsed().as_secs_f32() < self.motion.duration() {
+                    return fan.hit_at(point, self.motion, self.opened.elapsed().as_secs_f32());
+                }
+                fan.hit(point)
+            }
             StackLayout::Grid(grid) => hit_grid(grid, self.entries.len(), self.scroll_y, point),
         }
     }
@@ -1044,6 +1238,9 @@ impl FolderStackView {
 
 impl Drop for FolderStackView {
     fn drop(&mut self) {
+        if let Some((slot, brush)) = self.marker.take() {
+            let _ = slot.SetBrush(&brush);
+        }
         self.loaded_cells.clear();
         self.target = None;
         // SAFETY: Destroys our own timer and popup window.
@@ -1052,6 +1249,62 @@ impl Drop for FolderStackView {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+fn chinese() -> bool {
+    crate::strings::language() == muelle_config::Language::Zh
+}
+
+fn contents(
+    path: &str,
+    sort: FolderSort,
+    kind: Kind,
+    data: Option<&Snapshot>,
+) -> (Vec<StackEntry>, bool) {
+    if kind != Kind::Pinned {
+        return data.map_or_else(
+            || (Vec::new(), false),
+            |s| (s.entries.clone(), s.unavailable),
+        );
+    }
+    match folder::list_stack(path, sort, MAX_STACK_ITEMS) {
+        Ok((entries, _)) => (entries, false),
+        Err(_) => (Vec::new(), true),
+    }
+}
+
+fn stack_brush(
+    gfx: &Gfx,
+    data: Option<&Snapshot>,
+    index: usize,
+    entry: Option<&StackEntry>,
+    side: u32,
+    light: bool,
+) -> Option<CompositionSurfaceBrush> {
+    if let Some(data) = data {
+        return data
+            .images
+            .get(index)
+            .and_then(Option::as_deref)
+            .and_then(|image| gfx.icon_brush(image, side.min(image.width)).ok())
+            .or_else(|| gfx.placeholder_brush(side, light).ok());
+    }
+    load_cell_brush(gfx, &entry?.path, side, light)
+}
+
+pub(crate) fn arrow_brush(gfx: &Gfx, side: u32, down: bool) -> Result<CompositionSurfaceBrush> {
+    use crate::gfx::menu_canvas::{Font, Rect, Texture};
+    Texture::default().update(gfx, (side, side), side as f32 / 64., |canvas| {
+        let circle = Rect::new(4., 4., 56., 56.);
+        canvas.round(circle, 28., 0xb3222225);
+        canvas.shape(circle, 28., 0x5cffffff, 1.);
+        canvas.text(
+            circle,
+            if down { "\u{e74b}" } else { "\u{e72a}" },
+            Font::symbol(29).center(),
+            0xffffffff,
+        )
+    })
 }
 
 fn load_cell_brush(
@@ -1087,28 +1340,18 @@ fn compute_layout(
     view_mode: FolderView,
     count: usize,
     has_header: bool,
+    kind: Kind,
 ) -> StackLayout {
+    let downloads = kind == Kind::Downloads;
+    let rows = count + usize::from(downloads);
     if view_mode == FolderView::Fan
         && !has_header
-        && !place.edge.is_vertical()
         && count > 0
-        && count <= FAN_MAX
+        && (downloads || count <= FAN_MAX)
+        && let Some(fan) = fan::Metrics::fit(place, rows)
+        && ((downloads && fan.count >= 2) || fan.count == rows)
     {
-        let center = (place.anchor.left + place.anchor.right) as f32 / 2.0;
-        let bottom = place.anchor.top as f32 - LIFT * place.scale;
-        let pitch = place.icon + FAN_SPACING * place.scale;
-        let room = bottom - place.screen.top as f32 - MARGIN * place.scale - place.icon;
-        let fits = ((room / pitch).floor().max(-1.0) + 1.0) as usize;
-        if count <= fits {
-            return StackLayout::Fan(compute_fan_layout(
-                place.screen,
-                center,
-                bottom,
-                place.scale,
-                place.icon,
-                count,
-            ));
-        }
+        return StackLayout::Fan(fan);
     }
     StackLayout::Grid(compute_grid_layout(
         place.screen,
@@ -1118,55 +1361,6 @@ fn compute_layout(
         count,
         has_header,
     ))
-}
-
-fn compute_fan_layout(
-    screen: RECT,
-    center: f32,
-    bottom: f32,
-    scale: f32,
-    icon: f32,
-    count: usize,
-) -> FanMetrics {
-    let pitch = icon + FAN_SPACING * scale;
-    let curve = FAN_CURVE * icon;
-    let margin = MARGIN * scale;
-    let left = center - icon / 2.0 - (FAN_LABEL_GAP + FAN_LABEL_MAX) * scale - margin;
-    let right = center + curve + icon / 2.0 + margin;
-    let top = bottom - count.saturating_sub(1) as f32 * pitch - icon - margin;
-    let width = (right - left).ceil();
-    let fitted = left.round().clamp(
-        screen.left as f32,
-        (screen.right as f32 - width).max(screen.left as f32),
-    );
-    let bounds = RECT {
-        left: fitted as i32,
-        top: top.floor() as i32,
-        right: (fitted + width) as i32,
-        bottom: (bottom + margin).ceil() as i32,
-    };
-    let icons = (0..count)
-        .map(|index| {
-            let ratio = if count > 1 {
-                index as f32 / (count - 1) as f32
-            } else {
-                0.0
-            };
-            let x = (center - icon / 2.0 + curve * ratio * ratio - bounds.left as f32).round();
-            let y = (bottom - icon - index as f32 * pitch - bounds.top as f32).round();
-            RECT {
-                left: x as i32,
-                top: y as i32,
-                right: (x + icon).round() as i32,
-                bottom: (y + icon).round() as i32,
-            }
-        })
-        .collect();
-    FanMetrics {
-        bounds,
-        icons,
-        targets: Vec::new(),
-    }
 }
 
 fn grid_dimensions(count: usize, max_cols: usize, max_rows: usize) -> (usize, usize, usize) {
@@ -1392,7 +1586,9 @@ fn create_window() -> Result<HWND> {
         // without SetLayeredWindowAttributes, or Win32 hit-testing treats the
         // entire surface as click-through.
         let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            // Show with SWP_NOACTIVATE. Only a real primary press on a file
+            // requests normal Windows activation (see WM_MOUSEACTIVATE).
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
             w!(""),
             WS_POPUP,
@@ -1411,11 +1607,33 @@ fn create_window() -> Result<HWND> {
 
 unsafe extern "system" fn folder_stack_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => unsafe {
+            let cutoff = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as i32;
+            if cutoff > 0 {
+                let mut rect = RECT::default();
+                let y = (l.0 >> 16) as i16 as i32;
+                if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect).is_ok()
+                    && y >= rect.top + cutoff
+                {
+                    return LRESULT(HTTRANSPARENT as isize);
+                }
+            }
+            return DefWindowProcW(hwnd, msg, w, l);
+        },
+        WM_MOUSEACTIVATE => {
+            // Background capture only sees moves on the popup. Let Windows
+            // activate on the initiating click so a fast move can leave it.
+            let kind = ((l.0 >> 16) & 0xffff) as u32;
+            // SAFETY: The screen point belonging to this thread's queued press.
+            let point = mouse_point(LPARAM(unsafe { GetMessagePos() } as isize));
+            let activate = kind == WM_LBUTTONDOWN && app::folder_stack_accepts_press(hwnd, point);
+            return LRESULT(if activate { MA_ACTIVATE } else { MA_NOACTIVATE } as isize);
+        }
         WM_TIMER if w.0 == TIMER => app::folder_stack_tick(),
-        WM_LBUTTONDOWN => app::folder_stack_press(),
-        WM_MOUSEMOVE => app::folder_stack_moved((w.0 & MK_LBUTTON.0 as usize) != 0),
-        WM_LBUTTONUP => app::folder_stack_release(),
+        WM_LBUTTONDOWN => app::folder_stack_press(mouse_point(l)),
+        WM_MOUSEMOVE => app::folder_stack_moved((w.0 & MK_LBUTTON.0 as usize) != 0, mouse_point(l)),
+        WM_LBUTTONUP => app::folder_stack_release(mouse_point(l)),
+        WM_CANCELMODE => app::folder_stack_press_lost(),
         WM_RBUTTONUP => app::folder_stack_menu(),
         WM_MOUSEWHEEL => {
             let delta = ((w.0 >> 16) & 0xFFFF) as i16;
@@ -1455,6 +1673,50 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_drag_coordinates_are_signed_and_use_both_system_distances() {
+        let point = mouse_point(LPARAM((12 << 16) | 0xfff8));
+        assert_eq!((point.x, point.y), (-8, 12));
+        let press = Pressed {
+            target: HitTarget::Item(4),
+            at: POINT { x: 0, y: 12 },
+            async_observable: false,
+        };
+        assert!(press.moved(point, 8, 14));
+        assert!(!press.moved(POINT { x: 7, y: 25 }, 8, 14));
+        assert!(press.moved(POINT { x: 0, y: 26 }, 8, 14));
+        assert!(!press.moved(press.at, 0, 0));
+    }
+
+    #[test]
+    fn downloads_keep_an_explorer_exit_while_pinned_overflow_stays_a_grid() {
+        let mut p = StackPlacement {
+            anchor: RECT {
+                left: 1220,
+                top: 951,
+                right: 1296,
+                bottom: 1027,
+            },
+            screen: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            scale: 1.,
+            icon: 56.,
+            edge: DockEdge::Bottom,
+            dock: HWND::default(),
+            theme: Theme::new(crate::appearance::current()),
+        };
+        assert!(compute_layout(&p, FolderView::Fan, 15, false, Kind::Downloads).is_fan());
+        assert!(!compute_layout(&p, FolderView::Fan, 15, false, Kind::Pinned).is_fan());
+        assert!(!compute_layout(&p, FolderView::Fan, 0, false, Kind::Downloads).is_fan());
+        assert!(!compute_layout(&p, FolderView::Fan, 3, true, Kind::Pinned).is_fan());
+        p.edge = DockEdge::Left;
+        assert!(!compute_layout(&p, FolderView::Fan, 3, false, Kind::Downloads).is_fan());
+    }
 
     #[test]
     fn grid_dimensions_choose_clean_squares_and_cap_visible_rows() {
@@ -1539,7 +1801,10 @@ mod tests {
     /// Both stacks open for real, offscreen. The grid once failed to open on
     /// Windows 10 because its scroll clip needs Windows 11 (#202).
     #[test]
-    #[ignore = "Offscreen folder stacks over a temporary folder; no real Dock"]
+    #[cfg_attr(
+        not(feature = "motion-lab"),
+        ignore = "Offscreen folder stacks over a temporary folder; no real Dock"
+    )]
     fn native_grid_and_fan_stacks_open() -> Result<()> {
         use windows::Win32::{
             System::WinRT::{
@@ -1580,7 +1845,24 @@ mod tests {
             theme: Theme::new(crate::appearance::current()),
             dock: HWND::default(),
         };
-        let result = [FolderView::Grid, FolderView::Fan]
+        let data = Arc::new(Snapshot {
+            entries: folder::recent_downloads(folder.to_str().unwrap(), 15)?,
+            images: vec![None; 3],
+            unavailable: false,
+        });
+        let mut downloads = FolderStackView::downloads(
+            &gfx,
+            folder.to_string_lossy().into_owned(),
+            &placement,
+            Some(data),
+        )?;
+        assert!(downloads.is_fan());
+        assert_eq!(downloads.loaded_cells.len(), 4);
+        downloads.animated = true;
+        assert!(downloads.reverse(&gfx)? && downloads.closing());
+        assert!(downloads.reverse(&gfx)? && !downloads.closing());
+        drop(downloads);
+        let result: Result<()> = [FolderView::Grid, FolderView::Fan]
             .into_iter()
             .try_for_each(|view| {
                 let stack = FolderStackView::show(
@@ -1611,6 +1893,10 @@ mod tests {
             style
         };
         assert_ne!(ex_style & WS_EX_NOREDIRECTIONBITMAP.0, 0);
+        assert_eq!(
+            ex_style & windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE.0,
+            0
+        );
         assert_eq!(ex_style & WS_EX_LAYERED.0, 0);
         assert_eq!(ex_style & WS_EX_TRANSPARENT.0, 0);
         Ok(())

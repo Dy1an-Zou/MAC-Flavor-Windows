@@ -200,25 +200,35 @@ impl App {
                 continue;
             }
             // A missing icon should not prevent the rest of the dock from rendering.
-            let icon = visual
-                .and_then(|visual| {
-                    let image = visual.unbadged.as_ref().unwrap_or(&visual.icon);
-                    let side = wanted.min(image.width);
-                    let glyph = if self.config.icon_tiles {
-                        *self
-                            .glyphs
-                            .entry((id.clone(), variant))
-                            .or_insert_with(|| crate::tiles::Glyph::measure(image))
-                    } else {
-                        None
-                    };
-                    let tiled = tiled_icon(&self.config, id, image, glyph, side);
-                    self.gfx
-                        .icon_brush(tiled.as_ref().unwrap_or(image), side)
-                        .inspect_err(|error| eprintln!("muelle: icono de `{id}`: {error:#}"))
-                        .ok()
-                })
-                .or_else(|| self.placeholder.clone());
+            let special = if entry.role == Role::Folder {
+                self.download_shelf
+                    .current
+                    .as_ref()
+                    .and_then(|s| s.pile(&self.gfx, wanted))
+            } else {
+                None
+            };
+            let icon = special.or_else(|| {
+                visual
+                    .and_then(|visual| {
+                        let image = visual.unbadged.as_ref().unwrap_or(&visual.icon);
+                        let side = wanted.min(image.width);
+                        let glyph = if self.config.icon_tiles {
+                            *self
+                                .glyphs
+                                .entry((id.clone(), variant))
+                                .or_insert_with(|| crate::tiles::Glyph::measure(image))
+                        } else {
+                            None
+                        };
+                        let tiled = tiled_icon(&self.config, id, image, glyph, side);
+                        self.gfx
+                            .icon_brush(tiled.as_ref().unwrap_or(image), side)
+                            .inspect_err(|error| eprintln!("muelle: icono de `{id}`: {error:#}"))
+                            .ok()
+                    })
+                    .or_else(|| self.placeholder.clone())
+            });
             let (label, name) = kept.remove(id).unwrap_or_else(|| {
                 let name = visual.map_or_else(|| fallback_name(id), |visual| visual.name.clone());
                 let label = self

@@ -1,7 +1,11 @@
 //! Building the bar's visuals from its look, and the island (notch or
 //! bubbles) on it.
 
-use anyhow::Result;
+#[cfg(test)]
+#[path = "status_strip_tests.rs"]
+mod status_strip_tests;
+
+use anyhow::{Context, Result};
 use muelle_config::{IslandPosition, IslandStyle, MenuBarIcon, PlayerStyle, UsageGauge};
 use muelle_shell::{accessories::Kind as AccessoryKind, status::Network, system};
 use std::sync::Arc;
@@ -24,11 +28,11 @@ use crate::{
 };
 
 use super::{
-    Action, CIRCLE_GAP, CIRCLE_LINE, HEIGHT, HIT_SLOP, ICON_DIP, ICON_MARGIN, ICON_PRESSED_INSET,
+    Action, CIRCLE_GAP, CIRCLE_LINE, HIT_SLOP, ICON_DIP, ICON_MARGIN, ICON_PRESSED_INSET,
     ISLAND_EXPANDED_WIDTH, ITEM_GAP, Island, IslandAction, IslandHit, Look, MONITOR_COLUMN_GAP,
     MONITOR_FONT, MONITOR_TUCK, MenuBar, PANEL_GAP, PANEL_RADIUS, PANEL_SHADOW_MARGIN,
     PLAYER_CARD_WIDTH, SIDE_MARGIN, SQUARES_GAP, Span, animate_scale,
-    controls::{volume_popover_layout, volume_span_under},
+    controls::volume_popover_layout,
     glyph, icon_side, icon_time,
     island::{
         IslandGeometry, bubble_panel_span, bubble_surface, bubble_trigger_layout,
@@ -48,6 +52,362 @@ use super::{
 const NAME_LIFT: f32 = 1.2;
 /// How long the grown notch takes to open.
 const OPENING: Duration = Duration::from_millis(280);
+
+/// Prefer the stretch already in use when its neighbour becomes a little
+/// wider. Overlapping capsules form one obstacle, never a new walking lane.
+fn walk_gap(
+    previous: Span,
+    start: f32,
+    finish: f32,
+    mut obstacles: [Span; 3],
+    clear: f32,
+    minimum: f32,
+) -> Span {
+    obstacles.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut best = Span::default();
+    let mut rank = (0., 0.);
+    let mut from = start;
+    for obstacle in obstacles
+        .into_iter()
+        .filter(|s| s.width() > 0.)
+        .chain([Span {
+            left: finish,
+            right: finish,
+        }])
+    {
+        let span = Span {
+            left: from + clear,
+            right: obstacle.left.min(finish) - clear,
+        };
+        from = from.max(obstacle.right);
+        if span.width() < minimum {
+            continue;
+        }
+        let overlap = (span.right.min(previous.right) - span.left.max(previous.left)).max(0.);
+        let score = (overlap, span.width());
+        if score > rank {
+            rank = score;
+            best = span;
+        }
+    }
+    best
+}
+
+/// One set of live status brushes per bar. Reuse the surfaces already on the
+/// screen, but recompute layout and hit regions whenever the bar is rebuilt.
+/// Keeping the complete input here also prevents reuse across themes or DPI.
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Clone))]
+pub(super) struct StatusKey {
+    layout: super::layout::Layout,
+    size: f32,
+    clock_scale: f32,
+    ink: Ink,
+    notifications: bool,
+    unread: bool,
+    status: super::Status,
+    battery: Option<system::Battery>,
+    accessories: [Option<super::AccessoryReading>; 3],
+    input: Option<String>,
+    tray: crate::tray::Snapshot,
+}
+
+impl StatusKey {
+    fn new(look: &Look, size: f32, ink: Ink) -> Self {
+        Self {
+            size,
+            layout: look.widgets.layout,
+            clock_scale: look.scale * f32::from(look.widgets.clock_size) / 13.0,
+            ink,
+            notifications: look.widgets.notifications,
+            unread: look.widgets.notifications && look.unread_notifications,
+            status: look.status,
+            battery: look.battery,
+            accessories: look.accessories,
+            input: look.input.clone(),
+            tray: look.tray.clone(),
+        }
+    }
+}
+
+pub(super) struct StatusStrip {
+    key: StatusKey,
+    clock: String,
+    clock_index: Option<usize>,
+    items: Vec<(LabelBrush, Action)>,
+    labels: Vec<(Action, LabelBrush)>,
+}
+
+struct StripFit {
+    gap: f32,
+    labels: bool,
+    collapsed: Vec<Action>,
+}
+
+// Status items are placed right to left. Keep individual labels and user
+// ordering, but give adjacent battery readings a single button and anchor.
+fn push_status_zone(zones: &mut Vec<(f32, f32, Action)>, left: f32, right: f32, action: Action) {
+    if matches!(action, Action::Accessory(_))
+        && let Some((start, _, last @ Action::Accessory(_))) = zones.last_mut()
+    {
+        *start = left;
+        *last = Action::Accessory(None);
+    } else {
+        zones.push((left, right, action));
+    }
+}
+
+impl StatusStrip {
+    /// Shrink gaps first, then omit secondary labels. On a narrow screen,
+    /// move low-priority actions into the same organizer as tray overflow.
+    /// The common case doesn't allocate or measure text on a clock tick.
+    fn fit(&self, space: f32, gap: f32, min_gap: f32, inner: f32) -> StripFit {
+        let mut fit = StripFit {
+            gap,
+            labels: true,
+            collapsed: Vec::new(),
+        };
+        let n = self.items.len() as f32;
+        if n == 0. {
+            return fit;
+        }
+        let icons = self.items.iter().map(|(b, _)| b.width).sum::<f32>();
+        let labels = self
+            .labels
+            .iter()
+            .map(|(_, b)| b.width + inner)
+            .sum::<f32>();
+        let min_gap = min_gap.min(gap);
+        let available = (space - icons - labels) / n;
+        fit.gap = gap.min(available.floor().max(min_gap));
+        if icons + labels + n * fit.gap <= space {
+            return fit;
+        }
+        fit.labels = false;
+        fit.gap = gap.min(((space - icons) / n).floor().max(min_gap));
+        let mut total = icons + n * fit.gap;
+        if total <= space {
+            return fit;
+        }
+        let priority = |a: &Action| match a {
+            Action::TrayIcon(_) => 0,
+            Action::Widgets | Action::TaskView => 1,
+            Action::Accessory(_) => 2,
+            Action::Search | Action::Display | Action::Notifications | Action::Power => 3,
+            Action::InputLanguage | Action::Bluetooth | Action::Network | Action::Sound => 4,
+            Action::Clock => 5,
+            Action::Microphone | Action::Camera => 6,
+            Action::HiddenIcons => 7,
+            _ => 8,
+        };
+        let mut candidates = self.items.iter().collect::<Vec<_>>();
+        candidates.sort_by_key(|(_, a)| priority(a));
+        for (item, a) in candidates {
+            if total <= space {
+                break;
+            }
+            fit.collapsed.push(*a);
+            total -= item.width + fit.gap;
+        }
+        fit
+    }
+
+    fn prepare<'a>(
+        slot: &'a mut Option<Self>,
+        gfx: &Gfx,
+        key: StatusKey,
+        clock: &str,
+    ) -> Result<&'a Self> {
+        if slot.as_ref().is_none_or(|old| old.key != key) {
+            return Ok(slot.insert(Self::draw(gfx, key, clock)?));
+        }
+        let strip = slot.as_mut().context("missing status strip")?;
+        if let Some(i) = strip.clock_index
+            && strip.clock != clock
+        {
+            let label = gfx.text_brush(clock, key.clock_scale, false, key.ink)?;
+            strip.items[i].0 = label;
+            clock.clone_into(&mut strip.clock);
+        }
+        Ok(strip)
+    }
+
+    fn draw(gfx: &Gfx, key: StatusKey, clock: &str) -> Result<Self> {
+        let (status, size, ink) = (key.status, key.size, key.ink);
+        let symbol = |layers: &[(char, f32)]| gfx.glyph_brush(layers, size, ink);
+        // The bell, the headphones and the switches fill more of their box
+        // than the other glyphs, and a tray bitmap less: evened out.
+        let tall = |glyph: char| gfx.glyph_brush(&[(glyph, 1.0)], size * 0.87, ink);
+        let mut items: Vec<(LabelBrush, Action)> = Vec::with_capacity(12 + key.tray.icons().len());
+        // The notification bell, when chosen, takes the very end of the bar.
+        if key.notifications {
+            items.push((
+                gfx.notification_bell_brush(glyph::NOTIFICATIONS, size * 0.87, ink, key.unread)?,
+                Action::Notifications,
+            ));
+        }
+        if key.layout.visible(Action::Clock) {
+            items.push((
+                gfx.text_brush(clock, key.clock_scale, false, ink)?,
+                Action::Clock,
+            ));
+        }
+        items.push((
+            gfx.control_center_brush(size * 0.82, ink)?,
+            Action::QuickSettings,
+        ));
+        // Privacy indicators, as the Windows tray shows them: something is
+        // using the microphone or camera right now.
+        let privacy = status.privacy;
+        for (on, glyph, action) in [
+            (privacy.microphone, glyph::MICROPHONE, Action::Microphone),
+            (privacy.camera, glyph::CAMERA, Action::Camera),
+        ] {
+            if on {
+                let color = if action == Action::Camera {
+                    Ink::Rgb(36, 202, 98)
+                } else {
+                    Ink::Rgb(255, 149, 31)
+                };
+                items.push((gfx.indicator_brush(glyph, size, ink, color)?, action));
+            }
+        }
+        if key.layout.visible(Action::Search) {
+            items.push((symbol(&[(glyph::SEARCH, 1.0)])?, Action::Search));
+        }
+        // A disabled radio and an absent output still need an accessible
+        // way back in. A hidden icon can also be reached in Control Center.
+        items.push((symbol(&[(glyph::BLUETOOTH, 1.0)])?, Action::Bluetooth));
+        match status.network {
+            Network::Wifi { bars, has_internet } => {
+                items.push((
+                    gfx.wifi_brush(bars, has_internet, size, ink)?,
+                    Action::Network,
+                ));
+            }
+            Network::Ethernet => {
+                items.push((symbol(&[(glyph::ETHERNET, 1.0)])?, Action::Network));
+            }
+            Network::Offline => {
+                items.push((symbol(&[(glyph::OFFLINE, 1.0)])?, Action::Network));
+            }
+            Network::Airplane => {
+                items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
+            }
+        }
+        if let Some(volume) = status.volume {
+            let speaker = if volume.muted {
+                glyph::MUTE
+            } else {
+                glyph::VOLUME[usize::from(volume.level.min(3))]
+            };
+            items.push((symbol(&[(speaker, 1.0)])?, Action::Sound));
+        } else {
+            items.push((symbol(&[(glyph::MUTE, 1.)])?, Action::Sound));
+        }
+        items.push((symbol(&[('\u{e7f4}', 1.)])?, Action::Display));
+        let mut labels = Vec::new();
+        if let Some(battery) = key.battery {
+            if key.layout.percent
+                && key
+                    .layout
+                    .battery_percent
+                    .unwrap_or(status.battery_percentage)
+            {
+                labels.push((
+                    Action::Power,
+                    gfx.text_brush(&format!("{}%", battery.percent), size, false, ink)?,
+                ));
+            }
+            items.push((
+                gfx.battery_brush(battery.percent, battery.charging, battery.saver, size, ink)?,
+                Action::Power,
+            ));
+        }
+        if key.layout.combined && key.accessories.iter().any(Option::is_some) {
+            let combined = if key.accessories.iter().flatten().any(|d| d.charging) {
+                gfx.charge_brush('\u{e772}', size, ink)?
+            } else {
+                symbol(&[('\u{e772}', 1.)])?
+            };
+            items.push((combined, Action::Accessory(None)));
+        }
+        for device in
+            key.accessories.into_iter().flatten().rev().filter(|d| {
+                !key.layout.combined && key.layout.visible(Action::Accessory(Some(d.kind)))
+            })
+        {
+            let value = device
+                .percent
+                .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
+            if key.layout.percent {
+                labels.push((
+                    Action::Accessory(Some(device.kind)),
+                    gfx.text_brush(&value, size, false, ink)?,
+                ));
+            }
+            let icon = match device.kind {
+                AccessoryKind::Mouse => glyph::MOUSE,
+                AccessoryKind::Keyboard => glyph::KEYBOARD,
+                AccessoryKind::Headset => glyph::HEADSET,
+            };
+            let item = match device.kind {
+                _ if device.charging => gfx.charge_brush(icon, size, ink)?,
+                AccessoryKind::Headset => tall(icon)?,
+                AccessoryKind::Mouse | AccessoryKind::Keyboard => symbol(&[(icon, 1.0)])?,
+            };
+            items.push((item, Action::Accessory(Some(device.kind))));
+        }
+        if let Some(language) = &key.input {
+            let image = if key.layout.labels {
+                gfx.input_brush(language, size, ink)?
+            } else {
+                symbol(&[(glyph::KEYBOARD, 1.)])?
+            };
+            items.push((image, Action::InputLanguage));
+        }
+        for icon in key
+            .tray
+            .icons()
+            .iter()
+            .rev()
+            .filter(|_| key.layout.visible(Action::TrayIcon(0)))
+        {
+            let side = (15.0 * size).round();
+            items.push((
+                LabelBrush {
+                    brush: gfx.icon_brush(&icon.image, side as u32)?,
+                    width: side,
+                    height: side,
+                },
+                Action::TrayIcon(icon.id),
+            ));
+        }
+        // The tray organizer is another top-bar page.
+        items.push((symbol(&[(glyph::HIDDEN_ICONS, 1.0)])?, Action::HiddenIcons));
+        if key
+            .layout
+            .enabled(Action::TaskView, status.buttons.task_view)
+        {
+            items.push((symbol(&[(glyph::TASK_VIEW, 1.0)])?, Action::TaskView));
+        }
+        if key.layout.enabled(Action::Widgets, status.buttons.widgets) {
+            items.push((symbol(&[(glyph::WIDGETS, 1.0)])?, Action::Widgets));
+        }
+        items.retain(|(_, a)| key.layout.visible(*a));
+        labels.retain(|(a, _)| key.layout.visible(*a));
+        // Draw right to left. A stable sort preserves the user's tray order.
+        items.sort_by_key(|(_, a)| std::cmp::Reverse(key.layout.order(*a)));
+        let clock_index = items.iter().position(|(_, a)| *a == Action::Clock);
+        Ok(Self {
+            key,
+            clock: clock.to_owned(),
+            clock_index,
+            items,
+            labels,
+        })
+    }
+}
 
 impl MenuBar {
     /// The icon before the app's name, `side` pixels square, as it is while
@@ -157,9 +517,12 @@ impl MenuBar {
         let scale = look.scale;
         let px = |logical: f32| (logical * scale).round();
         let screen = look.screen;
-        let (width, height) = ((screen.right - screen.left) as f32, px(HEIGHT));
-        let panel_bottom = height + px(PANEL_GAP) + px(look.panel_height());
-        let visual_height = if look.panel.is_some() {
+        let (width, height) = (
+            (screen.right - screen.left) as f32,
+            px(f32::from(look.widgets.layout.height)),
+        );
+        let mut panel_bottom = height + px(PANEL_GAP) + px(look.panel_height());
+        let mut visual_height = if look.panel.is_some() {
             panel_bottom + px(PANEL_SHADOW_MARGIN)
         } else {
             height
@@ -179,17 +542,17 @@ impl MenuBar {
             light: look.light,
             glass: look.glass,
         });
-        let fills = look
-            .tint
-            .map_or(theme, |color| theme.tinted(color))
-            .fills(gfx)?;
-        for brush in &fills {
+        let theme = theme.menu_surface(look.widgets.layout.opacity, look.widgets.layout.blur);
+        let theme = look.tint.map_or(theme, |color| theme.tinted(color));
+        let fills = theme.fills(gfx)?;
+        for (index, brush) in fills.iter().enumerate() {
             let fill = c.CreateSpriteVisual()?;
             fill.SetSize(Vector2 {
                 X: width,
                 Y: height,
             })?;
             fill.SetBrush(brush)?;
+            theme.apply_backdrop_strength(&fill, index)?;
             layers.InsertAtTop(&fill)?;
         }
 
@@ -250,7 +613,8 @@ impl MenuBar {
                 .look
                 .as_ref()
                 .is_some_and(|old| old.held == Some(Action::SystemMenu));
-            let moves = open != was_open && system::animations_enabled();
+            let moves =
+                open != was_open && look.widgets.layout.animations && system::animations_enabled();
             let top = ((height - side) / 2.0).round();
             let icon = self.menu_icon(gfx, look, shown, side, open, moves)?;
             icon.SetOffset(Vector3::new(left_end, top, 0.0))?;
@@ -258,7 +622,7 @@ impl MenuBar {
             self.icon_center = Some((left_end + side / 2.0, top + side / 2.0));
             left_end += side;
             icon_end = Some(left_end);
-            if !look.app_name.is_empty() {
+            if look.widgets.layout.labels && !look.app_name.is_empty() {
                 left_end += px(CIRCLE_GAP);
             }
         }
@@ -327,163 +691,88 @@ impl MenuBar {
 
         // Right side, from the edge inward.
         let mut right = width - px(SIDE_MARGIN);
-        let status = look.status;
         // One chosen size for everything here, text included.
         let size = scale * f32::from(look.widgets.icon_size) / 15.0;
         let spacing = f32::from(look.widgets.icon_spacing);
-        let gap = px(spacing);
-        // Neighbouring click zones never overlap.
-        let reach = slop.min((gap / 2.0).floor());
-        let symbol = |layers: &[(char, f32)]| gfx.glyph_brush(layers, size, ink);
-        // The bell, the headphones and the switches fill more of their box
-        // than the other glyphs, and a tray bitmap less: evened out.
-        let tall = |glyph: char| gfx.glyph_brush(&[(glyph, 1.0)], size * 0.87, ink);
-        let mut items: Vec<(LabelBrush, Action)> = Vec::new();
-        // The notification bell, when chosen, takes the very end of the bar.
-        if look.widgets.notifications {
-            items.push((
-                gfx.notification_bell_brush(
-                    glyph::NOTIFICATIONS,
-                    size * 0.87,
-                    ink,
-                    look.unread_notifications,
-                )?,
-                Action::Notifications,
-            ));
+
+        let strip = StatusStrip::prepare(
+            &mut self.status_strip,
+            gfx,
+            StatusKey::new(look, size, ink),
+            &look.clock,
+        )?;
+        let reserve = if look.widgets.island && (look.track.is_some() || look.usage_enabled) {
+            px(144.)
+        } else {
+            0.
+        };
+        let space = (right - left_end - px(10.) - reserve).max(0.);
+        let fit = strip.fit(space, px(spacing), px(5.), (5. * size).round());
+        let gap = fit.gap;
+        let reach = slop.min((gap / 2.).floor());
+        let highlight = c.CreateContainerVisual()?;
+        layers.InsertAtTop(&highlight)?;
+        if let Some(f) = &mut self.flyout {
+            f.set_collapsed(&fit.collapsed);
         }
-        items.push((
-            gfx.text_brush(
-                &look.clock,
-                scale * f32::from(look.widgets.clock_size) / 13.0,
-                false,
-                ink,
-            )?,
-            Action::Clock,
-        ));
-        items.push((
-            gfx.control_center_brush(size * 0.82, ink)?,
-            Action::QuickSettings,
-        ));
-        // Privacy indicators, as the Windows tray shows them: something is
-        // using the microphone or camera right now.
-        let privacy = status.privacy;
-        for (on, glyph, action) in [
-            (privacy.microphone, glyph::MICROPHONE, Action::Microphone),
-            (privacy.camera, glyph::CAMERA, Action::Camera),
-        ] {
-            if on {
-                items.push((symbol(&[(glyph, 1.0)])?, action));
+        let first_status = self.zones.len();
+        for (item, action) in &strip.items {
+            if fit.collapsed.contains(action) {
+                continue;
             }
-        }
-        if status.buttons.search {
-            items.push((symbol(&[(glyph::SEARCH, 1.0)])?, Action::Search));
-        }
-        if status.bluetooth_on {
-            items.push((symbol(&[(glyph::BLUETOOTH, 1.0)])?, Action::Bluetooth));
-        }
-        // The control center already opens all of quick settings: the network
-        // icon goes straight to the list of networks (issue #55).
-        match status.network {
-            Network::Wifi { bars, has_internet } => {
-                items.push((
-                    gfx.wifi_brush(bars, has_internet, size, ink)?,
-                    Action::Network,
-                ));
-            }
-            Network::Ethernet => {
-                items.push((symbol(&[(glyph::ETHERNET, 1.0)])?, Action::Network));
-            }
-            Network::Offline => {
-                items.push((symbol(&[(glyph::OFFLINE, 1.0)])?, Action::Network));
-            }
-            Network::Airplane => {
-                items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
-            }
-        }
-        if let Some(volume) = status.volume {
-            let speaker = if volume.muted {
-                glyph::MUTE
-            } else {
-                glyph::VOLUME[usize::from(volume.level.min(3))]
-            };
-            items.push((symbol(&[(speaker, 1.0)])?, Action::Sound));
-        }
-        let mut battery_label = None;
-        if let Some(battery) = look.battery {
-            if status.battery_percentage {
-                battery_label = Some((
-                    items.len(),
-                    gfx.text_brush(&format!("{}%", battery.percent), size, false, ink)?,
-                ));
-            }
-            items.push((
-                gfx.battery_brush(battery.percent, battery.charging, battery.saver, size, ink)?,
-                Action::Power,
-            ));
-        }
-        let mut accessory_labels = Vec::new();
-        for device in look.accessories.into_iter().flatten().rev() {
-            let value = device
-                .percent
-                .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
-            accessory_labels.push((items.len(), gfx.text_brush(&value, size, false, ink)?));
-            let icon = match device.kind {
-                AccessoryKind::Mouse => glyph::MOUSE,
-                AccessoryKind::Keyboard => glyph::KEYBOARD,
-                AccessoryKind::Headset => glyph::HEADSET,
-            };
-            let item = match device.kind {
-                AccessoryKind::Headset => tall(icon)?,
-                AccessoryKind::Mouse | AccessoryKind::Keyboard => symbol(&[(icon, 1.0)])?,
-            };
-            items.push((item, Action::AccessoryIndicator));
-        }
-        if let Some(language) = &look.input {
-            items.push((gfx.input_brush(language, size, ink)?, Action::InputLanguage));
-        }
-        for icon in look.tray.icons().iter().rev() {
-            let side = (15.0 * size).round();
-            items.push((
-                LabelBrush {
-                    brush: gfx.icon_brush(&icon.image, side as u32)?,
-                    width: side,
-                    height: side,
-                },
-                Action::TrayIcon(icon.id),
-            ));
-        }
-        // The notification area (antivirus, OneDrive, apps in the background)
-        // lives only in the hidden taskbar; this arrow opens its flyout.
-        items.push((symbol(&[(glyph::HIDDEN_ICONS, 1.0)])?, Action::HiddenIcons));
-        if status.buttons.task_view {
-            items.push((symbol(&[(glyph::TASK_VIEW, 1.0)])?, Action::TaskView));
-        }
-        if status.buttons.widgets {
-            items.push((symbol(&[(glyph::WIDGETS, 1.0)])?, Action::Widgets));
-        }
-        let mut speaker = None;
-        for (index, (item, action)) in items.iter().enumerate() {
             let zone_right = right;
-            if let Some((_, label)) = battery_label
-                .iter()
-                .chain(accessory_labels.iter())
-                .find(|(item_index, _)| *item_index == index)
+            if fit.labels
+                && let Some((_, label)) = strip.labels.iter().find(|(a, _)| a == action)
             {
                 right -= label.width;
-                place(&layers, label, right, 0.0)?;
-                right -= (6.0 * size).round();
+                place(&layers, label, right, 0.)?;
+                right -= (5. * size).round();
             }
             let left = right - item.width;
+            if let Action::TrayIcon(id) = *action
+                && look
+                    .tray
+                    .icons()
+                    .iter()
+                    .any(|i| i.id == id && i.plate[usize::from(look.light)])
+            {
+                let pad = px(1.6);
+                let fill = if look.light {
+                    rgba(37, 41, 49, 241)
+                } else {
+                    rgba(246, 247, 251, 242)
+                };
+                add_rounded_box(
+                    c,
+                    &layers,
+                    left - pad,
+                    ((height - item.height) / 2.).round() - pad,
+                    item.width + 2. * pad,
+                    item.height + 2. * pad,
+                    px(5.),
+                    fill,
+                    None,
+                )?;
+            }
             place(&layers, item, left, 0.0)?;
-            if *action == Action::Sound {
-                speaker = Some((left, left + item.width));
-            }
-            // The battery icon and its percentage form one control.
-            // Accessory readings are passive status indicators, not controls.
-            if *action != Action::AccessoryIndicator {
-                self.zones.push((left - reach, zone_right + reach, *action));
-            }
+            push_status_zone(&mut self.zones, left - reach, zone_right + reach, *action);
             right = left - gap;
+        }
+        for &(left, end, action) in &self.zones[first_status..] {
+            if self.status_pressed.or(look.held) == Some(action) {
+                let inset = reach - px(6.).min(reach);
+                add_rounded_box(
+                    c,
+                    &highlight.Children()?,
+                    left + inset,
+                    px(2.),
+                    end - left - inset * 2.,
+                    height - px(4.),
+                    px(7.),
+                    pressed_fill(look.light),
+                    None,
+                )?;
+            }
         }
 
         // From the screen's edge, as macOS's Apple menu, so a flick of the
@@ -522,73 +811,32 @@ impl MenuBar {
         }
         // The shelf's capsule beside the island, and its popup.
         self.draw_shelf(gfx, look, &layers, width, height, left_end, right)?;
-        // The free stretches either side of the island, or the whole middle
-        // without one: the widest, kept clear of the items, is the mascot's.
-        let clear = px(16.0);
-        let mut taken = [self.triggers_span, self.usage_span, self.shelf_span];
-        taken.sort_by(|a, b| a.left.total_cmp(&b.left));
-        let mut gaps = Vec::with_capacity(4);
-        let mut from = left_end;
-        for span in taken.into_iter().filter(|span| span.width() > 0.0) {
-            gaps.push((from, span.left));
-            from = span.right;
-        }
-        gaps.push((from, right));
-        self.walk_span = gaps
-            .into_iter()
-            .map(|(from, to)| Span {
-                left: from + clear,
-                right: to - clear,
-            })
-            .max_by(|a, b| a.width().total_cmp(&b.width()))
-            .filter(|span| span.width() >= px(120.0))
-            .unwrap_or_default();
-        // The icon the open panel hangs from, if it is one of the icons'.
-        let icon_zone = match look.panel {
-            Some(Island::Volume) => speaker.filter(|_| look.status.volume.is_some()),
-            _ => None,
-        };
+        self.walk_span = walk_gap(
+            self.walk_span,
+            left_end,
+            right,
+            [self.triggers_span, self.usage_span, self.shelf_span],
+            px(16.0),
+            px(120.0),
+        );
         self.icon_row_span = Span::default();
-        if let Some((left, right)) = icon_zone {
-            let center = (left + right) / 2.0;
-            let span = volume_span_under(center, width, look.scale);
-            let geometry = IslandGeometry::new(span, height + px(PANEL_GAP), look);
-            let theme = look.popup_theme();
-            let panel_group = c.CreateContainerVisual()?;
-            let panel_layers = panel_group.Children()?;
-            let content = popup_surface(
-                gfx,
-                theme,
-                &panel_layers,
-                geometry,
-                px(look.panel_height()),
-                span.width() / 2.0,
-            )?;
-            self.draw_volume_capsule(gfx, &content, geometry)?;
-            layers.InsertAtTop(&panel_group)?;
-            let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);
-            if prev_panel != look.panel && system::animations_enabled() {
-                let anchor_x = (span.left + span.right) * 0.5;
-                let _ = animate_island_enter(
-                    gfx,
-                    &panel_group,
-                    anchor_x,
-                    height,
-                    px(12.0),
-                    prev_panel.is_some(),
-                    true,
-                );
+        let (speaker_left, speaker_right) = if look.panel == Some(Island::Status)
+            && let Some(bottom) =
+                self.draw_status_panel(gfx, look, &layers, height + px(PANEL_GAP))?
+        {
+            panel_bottom = bottom;
+            visual_height =
+                (panel_bottom + px(PANEL_SHADOW_MARGIN)).min((screen.bottom - screen.top) as f32);
+            root.SetSize(Vector2::new(width, visual_height))?;
+            // A switch to any bar item is handled as one gesture. An outside
+            // dismissal must not race the following button-up.
+            (0., width)
+        } else {
+            if look.panel == Some(Island::Status) {
+                self.detach_status();
             }
-            self.panel_visual = Some(panel_group);
-            self.panel_span = span;
-            self.icon_row_span = Span {
-                left: span.left.min(left),
-                right: span.right.max(right),
-            };
-        }
-        // While the slider is open, a click on the speaker reaches the bar
-        // (to close it) instead of dismissing it first from the hook.
-        let (speaker_left, speaker_right) = icon_zone.unwrap_or_default();
+            (0., 0.)
+        };
         if let Some(drag) = self.volume_drag {
             let new_span = self.island_hits.iter().find_map(|hit| match hit.action {
                 IslandAction::Volume(span) => Some(span),
@@ -952,7 +1200,7 @@ impl MenuBar {
                         }
                     }
                 }
-                Island::Volume | Island::Notice | Island::Shelf => {}
+                Island::Status | Island::Notice | Island::Shelf => {}
                 Island::Usage => {
                     let anchors = match style {
                         _ if groups.is_some() => draw_groups(
@@ -987,7 +1235,7 @@ impl MenuBar {
             let (left, right) = match kind {
                 Island::Music => (span.left, divider.unwrap_or(span.right)),
                 Island::Usage => (divider.unwrap_or(span.left), span.right),
-                Island::Volume | Island::Notice | Island::Shelf => (span.left, span.right),
+                Island::Status | Island::Notice | Island::Shelf => (span.left, span.right),
             };
             self.island_hits.push(IslandHit {
                 bounds: (left, 0.0, right, bar_height),
@@ -1000,7 +1248,7 @@ impl MenuBar {
             let desired = px(match kind {
                 Island::Music if card => PLAYER_CARD_WIDTH,
                 Island::Music => 360.0,
-                Island::Usage | Island::Volume | Island::Notice | Island::Shelf => {
+                Island::Usage | Island::Status | Island::Notice | Island::Shelf => {
                     ISLAND_EXPANDED_WIDTH
                 }
             });
@@ -1054,7 +1302,7 @@ impl MenuBar {
                     Island::Usage => {
                         self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
                     }
-                    Island::Volume | Island::Notice | Island::Shelf => {}
+                    Island::Status | Island::Notice | Island::Shelf => {}
                 }
                 layers.InsertAtTop(&panel_group)?;
                 self.animate_merged(gfx, look, &group, &clip, closed)?;
@@ -1154,11 +1402,14 @@ impl MenuBar {
                 Island::Usage => {
                     self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
                 }
-                Island::Volume | Island::Notice | Island::Shelf => {}
+                Island::Status | Island::Notice | Island::Shelf => {}
             }
             layers.InsertAtTop(&panel_group)?;
             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);
-            if prev_panel != look.panel && system::animations_enabled() {
+            if prev_panel != look.panel
+                && look.widgets.layout.animations
+                && system::animations_enabled()
+            {
                 let anchor_x = (self.panel_span.left + self.panel_span.right) * 0.5;
                 let _ = animate_island_enter(
                     gfx,
@@ -1194,7 +1445,7 @@ impl MenuBar {
         clip: &MergedClip,
         closed: Reveal,
     ) -> Result<()> {
-        if !system::animations_enabled() {
+        if !look.widgets.layout.animations || !system::animations_enabled() {
             return Ok(());
         }
         let previous = self.look.as_ref().and_then(|previous| previous.panel);

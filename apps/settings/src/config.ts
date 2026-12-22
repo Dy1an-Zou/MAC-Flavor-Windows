@@ -31,6 +31,7 @@ export type DockWidget = "weather" | "clock";
 export type MascotCharacter =
   | "crab"
   | "cat"
+  | "xiatiao"
   | "fox"
   | "capybara"
   | "mochi"
@@ -134,7 +135,26 @@ export type MenuBarIcon = "ring" | "windows" | "macos" | "custom";
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
 /** Mirrors `muelle_config::Config`. */
+export interface MenuBarLayout {
+  order: string[];
+  hidden: string[];
+  shown: string[];
+  center: string[];
+  centerHidden: string[];
+  height: number;
+  labels: boolean;
+  percent: boolean;
+  combined: boolean;
+  batteryPercent: boolean | null;
+  animations: boolean;
+  opacity: number | null;
+  blur: number;
+  lunar: boolean;
+  world: boolean;
+}
+
 export interface Config {
+  menuBarLayout?: MenuBarLayout;
   version: number;
   pinned: string[];
   recent: string[];

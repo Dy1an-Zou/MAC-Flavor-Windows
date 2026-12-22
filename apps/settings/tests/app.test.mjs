@@ -491,7 +491,14 @@ test("a late initial wallpaper read cannot overwrite an explicit successful choi
 test("Bluetooth has no duplicate setting even with an old saved visibility override", () => {
   for (const language of Object.keys(texts)) for (const menuBarBluetooth of [false, true]) {
     const view = fixture("menubar", { language, menuBar: true, menuBarBluetooth });
-    assert.doesNotMatch(renderToStaticMarkup(view.body()), /Bluetooth/i);
+    const markup = renderToStaticMarkup(view.body());
+    const label = language === "zh" ? "蓝牙" : "Bluetooth";
+    const controls = [...markup.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map(([element]) => element);
+    const matching = controls.filter((control) => control.includes('aria-label="' + label + '"'));
+    assert.equal(matching.length, 1, language);
+    assert.ok(matching[0].includes('aria-checked="true"'), "obsolete keys cannot override the new layout");
+    const hidden = fixture("menubar", { language, menuBar: true, menuBarBluetooth, menuBarLayout: { hidden: ["bluetooth"] } });
+    assert.ok(renderToStaticMarkup(hidden.body()).includes('aria-checked="false" aria-label="' + label + '"'));
   }
 });
 
@@ -663,6 +670,12 @@ test("percentage design previews match the dock order and shape in notch and cap
   const notchRing = snippet(notchHtml, "ring");
   assert.match(notchHtml, /class="island-notch gauge-notch" data-gauge="ring"/);
   assert.equal(notchRing.includes("<img "), false, "ring omits provider logo");
+  for (const sample of [notchClassic, notchRing]) {
+    assert.match(sample, /pathLength="100" stroke-dasharray="40 100"/, "arc must match the 40% remaining label");
+  }
+  assert.equal(texts.zh.aiUsage, "AI 额度余量");
+  assert.match(texts.zh.menuBarUsagePercent, /剩余/);
+  assert.match(texts.zh.menuBarUsageWeeklyHint, /本周余量/);
   assert.ok(
     notchRing.indexOf('class="bar-ring"') < notchRing.indexOf("<b>40%</b>"),
     "ring shows circle before percentage, matching the dock",
@@ -954,7 +967,7 @@ test("Santa is the default mascot, all saved choices stay available, and the pic
   try {
     assert.equal(picker(view).props.columns, 4);
     assert.equal(picker(view).props.value, "santa");
-    assert.deepEqual(picker(view).props.options.map((option) => option.value), ["santa", "crab", "cat", "fox", "capybara", "mochi", "girl"]);
+    assert.deepEqual(picker(view).props.options.map((option) => option.value), ["santa", "crab", "cat", "xiatiao", "fox", "capybara", "mochi", "girl"]);
     // The break reminder is off unless chosen.
     const reminder = [...elements(view.body())].find((node) =>
       node.props.label === texts.en.mascotBreak && "checked" in node.props);
@@ -970,6 +983,42 @@ test("Santa is the default mascot, all saved choices stay available, and the pic
     await settle();
     assert.deepEqual(view.calls, [{ mascotCharacter: "cat", mascotAlwaysVisible: false, mascotBreakReminder: true }]);
   } finally { unmount(); }
+});
+
+test("the new pet is selectable without changing the original cat or the visibility preferences", async () => {
+  const view = fixture("dock", { mascot: true, language: "zh", mascotCharacter: "cat", mascotAlwaysVisible: true });
+  const cleanup = await view.mount();
+  try {
+    const html = renderToStaticMarkup(view.body());
+    assert.match(html, /虾条/);
+    assert.match(html, /xiatiao-workout\.png/);
+    assert.match(html, /cat-workout\.png/);
+    view.change(texts.zh.mascotCharacter, "xiatiao");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls, [{ mascotCharacter: "xiatiao" }]);
+  } finally { cleanup(); }
+});
+
+test("status order, hidden items, combined accessories and the control grid are independent", () => {
+  const view = fixture("menubar", { language: "zh", menuBar: true });
+  const { layoutFrom, visibility, moveItem, defaultLayout } = view.module("menu-layout.ts");
+  const initial = layoutFrom({ order: ["clock", "clock", "bad", "input"], combined: true });
+  assert.deepEqual(initial.order.slice(0, 3), ["clock", "input", "widgets"]);
+  assert.equal(initial.order.length, defaultLayout().order.length);
+  assert.equal(initial.combined, true);
+  const hidden = visibility(initial, "bluetooth", "off", false);
+  const center = visibility(hidden, "sound", "off", true);
+  assert.deepEqual(center.hidden, ["bluetooth"]);
+  assert.deepEqual(center.centerHidden, ["sound"]);
+  const moved = moveItem(center.order, "input", "clock");
+  assert.equal(moved[0], "input");
+  assert.equal(center.order[0], "clock");
+  assert.equal(moveItem(moved, "noSuchId", "sound"), moved);
+  assert.equal(visibility(center, "sound", "on", true).centerHidden.length, 0);
+  assert.deepEqual(visibility(visibility(center, "taskView", "on", false), "taskView", "auto", false).shown, []);
+  const html = renderToStaticMarkup(view.body());
+  for (const label of ["菜单栏布局", "控制中心", "恢复默认布局", "应用托盘图标"]) assert.ok(html.includes(label));
 });
 
 test("mascot selections and reselects request one preview of the latest choice only", async () => {
@@ -1965,3 +2014,48 @@ test("segmented radios and outer window clip prevent focus-scrolling the sidebar
   assert.match(css, /\.segment\s*\{[^}]*position:\s*relative;/s);
   assert.match(css, /\.sr-only,\s*\.visual-choice input\s*\{[^}]*top:\s*0;[^}]*inset-inline-start:\s*0;/s);
 });
+
+// Optional visual check for a developer with Playwright installed. It only
+// renders local SSR markup in an isolated, offline, headless browser.
+if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
+  test("menu layout and all eight native pet previews fit the Settings pane", async () => {
+    const { chromium } = require("playwright");
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.MUELLE_RENDER_SETTINGS });
+    const css = readFileSync(path.join(source, "styles.css"), "utf8");
+    const { mkdirSync } = require("node:fs");
+    const output = process.env.MUELLE_MENU_PREVIEW;
+    mkdirSync(output, { recursive: true });
+    try {
+      for (const colorScheme of ["light", "dark"]) {
+        const page = await browser.newPage({ viewport: { width: 700, height: 920 }, offline: true, colorScheme, reducedMotion: "reduce" });
+        await page.route("**/*", (route) => route.abort());
+        for (const [section, selector, name] of [
+          ["menubar", ".layout-editor", "Layout"],
+          ["dock", "[data-character=xiatiao]", "Xiatiao"],
+        ]) {
+          const view = fixture(section, { mascot: true, mascotCharacter: "xiatiao", language: "zh", menuBar: true });
+          let body = renderToStaticMarkup(view.body());
+          body = body.replace(/file:\/\/\/[^"'<>)]*?\/assets\/mascots\/([a-z-]+\.png)/gi, (_, file) => {
+            return "data:image/png;base64," + readFileSync(path.join(source, "assets", "mascots", file)).toString("base64");
+          });
+          const bg = colorScheme === "light" ? "#f0f0f2" : "#222225";
+          await page.setContent('<!doctype html><html lang="zh"><style>' + css +
+            'html,body{background:' + bg + ';height:auto;overflow:visible}body{padding:22px}.content-body{overflow:visible}</style>' + body + '</html>');
+          const anchor = page.locator(selector).first();
+          const card = anchor.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " card ")][1]');
+          assert.equal(await card.count(), 1);
+          await page.evaluate(() => document.fonts.ready);
+          if (section === "menubar") {
+            assert.equal(await card.locator(".layout-order li").count(), 19);
+            assert.equal(await card.locator(".layout-order").evaluate((e) => e.scrollWidth > e.clientWidth + 2), false);
+          } else {
+            assert.equal(await card.locator(".mascot-sprite").count(), 8);
+            assert.ok(await anchor.locator(".mascot-sprite").evaluate((e) => e.style.backgroundImage.includes("data:image/png")));
+          }
+          await card.screenshot({ path: path.join(output, name + "-" + colorScheme + ".png"), animations: "disabled" });
+        }
+        await page.close();
+      }
+    } finally { await browser.close(); }
+  });
+}

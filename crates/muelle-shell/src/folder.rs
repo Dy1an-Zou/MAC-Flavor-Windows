@@ -16,8 +16,8 @@ use windows::{
                 CoTaskMemFree, CoUninitialize, IDataObject,
             },
             Ole::{
-                DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DoDragDrop,
-                IDropSource, IDropSource_Impl,
+                DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, IDropSource,
+                IDropSource_Impl,
             },
             SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
@@ -71,7 +71,41 @@ pub fn list_stack(
     sort: FolderSort,
     limit: usize,
 ) -> io::Result<(Vec<StackEntry>, bool)> {
-    let mut entries: Vec<StackEntry> = fs::read_dir(folder)?
+    let mut entries = stack_entries(folder, false)?;
+    sort_stack(&mut entries, sort);
+    let truncated = entries.len() > limit;
+    entries.truncate(limit);
+    Ok((entries, truncated))
+}
+
+/// Keep only the newest completed downloads. Partition before sorting so
+/// a folder with thousands of old files does not need a full natural sort.
+pub fn recent_downloads(folder: &str, limit: usize) -> io::Result<Vec<StackEntry>> {
+    let mut entries = stack_entries(folder, true)?;
+    if entries.len() > limit {
+        entries.select_nth_unstable_by(limit, newest_first);
+        entries.truncate(limit);
+    }
+    entries.sort_by(newest_first);
+    Ok(entries)
+}
+
+fn newest_first(a: &StackEntry, b: &StackEntry) -> Ordering {
+    let added = |entry: &StackEntry| {
+        if entry.created == 0 {
+            entry.modified
+        } else {
+            entry.created
+        }
+    };
+    added(b)
+        .cmp(&added(a))
+        .then_with(|| logical_cmp(&a.name, &b.name))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+fn stack_entries(folder: &str, downloads: bool) -> io::Result<Vec<StackEntry>> {
+    Ok(fs::read_dir(folder)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
@@ -79,7 +113,13 @@ pub fn list_stack(
                 return None;
             }
             let path = entry.path();
-            let resolved = fs::metadata(&path).unwrap_or(meta);
+            // Windows already gave us timestamps and type with ReadDirectory.
+            // Do not follow download links into other volumes or network shares.
+            let resolved = if !downloads && meta.file_type().is_symlink() {
+                fs::metadata(&path).unwrap_or(meta)
+            } else {
+                meta
+            };
             let is_folder = resolved.is_dir();
             let raw_name = entry.file_name().to_string_lossy().into_owned();
             let name = strip_shortcut_extension(&raw_name);
@@ -91,6 +131,15 @@ pub fn list_stack(
                     .map(|ext| ext.to_string_lossy().to_lowercase())
                     .unwrap_or_default()
             };
+            if downloads
+                && !is_folder
+                && matches!(
+                    kind.as_str(),
+                    "crdownload" | "part" | "partial" | "download" | "opdownload" | "tmp" | "aria2"
+                )
+            {
+                return None;
+            }
             Some(StackEntry {
                 path: path.to_string_lossy().into_owned(),
                 name,
@@ -100,11 +149,7 @@ pub fn list_stack(
                 created: resolved.creation_time(),
             })
         })
-        .collect();
-    sort_stack(&mut entries, sort);
-    let truncated = entries.len() > limit;
-    entries.truncate(limit);
-    Ok((entries, truncated))
+        .collect())
 }
 
 fn strip_shortcut_extension(name: &str) -> String {
@@ -131,21 +176,7 @@ fn sort_stack(entries: &mut [StackEntry], sort: FolderSort) {
             .is_folder
             .cmp(&a.is_folder)
             .then_with(|| logical_cmp(&a.name, &b.name)),
-        FolderSort::DateAdded => {
-            let a_time = if a.created != 0 {
-                a.created
-            } else {
-                a.modified
-            };
-            let b_time = if b.created != 0 {
-                b.created
-            } else {
-                b.modified
-            };
-            b_time
-                .cmp(&a_time)
-                .then_with(|| logical_cmp(&a.name, &b.name))
-        }
+        FolderSort::DateAdded => newest_first(a, b),
         FolderSort::DateModified => b
             .modified
             .cmp(&a.modified)
@@ -222,44 +253,32 @@ impl IDropSource_Impl for FileDropSource_Impl {
     }
 }
 
-/// Starts a native OLE drag operation for `path` so the user can drop it onto
-/// Desktop, Explorer, or any other application. Runs a modal OLE loop; never
-/// call while holding dock state borrows.
-pub fn drag_file(path: &str) -> windows::core::Result<()> {
-    // SAFETY: OLE/COM is initialized on the dock UI thread; the COM objects
-    // stay alive for the duration of DoDragDrop.
+/// The file itself (including CF_HDROP), without opening its contents.
+/// The caller must have initialized COM on this thread.
+pub fn file_drag_data(path: &str) -> windows::core::Result<IDataObject> {
+    // SAFETY: The path is valid for the call and the returned object owns its references.
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
-        let source: IDropSource = FileDropSource.into();
-        let mut effect = DROPEFFECT::default();
-        let hr = DoDragDrop(
-            &data,
-            &source,
-            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-            &mut effect,
-        );
-        if hr.is_ok() || hr == DRAGDROP_S_DROP || hr == DRAGDROP_S_CANCEL {
-            Ok(())
-        } else {
-            Err(windows::core::Error::from(hr))
-        }
+        item.BindToHandler(None, &BHID_DataObject)
     }
 }
 
-/// Starts a native drag of `path` that only lets the target copy it, with the
-/// shell's own drag image (its thumbnail or icon). For files that must stay
-/// where they are, such as the island's shelf. Runs a modal OLE loop; never
-/// call while holding dock state borrows.
+/// Run the native Shell drag on the UI thread after releasing popup capture
+/// and the app borrow. The owner must remain alive throughout the modal loop.
+pub fn drag_file(owner: HWND, path: &str) -> windows::core::Result<DROPEFFECT> {
+    let data = file_drag_data(path)?;
+    let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    // SAFETY: OLE is initialized on this thread. Windows supplies its own
+    // drop source and drag image; preserve the negotiated effect for the caller.
+    unsafe { SHDoDragDrop(Some(owner), &data, None::<&IDropSource>, allowed) }
+}
+
+/// Items on the island's shelf are always copy-only.
 pub fn drag_copy(path: &str) -> windows::core::Result<()> {
-    // SAFETY: OLE/COM is initialized on the dock UI thread; the COM objects
-    // stay alive for the duration of SHDoDragDrop.
-    unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
-        let source: IDropSource = FileDropSource.into();
-        SHDoDragDrop(None, &data, &source, DROPEFFECT_COPY).map(|_| ())
-    }
+    let data = file_drag_data(path)?;
+    let source: IDropSource = FileDropSource.into();
+    // SAFETY: The caller initialized OLE and retains the shelf item.
+    unsafe { SHDoDragDrop(None, &data, &source, DROPEFFECT_COPY).map(|_| ()) }
 }
 
 /// The items of `folder`: folders first, then files, each in Explorer's
@@ -500,6 +519,23 @@ mod tests {
     }
 
     #[test]
+    fn file_drag_respects_escape_and_the_primary_button() {
+        let source: IDropSource = FileDropSource.into();
+        // SAFETY: Local COM implementation. No input or modal loop.
+        unsafe {
+            assert_eq!(source.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+            assert_eq!(
+                source.QueryContinueDrag(true, MK_LBUTTON),
+                DRAGDROP_S_CANCEL
+            );
+            assert_eq!(
+                source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)),
+                DRAGDROP_S_DROP
+            );
+        }
+    }
+
+    #[test]
     fn list_should_leave_out_hidden_items_and_mark_folders() -> io::Result<()> {
         // SAFETY: The shell needs COM on this test thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -524,6 +560,39 @@ mod tests {
             .collect();
         assert_eq!(found, [(true, false), (false, true)]);
         Ok(())
+    }
+
+    #[test]
+    fn downloads_keep_finished_files_and_folders_without_changing_pins() {
+        let root = std::env::temp_dir().join(format!("muelle-downloads-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for name in [
+            "one.pdf",
+            "two.Part",
+            "a.CRDOWNLOAD",
+            "b.download",
+            "x.tmp",
+            "x.partial",
+        ] {
+            fs::write(root.join(name), b"x").unwrap();
+        }
+        fs::create_dir(root.join("project.part")).unwrap();
+        let path = root.to_str().unwrap();
+        let items = recent_downloads(path, 15).unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .any(|e| e.is_folder && e.name == "project.part")
+        );
+        assert!(items.iter().any(|e| e.name == "one.pdf"));
+        assert_eq!(recent_downloads(path, 1).unwrap(), items[..1]);
+        assert!(recent_downloads(path, 0).unwrap().is_empty());
+        assert_eq!(
+            list_stack(path, FolderSort::DateAdded, 20).unwrap().0.len(),
+            7
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

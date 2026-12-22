@@ -75,97 +75,6 @@ pub(super) fn run_outside(outside: Outside) {
             page,
             point: (point.x, point.y),
         }),
-        Outside::InputMenu { gfx, anchor, look } => {
-            use muelle_shell::keyboard;
-            let context = keyboard::Context::current();
-            let layouts = keyboard::layouts(strings::text().keyboard);
-            const SETTINGS: u32 = u32::MAX;
-            // One "language: mode" choice per IME mode, so the choice says
-            // both what is typed and in which language; other layouts list
-            // their name alone.
-            let current_mode = context.and_then(|context| context.ime_mode());
-            let mut choices = Vec::new();
-            let mut items: Vec<MenuItem> = Vec::new();
-            for layout in &layouts {
-                let name = layout.name.replace('&', "&&");
-                use keyboard::ImeMode;
-                let modes: &[Option<ImeMode>] =
-                    if keyboard::ime_glyph(layout.handle, ImeMode::Katakana) == Some("カ") {
-                        // Japanese: hiragana, katakana, direct.
-                        &[
-                            Some(ImeMode::Native),
-                            Some(ImeMode::Katakana),
-                            Some(ImeMode::Direct),
-                        ]
-                    } else if keyboard::ime_glyph(layout.handle, ImeMode::Direct).is_some() {
-                        &[Some(ImeMode::Native), Some(ImeMode::Direct)]
-                    } else {
-                        &[None]
-                    };
-                for &mode in modes {
-                    let active = context.is_some_and(|context| context.layout == layout.handle);
-                    let (label, checked) = match mode {
-                        Some(mode) => {
-                            // The checked choice shows the exact mode,
-                            // width included ("ｶ", "Ａ").
-                            let current =
-                                current_mode.filter(|current| active && current.choice() == mode);
-                            let glyph = keyboard::ime_glyph(layout.handle, current.unwrap_or(mode))
-                                .unwrap_or("");
-                            (format!("{name}: {glyph}"), current.is_some())
-                        }
-                        None => (name.clone(), active),
-                    };
-                    choices.push((layout.handle, mode));
-                    items.push(MenuItem::Action {
-                        command: choices.len() as u32,
-                        label,
-                        checked,
-                        enabled: context.is_some(),
-                        icon: None,
-                    });
-                }
-            }
-            if !items.is_empty() {
-                items.push(MenuItem::Separator);
-            }
-            items.push(MenuItem::action(
-                SETTINGS,
-                strings::text().keyboard_settings,
-            ));
-            let owner = main_window();
-            with_app("abrir selector de teclado", |app| {
-                app.menu_open = true;
-                app.suspend_companion();
-                Ok(())
-            });
-            let chosen = menu::show_below(&gfx, owner, &items, anchor, look);
-            with_app("cerrar selector de teclado", App::after_menu);
-            if chosen == Some(SETTINGS) {
-                submit(ShellAction::Open {
-                    id: "ms-settings:regionlanguage".into(),
-                });
-            } else if let (Some(context), Some(&(layout, mode))) = (
-                context,
-                chosen
-                    .and_then(|command| command.checked_sub(1))
-                    .and_then(|index| choices.get(index as usize)),
-            ) && let Err(error) = context.choose(layout, mode)
-            {
-                muelle_shell::log::line(&format!("cambiar teclado: {error}"));
-                shell_work::notify_not_started();
-            }
-            menu_bar_refresh();
-        }
-        Outside::StatusMenu {
-            gfx,
-            anchor,
-            look,
-            kind,
-        } => {
-            super::status_menus::show(&gfx, anchor, look, kind);
-            menu_bar_refresh();
-        }
         Outside::IslandMenu {
             gfx,
             anchor,
@@ -188,7 +97,7 @@ pub(super) fn run_outside(outside: Outside) {
             ];
             with_app("abrir menú de la isla", |app| {
                 app.menu_open = true;
-                app.suspend_companion();
+                app.sync_companion();
                 Ok(())
             });
             let chosen = menu::show_below(&gfx, main_window(), &items, anchor, look);
@@ -296,9 +205,14 @@ pub(super) fn run_outside(outside: Outside) {
                 }
             });
         }
-        Outside::DragFile(path) => {
-            if let Err(error) = folder::drag_file(&path) {
-                muelle_shell::log::line(&format!("arrastrar archivo `{path}`: {error}"));
+        Outside::DragFile(mut view, path) => {
+            // Shell callbacks may dispatch messages to this thread. The popup
+            // is detached from App, but keeps a valid source HWND until return.
+            let result = view.with_drag_source(|owner| folder::drag_file(owner, &path));
+            match result {
+                Ok(effect) if effect.0 != 0 => {}
+                Ok(_) => muelle_shell::log::line("arrastrar archivo: sin destino o cancelado"),
+                Err(error) => muelle_shell::log::line(&format!("arrastrar archivo: {error}")),
             }
         }
     }
@@ -697,7 +611,7 @@ impl App {
                 items.push(MenuItem::action(CMD_CLOSE_WINDOW, t.close_window));
             }
             Role::Folder => {
-                items.push(MenuItem::action(CMD_OPEN, t.open));
+                items.push(MenuItem::action(CMD_OPEN, t.open_in_explorer));
                 items.push(MenuItem::action(CMD_REVEAL, t.show_in_explorer));
             }
             Role::PinnedFolder => {

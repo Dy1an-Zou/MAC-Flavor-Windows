@@ -26,6 +26,7 @@ impl MenuBar {
         }
         let enabled = self.widgets.music_visualizer && self.media_enabled;
         let active = enabled
+            && self.widgets.layout.animations
             && system::animations_enabled()
             && (self.wants_music_levels() || self.mirrors.iter().any(Self::wants_music_levels));
         if !enabled {

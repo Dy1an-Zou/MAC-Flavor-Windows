@@ -7,6 +7,7 @@ use muelle_core::{attention::Attention, bounce};
 use muelle_shell::{
     power, recycle_bin, status,
     system::animations_enabled,
+    taskband::{Progress, ProgressState},
     tracker::{self, TrackedWindow},
 };
 use windows::Win32::{
@@ -15,7 +16,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GetCursorPos, KillTimer, PostMessageW, SetTimer},
 };
 
-use crate::{mascot, menubar::MenuBar, moments};
+use crate::{folder_stack_view::transfers::Family, mascot, menubar::MenuBar, moments};
 
 use super::{
     APP_BADGES_CHANGED, ATTENTION_HOPS, App, BIN_QUERY, BIN_STATE, BREAK_CHECK_MS, BREAK_TIMER,
@@ -65,6 +66,115 @@ pub(super) fn entry_overlay(
             crate::overlays::image_for([hwnd].into_iter())
         }
         _ => None,
+    }
+}
+
+const DOWNLOAD_RISE: f32 = 0.52;
+pub(super) const DOWNLOAD_HOP: f32 = DOWNLOAD_RISE + 0.24;
+
+/// Two ballistic arcs. The smaller rebound comes to rest exactly at the
+/// original baseline. A busy batch cannot keep restarting the first jump.
+pub(super) fn download_lift(elapsed: f32, height: f32) -> f32 {
+    let (t, amplitude) = if elapsed < DOWNLOAD_RISE {
+        (elapsed / DOWNLOAD_RISE, height)
+    } else {
+        (
+            (elapsed - DOWNLOAD_RISE) / (DOWNLOAD_HOP - DOWNLOAD_RISE),
+            height * 0.19,
+        )
+    };
+    amplitude * (4. * t * (1. - t)).max(0.)
+}
+
+pub(super) fn download_slot(entries: &[Entry], id: Option<&str>) -> Option<usize> {
+    let id = id?;
+    entries
+        .iter()
+        .position(|e| matches!(e.role, Role::Folder) && e.id.as_deref() == Some(id))
+}
+
+fn compatible(family: Family, app: &str) -> bool {
+    let exe = app.rsplit(['\\', '/']).next().unwrap_or_default();
+    match family {
+        Family::Chromium => {
+            muelle_shell::browser_profiles::program(app).is_some()
+                || ["opera.exe", "opera_gx.exe", "arc.exe", "browser.exe"]
+                    .iter()
+                    .any(|name| exe.eq_ignore_ascii_case(name))
+        }
+        Family::Gecko => ["firefox.exe", "waterfox.exe", "librewolf.exe", "zen.exe"]
+            .iter()
+            .any(|name| exe.eq_ignore_ascii_case(name)),
+        Family::Other | Family::Mixed => false,
+    }
+}
+
+// The taskbar reports a browser-wide fraction. If different windows disagree,
+// show activity instead of assigning a made-up total or an installer's value.
+fn browser_progress(values: impl Iterator<Item = Progress>) -> Progress {
+    let busy = Progress {
+        state: ProgressState::Indeterminate,
+        fraction: 0.,
+    };
+    values
+        .reduce(|a, b| if a == b { a } else { busy })
+        .unwrap_or(busy)
+}
+
+impl App {
+    pub(super) fn download_progress(&self) -> Option<Progress> {
+        let family = self.download_shelf.active?;
+        Some(browser_progress(
+            self.windows
+                .iter()
+                .filter(|w| compatible(family, &w.app_id))
+                .filter_map(|w| crate::overlays::progress_for(std::iter::once(w.hwnd))),
+        ))
+    }
+
+    fn sync_download(&mut self) -> Result<()> {
+        let progress = self.download_progress();
+        let id = self.downloads.as_deref();
+        for stage in self.stage.iter_mut().chain(
+            self.dock_mirrors
+                .iter_mut()
+                .filter_map(|mirror| mirror.stage.as_mut()),
+        ) {
+            let slot = download_slot(&stage.key.entries, id);
+            stage.scene.set_download(&self.gfx, slot.zip(progress))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn download_activity(&mut self) -> Result<()> {
+        let starting = self.download_shelf.active.is_none();
+        let Some(event) = self.download_shelf.activity() else {
+            return Ok(());
+        };
+        self.sync_download()?;
+        if starting && event.active.is_some() && !event.finished {
+            self.peek_for_attention(1.5)?;
+        }
+        if event.finished {
+            if let Some(id) = self.downloads.clone()
+                && !self.fullscreen
+                && !self.switching
+                && animations_enabled()
+            {
+                self.start_bounce(id, Some(DOWNLOAD_HOP));
+                self.peek_for_attention(DOWNLOAD_HOP + 0.25)?;
+            }
+            // Some fast renames arrive before the shell's coalesced update.
+            unsafe {
+                SetTimer(
+                    Some(self.input),
+                    crate::folder_stack_view::sources::REFRESH,
+                    180,
+                    None,
+                );
+            }
+        }
+        self.render()
     }
 }
 
@@ -648,6 +758,7 @@ impl App {
         // apps"), which Muelle follows as the taskbar does.
         let shown = self.attention_enabled;
         crate::overlays::retain(|hwnd| self.windows.iter().any(|window| window.hwnd == hwnd));
+        self.sync_download()?;
         // An app's own overlay says more than the attention dot: it replaces it.
         let native_overlays: Vec<_> = self
             .entries
@@ -988,6 +1099,49 @@ mod mascot_power_tests {
             (Some(false), Some(false)),
         ] {
             assert_eq!(power_act(Some((before, false)), (now, false), true), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    #[test]
+    fn browser_progress_must_match_the_download_family() {
+        assert!(compatible(Family::Chromium, r"C:\Apps\chrome.exe"));
+        assert!(compatible(Family::Chromium, "MSEdge.exe"));
+        assert!(compatible(Family::Gecko, "firefox.exe"));
+        assert!(!compatible(Family::Chromium, "installer.exe"));
+        assert!(!compatible(Family::Chromium, "firefox.exe"));
+        assert!(!compatible(Family::Mixed, "chrome.exe"));
+        for state in [
+            ProgressState::Normal,
+            ProgressState::Paused,
+            ProgressState::Error,
+        ] {
+            let p = Progress {
+                state,
+                fraction: 0.42,
+            };
+            assert_eq!(browser_progress([p, p].into_iter()), p);
+            assert_eq!(
+                browser_progress([p, Progress { fraction: 0.9, ..p }].into_iter()).state,
+                ProgressState::Indeterminate
+            );
+        }
+        assert_eq!(
+            browser_progress(std::iter::empty()).state,
+            ProgressState::Indeterminate
+        );
+    }
+    #[test]
+    fn completion_rebounds_once_and_lands_on_the_original_pixel() {
+        assert_eq!(download_lift(0., 64.), 0.);
+        assert_eq!(download_lift(0.26, 64.), 64.);
+        assert_eq!(download_lift(0.52, 64.), 0.);
+        assert!((download_lift(0.64, 64.) - 12.16).abs() < 0.01);
+        for t in [DOWNLOAD_HOP, 0.9, 1., 2.] {
+            assert_eq!(download_lift(t, 64.), 0.);
         }
     }
 }

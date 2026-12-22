@@ -119,13 +119,22 @@ fn pump_registry_until(
 #[test]
 #[ignore = "creates and removes its own temporary native tray icon on the desktop"]
 fn native_tray_default_and_context_actions() -> anyhow::Result<()> {
-    run_fixture(true)
+    run_fixture(true, false)
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "tray-interaction-lab"),
+    ignore = "temporary, test-owned overflow icon, may briefly open Windows overflow"
+)]
+fn closed_overflow_dispatches_only_to_our_own_transient_icon() -> anyhow::Result<()> {
+    run_fixture(true, true)
 }
 
 #[test]
 #[ignore = "creates and removes its own temporary legacy tray icon on the desktop"]
 fn native_legacy_message_only_owner_identity() -> anyhow::Result<()> {
-    run_fixture(false)
+    run_fixture(false, false)
 }
 
 fn set_visibility(path: &[u16], visible: bool) -> anyhow::Result<()> {
@@ -152,7 +161,7 @@ fn set_visibility(path: &[u16], visible: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
+fn run_fixture(with_guid: bool, hidden_only: bool) -> anyhow::Result<()> {
     println!(
         "native fixture identity: {}",
         if with_guid { "GUID" } else { "HWND + UID" }
@@ -161,6 +170,15 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
     let native_taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None)? };
     let native_visibility =
         unsafe { GetWindowLongPtrW(native_taskbar, GWL_STYLE) } & WS_VISIBLE.0 as isize;
+    let title = if hidden_only {
+        format!(
+            "Muelle test {:X} {:X}",
+            std::process::id(),
+            GUID::new()?.data1
+        )
+    } else {
+        "Muelle temporary integration probe".to_string()
+    };
     let mut fixture = unsafe {
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
@@ -205,9 +223,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         if !with_guid {
             data.guidItem = GUID::zeroed();
         }
-        let tip: Vec<_> = "Muelle temporary integration probe"
-            .encode_utf16()
-            .collect();
+        let tip: Vec<_> = title.encode_utf16().collect();
         data.szTip[..tip.len()].copy_from_slice(&tip);
         if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
             anyhow::bail!("NIM_ADD failed");
@@ -220,6 +236,9 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         // Windows need not publish metadata for a newly registered legacy
         // icon. Exercise its documented live identity, not a fabricated cache.
         let record = registry::Record {
+            tip: None,
+            order: None,
+            promoted: Some(true),
             id: 0,
             guid: None,
             uid: Some(fixture.data.uID),
@@ -265,6 +284,119 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         .encode_utf16()
         .collect();
     fixture.key = Some(path.clone());
+    if hidden_only {
+        // Distinguish an app-hidden icon (NIS_HIDDEN) from a real icon in
+        // the user's collapsed tray. Only change this fixture's own GUID.
+        set_visibility(&path, false)?;
+        fixture.data.uFlags |= NIF_STATE;
+        fixture.data.dwStateMask = NIS_HIDDEN;
+        fixture.data.dwState = Default::default();
+        anyhow::ensure!(
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &fixture.data) }.as_bool(),
+            "could not publish the temporary icon"
+        );
+        let records = registry::records();
+        let entry = records.iter().find(|r| r.id == id).unwrap();
+        eprintln!(
+            "MUELLE_PROBE live={} tooltip={} order={:?} promoted={:?}",
+            registry::location(entry, &registry::owners(&records)).is_some(),
+            entry.tip.as_deref() == Some(title.as_str()),
+            entry.order,
+            entry.promoted
+        );
+        // The external installer, never this test, owns the restart. Let the
+        // same icon survive the native taskbar handover. No shell control or
+        // application is touched while waiting for the nominated PID to exit.
+        if let Ok(pid) = std::env::var("MUELLE_TRAY_WAIT_FOR_EXIT") {
+            use windows::{
+                Win32::{
+                    Foundation::WAIT_OBJECT_0,
+                    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+                },
+                core::Owned,
+            };
+            let process =
+                unsafe { Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, pid.parse()?)?) };
+            eprintln!("MUELLE_PROBE ready_for_handover pid={pid}");
+            anyhow::ensure!(
+                pump_for(Duration::from_secs(100), || unsafe {
+                    WaitForSingleObject(*process, 0) == WAIT_OBJECT_0
+                }),
+                "taskbar handover did not occur"
+            );
+            eprintln!("MUELLE_PROBE handover_observed");
+            anyhow::ensure!(
+                unsafe { Shell_NotifyIconW(NIM_MODIFY, &fixture.data) }.as_bool(),
+                "the shell lost our test icon during handover"
+            );
+        }
+        let watch = Watch::new(0, 0).ok_or_else(|| anyhow::anyhow!("missing tray worker"))?;
+        let ours =
+            || {
+                watch.snapshot().all().iter().any(|icon| {
+                    icon.id == id && icon.name == title && !icon.on_bar && icon.actionable
+                })
+            };
+        let mut scan = Instant::now();
+        let mut refreshed = || {
+            if scan.elapsed() >= Duration::from_millis(600) {
+                watch.refresh();
+                scan = Instant::now();
+            }
+            ours()
+        };
+        if !pump_for(Duration::from_secs(3), &mut refreshed) {
+            assert!(watch.sync_overflow());
+            eprintln!("MUELLE_OVERFLOW requested explicit shell refresh for test icon");
+        }
+        if !pump_until(&mut refreshed) {
+            let snapshot = watch.snapshot();
+            anyhow::bail!(
+                "test control did not pair. count={} id_known={} named={} promoted={} sync_error={}",
+                snapshot.all().len(),
+                snapshot.all().iter().any(|i| i.id == id),
+                snapshot.all().iter().any(|i| i.name == title),
+                snapshot.icons().iter().any(|i| i.name == title),
+                watch.take_failed(),
+            );
+        }
+        if let Ok(panel) = unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None) } {
+            assert!(
+                !unsafe { IsWindowVisible(panel) }.as_bool(),
+                "the overflow must be closed before attempts to invoke its hidden buttons"
+            );
+        }
+        for (context, flag) in [(false, 1), (false, 1), (true, 2)] {
+            CLICKS.store(0, Ordering::Relaxed);
+            assert!(ours() && watch.invoke(id, context));
+            assert!(
+                pump_until(|| CLICKS.load(Ordering::Relaxed) & flag != 0 || watch.take_failed())
+                    && CLICKS.load(Ordering::Relaxed) & flag != 0,
+                "missing callback context={context}"
+            );
+            eprintln!("MUELLE_PROBE callback_received context={context}");
+        }
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(native_taskbar, GWL_STYLE) } & WS_VISIBLE.0 as isize,
+            native_visibility
+        );
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &fixture.data);
+        }
+        watch.refresh();
+        assert!(
+            pump_until(|| !watch
+                .snapshot()
+                .all()
+                .iter()
+                .any(|i| i.name == title || i.id == id)),
+            "deleted icon retained after shell removal"
+        );
+        eprintln!(
+            "MUELLE_OVERFLOW test_owned_guid=matched primary=received repeat=received context=received removed=yes"
+        );
+        return Ok(());
+    }
     set_visibility(&path, true)?;
     if let Some(ready) = std::env::var_os("MUELLE_TRAY_MENU_OWNER") {
         // A separate process, as with Discord, must acquire foreground rights
@@ -336,7 +468,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
 #[ignore = "helper process used only by native_cross_process_context_menu"]
 fn native_context_menu_owner_process() -> anyhow::Result<()> {
     if std::env::var_os("MUELLE_TRAY_MENU_OWNER").is_some() {
-        run_fixture(true)?;
+        run_fixture(true, false)?;
     }
     Ok(())
 }

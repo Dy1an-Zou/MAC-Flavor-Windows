@@ -231,7 +231,8 @@ impl MenuBar {
         self.draw_shelf_content(gfx, &content, geometry, look)?;
         layers.InsertAtTop(&panel_group)?;
         let previous = self.look.as_ref().and_then(|previous| previous.panel);
-        if previous != look.panel && system::animations_enabled() {
+        if previous != look.panel && look.widgets.layout.animations && system::animations_enabled()
+        {
             let _ = animate_island_enter(
                 gfx,
                 &panel_group,
