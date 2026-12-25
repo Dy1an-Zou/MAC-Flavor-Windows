@@ -62,7 +62,7 @@ impl MenuBar {
             self.cancel_island_hover();
         }
         // A notice keeps the bar down until it is answered or expires.
-        if !inside && self.holds_notice() {
+        if !inside && (self.holds_notice() || self.hive_pinned()) {
             return Ok(());
         }
         if !inside && self.panel.is_some() {
@@ -333,6 +333,8 @@ impl MenuBar {
             // Opened from an icon, not the island: resting on it, or above
             // its panel, keeps it open; moving along the bar closes it.
             self.icon_row_span
+        } else if self.panel == Some(Island::Hive) {
+            self.hive.span
         } else if self.panel == Some(Island::Usage) && self.usage_span.width() > 0.0 {
             self.usage_span
         } else if self.panel == Some(Island::Shelf) && self.shelf_span.width() > 0.0 {
@@ -340,7 +342,7 @@ impl MenuBar {
         } else {
             self.triggers_span
         };
-        if self.panel.is_some() && (x < span.left || x >= span.right) {
+        if self.panel.is_some() && !self.hive_pinned() && (x < span.left || x >= span.right) {
             self.dismiss_island(gfx)?;
         } else if self.panel_exit.is_some() && self.panel.is_some() {
             // Pointer moved back into the island/panel while it was closing:
@@ -429,7 +431,7 @@ impl MenuBar {
     }
 
     fn update_island_hover(&mut self, x: f32, y: f32) -> Result<()> {
-        if !self.widgets.island_hover_expand
+        if self.hive_pinned() || !self.widgets.island_hover_expand
             || self.panel.is_some_and(Island::hangs_from_icon)
             || self.holds_notice()
         {
@@ -737,6 +739,7 @@ impl MenuBar {
             monitor.set_visible(on_screen && !hidden);
         }
         let bar_shown = self.visible && !hidden;
+        self.hive.visible(on_screen);
         self.sync_monitor(bar_shown);
         let has_input = self.look.as_ref().is_some_and(|look| look.input.is_some());
         self.sync_input_timer(bar_shown, has_input);

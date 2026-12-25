@@ -1,5 +1,6 @@
 pub mod accessories;
 pub mod app_badges;
+pub mod codex;
 pub mod appbar;
 pub mod audio_devices;
 pub mod audio_meter;

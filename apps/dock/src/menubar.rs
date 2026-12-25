@@ -13,6 +13,7 @@ mod clock;
 mod controls;
 mod events;
 mod flyout;
+mod hive;
 mod island;
 mod keyboard;
 mod layout;
@@ -112,6 +113,7 @@ const ICON_DIP: f32 = 0.72;
 /// Extra clickable room around an item.
 const HIT_SLOP: f32 = 7.0;
 
+const HIVE_CHANGED: u32 = WM_APP + 58;
 const MEDIA_CHANGED: u32 = WM_APP + 28;
 const TRAY_CHANGED: u32 = WM_APP + 52;
 const TRAY_REGISTRY_CHANGED: u32 = WM_APP + 53;
@@ -519,6 +521,7 @@ impl Look {
             Some(Island::Status) => 0.0,
             Some(Island::Notice) => NOTICE_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
+            Some(Island::Hive) => hive::HEIGHT,
             Some(Island::Shelf) => shelf_panel::height(&self.shelf),
             None => 0.0,
         }
@@ -526,7 +529,7 @@ impl Look {
 
     fn panel_height(&self) -> f32 {
         let natural = self.panel_content_height();
-        if self.panel == Some(Island::Usage) {
+        if matches!(self.panel, Some(Island::Usage | Island::Hive)) {
             let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
                 - f32::from(self.widgets.layout.height)
                 - PANEL_GAP
@@ -540,6 +543,7 @@ impl Look {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Island {
+    Hive,
     Music,
     Usage,
     /// Menu owned by a right-side status item.
@@ -997,6 +1001,7 @@ pub struct MenuBar {
     triggers_span: Span,
     /// The AI capsules apart from the island; empty without them.
     usage_span: Span,
+    hive: hive::Hive,
     /// The shelf's capsule beside the island; empty while it holds nothing.
     shelf_span: Span,
     /// The file of the shelf the button went down on, and where.

@@ -196,6 +196,30 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+    /// Pixel sprites use exact texels, including at fractional desktop DPI.
+    pub fn pixel_image(&mut self, area: Rect, icon: &IconImage) -> Result<()> {
+        draw_image_in(self.dc, icon, area.scaled(self.scale), D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR)
+    }
+
+    pub fn polygon(&mut self, points: &[(f32, f32)], tone: Tone, stroke: f32) -> Result<()> {
+        let Some((&(x, y), rest)) = points.split_first() else { return Ok(()) };
+        let point = |x, y| windows_numerics::Vector2::new(x * self.scale, y * self.scale);
+        // SAFETY: The figure is closed before use. The geometry and brush
+        // belong to this device context and never escape the drawing pass.
+        unsafe {
+            let path = self.dc.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(point(x, y), D2D1_FIGURE_BEGIN_FILLED);
+            for &(x, y) in rest { sink.AddLine(point(x, y)); }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.brush.SetColor(&color(tone));
+            if stroke > 0. { self.dc.DrawGeometry(&path, &self.brush, stroke * self.scale, None); }
+            else { self.dc.FillGeometry(&path, &self.brush, None); }
+        }
+        Ok(())
+    }
+
     pub fn image(&mut self, area: Rect, icon: &IconImage) -> Result<()> {
         draw_image_in(
             self.dc,

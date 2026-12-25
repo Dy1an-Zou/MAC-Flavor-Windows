@@ -235,6 +235,7 @@ impl MenuBar {
             visual_height: 0,
             triggers_span: Span::default(),
             usage_span: Span::default(),
+            hive: super::hive::Hive::default(),
             shelf_span: Span::default(),
             shelf_press: None,
             shelf_accepts: false,
@@ -625,6 +626,7 @@ impl MenuBar {
     /// and nothing is read twice. They come back afterwards.
     pub(super) fn lend<R>(&mut self, index: usize, action: impl FnOnce(&mut MenuBar) -> R) -> R {
         let bar = &mut self.mirrors[index];
+        bar.hive.share(&self.hive);
         bar.notifications = self.notifications;
         bar.notifications_seen = self.notifications_seen;
         bar.media = self.media.take();

@@ -109,7 +109,7 @@ pub(super) fn available_panel(
         Island::Usage => usage,
         Island::Status => has_status,
         // Drawn only while the shelf is on; otherwise the bar closes it.
-        Island::Notice | Island::Shelf => true,
+        Island::Notice | Island::Shelf | Island::Hive => true,
     })
 }
 

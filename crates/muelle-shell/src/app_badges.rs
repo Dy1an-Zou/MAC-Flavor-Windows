@@ -234,6 +234,7 @@ type Close = unsafe extern "system" fn(*mut c_void) -> c_int;
 type BusyTimeout = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
 
 /// The few calls of Windows' SQLite this needs.
+#[derive(Clone, Copy)]
 struct Sqlite {
     open_v2: OpenV2,
     prepare_v2: PrepareV2,
@@ -280,14 +281,22 @@ impl Sqlite {
 }
 
 /// A read-only connection to the notification database.
-struct Database {
+pub(crate) struct Database {
     sqlite: Sqlite,
     connection: *mut c_void,
 }
 
 impl Database {
     fn open(path: &str) -> Option<Self> {
-        let sqlite = Sqlite::load()?;
+        let database = Self::read_only(path)?;
+        // Only a database with the expected tables is read at all.
+        database.badges()?;
+        Some(database)
+    }
+
+    pub(crate) fn read_only(path: &str) -> Option<Self> {
+        static API: std::sync::OnceLock<Option<Sqlite>> = std::sync::OnceLock::new();
+        let sqlite = (*API.get_or_init(Sqlite::load))?;
         let uri = CString::new(format!("file:{}?mode=ro", path.replace('\\', "/"))).ok()?;
         let mut connection = std::ptr::null_mut();
         // SAFETY: The URI is a valid C string; the connection is closed in Drop.
@@ -305,9 +314,16 @@ impl Database {
         }
         // SAFETY: A live connection. The service may hold a write briefly.
         unsafe { (database.sqlite.busy_timeout)(database.connection, 200) };
-        // Only a database with the expected tables is read at all.
-        database.badges()?;
         Some(database)
+    }
+
+    /// Copy only the requested text columns, without exposing statement pointers.
+    pub(crate) fn columns<const N: usize>(
+        &self, sql: &str, mut row: impl FnMut([String; N])
+    ) -> Option<()> {
+        self.query(sql, |db, statement| {
+            row(std::array::from_fn(|i| db.text(statement, i as c_int)));
+        })
     }
 
     /// Runs `sql`, calling `row` for each result row.
@@ -326,10 +342,15 @@ impl Database {
             {
                 return None;
             }
-            while (self.sqlite.step)(statement) == SQLITE_ROW {
+            let mut code = (self.sqlite.step)(statement);
+            while code == SQLITE_ROW {
                 row(self, statement);
+                code = (self.sqlite.step)(statement);
             }
-            (self.sqlite.finalize)(statement);
+            const SQLITE_DONE: c_int = 101;
+            if (self.sqlite.finalize)(statement) != SQLITE_OK || code != SQLITE_DONE {
+                return None;
+            }
         }
         Some(())
     }
@@ -350,7 +371,7 @@ impl Database {
     }
 
     /// Changes whenever another process writes to the database.
-    fn data_version(&self) -> Option<i64> {
+    pub(crate) fn data_version(&self) -> Option<i64> {
         let mut version = None;
         self.query("PRAGMA data_version", |database, statement| {
             // SAFETY: Column 0 of the current row.

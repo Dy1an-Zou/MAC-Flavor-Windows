@@ -55,11 +55,11 @@ const OPENING: Duration = Duration::from_millis(280);
 
 /// Prefer the stretch already in use when its neighbour becomes a little
 /// wider. Overlapping capsules form one obstacle, never a new walking lane.
-fn walk_gap(
+fn walk_gap<const N: usize>(
     previous: Span,
     start: f32,
     finish: f32,
-    mut obstacles: [Span; 3],
+    mut obstacles: [Span; N],
     clear: f32,
     minimum: f32,
 ) -> Span {
@@ -811,11 +811,12 @@ impl MenuBar {
         }
         // The shelf's capsule beside the island, and its popup.
         self.draw_shelf(gfx, look, &layers, width, height, left_end, right)?;
+        self.draw_hive(gfx, look, &layers, width, height, Span { left: left_end + px(8.), right })?;
         self.walk_span = walk_gap(
             self.walk_span,
             left_end,
             right,
-            [self.triggers_span, self.usage_span, self.shelf_span],
+            [self.triggers_span, self.usage_span, self.shelf_span, self.hive.span],
             px(16.0),
             px(120.0),
         );
@@ -884,6 +885,7 @@ impl MenuBar {
                 bar_bottom: screen.top + height as i32,
                 triggers: span(self.triggers_span.left, self.triggers_span.right),
                 usage: span(self.usage_span.left, self.usage_span.right),
+                hive: span(self.hive.span.left, self.hive.span.right),
                 panel: span(self.panel_span.left, self.panel_span.right),
                 panel_bottom: screen.top + clickable_height as i32,
                 speaker: span(speaker_left, speaker_right),
@@ -1200,7 +1202,7 @@ impl MenuBar {
                         }
                     }
                 }
-                Island::Status | Island::Notice | Island::Shelf => {}
+                Island::Status | Island::Notice | Island::Shelf | Island::Hive => {}
                 Island::Usage => {
                     let anchors = match style {
                         _ if groups.is_some() => draw_groups(
@@ -1235,7 +1237,7 @@ impl MenuBar {
             let (left, right) = match kind {
                 Island::Music => (span.left, divider.unwrap_or(span.right)),
                 Island::Usage => (divider.unwrap_or(span.left), span.right),
-                Island::Status | Island::Notice | Island::Shelf => (span.left, span.right),
+                Island::Status | Island::Notice | Island::Shelf | Island::Hive => (span.left, span.right),
             };
             self.island_hits.push(IslandHit {
                 bounds: (left, 0.0, right, bar_height),
@@ -1248,7 +1250,7 @@ impl MenuBar {
             let desired = px(match kind {
                 Island::Music if card => PLAYER_CARD_WIDTH,
                 Island::Music => 360.0,
-                Island::Usage | Island::Status | Island::Notice | Island::Shelf => {
+                Island::Usage | Island::Status | Island::Notice | Island::Shelf | Island::Hive => {
                     ISLAND_EXPANDED_WIDTH
                 }
             });
@@ -1302,7 +1304,7 @@ impl MenuBar {
                     Island::Usage => {
                         self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
                     }
-                    Island::Status | Island::Notice | Island::Shelf => {}
+                    Island::Status | Island::Notice | Island::Shelf | Island::Hive => {}
                 }
                 layers.InsertAtTop(&panel_group)?;
                 self.animate_merged(gfx, look, &group, &clip, closed)?;
@@ -1402,7 +1404,7 @@ impl MenuBar {
                 Island::Usage => {
                     self.draw_usage_panel(gfx, &content, geometry, height, look, &providers)?
                 }
-                Island::Status | Island::Notice | Island::Shelf => {}
+                Island::Status | Island::Notice | Island::Shelf | Island::Hive => {}
             }
             layers.InsertAtTop(&panel_group)?;
             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);

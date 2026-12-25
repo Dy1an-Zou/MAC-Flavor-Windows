@@ -444,6 +444,13 @@ pub fn menu_bar_progress_tick() {
     });
 }
 
+pub fn menu_bar_hive_changed() {
+    with_app("Codex hive", |app| match &mut app.menubar {
+        Some(bar) => bar.hive_changed(&app.gfx),
+        None => Ok(()),
+    });
+}
+
 pub fn menu_bar_monitor_tick() {
     with_app("monitor del sistema", |app| match &mut app.menubar {
         Some(bar) => bar.monitor_tick(&app.gfx),

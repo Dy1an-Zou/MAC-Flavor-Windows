@@ -110,7 +110,7 @@ pub use events::{
     menu_bar_accessories_reset, menu_bar_audio_changed, menu_bar_bluetooth_changed,
     menu_bar_check_pointer, menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island,
     menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_finish_window_shrink,
-    menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
+    menu_bar_hive_changed, menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
     menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost, menu_bar_music_key,
     menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
     menu_bar_registry_changed, menu_bar_scrolled, menu_bar_seconds_tick, menu_bar_shelf_changed,

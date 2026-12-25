@@ -292,6 +292,9 @@ impl MenuBar {
         }
         self.cancel_panel_close();
         self.shelf_press = None;
+        if self.panel == Some(Island::Hive) && y >= (self.bounds.bottom - self.bounds.top) as f32 {
+            return self.hive_click(gfx, x, y);
+        }
         if let Some(action) = self
             .island_hits
             .iter()
@@ -1016,6 +1019,7 @@ impl MenuBar {
         {
             self.cancel_progress();
         }
+        self.hive.configure(self.hwnd, self.mirror.is_none(), look.widgets.island);
         if self.look.as_ref() == Some(&look) {
             self.sync_mirrors(gfx);
             self.sync_music_meter();

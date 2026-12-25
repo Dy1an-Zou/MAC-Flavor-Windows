@@ -1,0 +1,447 @@
+//! One read-only watcher shared by every display. No I/O on the UI thread.
+//! Idle: one SQLite data_version and file stats. No per-frame window messages.
+use super::{
+    model::{Choice, Selection, Snapshot, State, label},
+    tail::Tail,
+};
+use muelle_shell::codex::{Index, Thread};
+use std::{
+    collections::HashMap,
+    env, fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::PostMessageW,
+};
+
+pub(super) enum Command {
+    Task(Option<String>),
+    Follow(String, Option<String>),
+    Refresh,
+    Wake,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<Arc<Snapshot>>,
+    panels: AtomicUsize,
+    deadline: AtomicI64,
+    queued: AtomicBool,
+}
+
+#[derive(Clone)]
+pub(super) struct Feed {
+    shared: Arc<Shared>,
+    tx: Sender<Command>,
+}
+pub(super) struct Open(Arc<Shared>);
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.panels.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+impl Feed {
+    pub fn start(hwnd: isize) -> Option<Self> {
+        if cfg!(test) || env::var_os("MUELLE_DISABLE_HIVE").is_some() {
+            return None;
+        }
+        let home = env::var_os("CODEX_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))?;
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::channel();
+        let inner = shared.clone();
+        thread::Builder::new()
+            .name("muelle-hive".into())
+            .spawn(move || run(home, hwnd, inner, rx))
+            .ok()?;
+        Some(Self { shared, tx })
+    }
+    pub fn command(&self, cmd: Command) {
+        let _ = self.tx.send(cmd);
+    }
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.shared.queued.store(false, Ordering::Release);
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    pub fn open(&self) -> Open {
+        self.shared.panels.fetch_add(1, Ordering::Relaxed);
+        self.command(Command::Wake);
+        Open(self.shared.clone())
+    }
+    pub fn wake_at(&self, ms: i64) {
+        self.shared.deadline.fetch_max(ms, Ordering::Relaxed);
+        self.command(Command::Wake);
+    }
+}
+
+fn index_file(home: &Path) -> Option<PathBuf> {
+    fs::read_dir(home)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name();
+            let n = file
+                .to_str()?
+                .strip_prefix("state_")?
+                .strip_suffix(".sqlite")?
+                .parse::<u32>()
+                .ok()?;
+            e.file_type().ok()?.is_file().then(|| (n, e.path()))
+        })
+        .max_by_key(|p| p.0)
+        .map(|p| p.1)
+}
+
+struct Reader {
+    index: Index,
+    sessions: PathBuf,
+    rows: Vec<Thread>,
+    tails: HashMap<String, Tail>,
+    version: Option<i64>,
+    last_query: Instant,
+    handoff: Option<i64>,
+    pub selection: Selection,
+}
+impl Reader {
+    fn open(home: &Path) -> Option<Self> {
+        Some(Self {
+            index: Index::open(&index_file(home)?)?,
+            sessions: home.join("sessions").canonicalize().ok()?,
+            rows: Vec::new(),
+            tails: HashMap::new(),
+            version: None,
+            last_query: Instant::now(),
+            handoff: None,
+            selection: Selection::default(),
+        })
+    }
+
+    fn update(&mut self, force: bool, running: bool) -> Option<bool> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let expired = self.handoff.is_some_and(|until| until <= now);
+        let mut dirty = force || expired;
+        if dirty
+            || self.version.is_none()
+            || self.last_query.elapsed() >= Duration::from_secs(if running { 2 } else { 3 })
+        {
+            self.last_query = Instant::now();
+            let version = self.index.revision()?;
+            if dirty || self.version != Some(version) {
+                let rows = self.index.directory()?;
+                self.version = Some(version);
+                if rows != self.rows || dirty {
+                    self.rows = rows;
+                    self.choose_tree(force);
+                    dirty = true;
+                }
+            }
+        }
+        for tail in self.tails.values_mut() {
+            if dirty || tail.member.queen || tail.member.state != State::Done {
+                dirty |= tail.refresh();
+            }
+        }
+        Some(dirty)
+    }
+
+    fn choose_tree(&mut self, force: bool) {
+        // Parallel threads update this index every few seconds. Keep a
+        // live camera steady instead of re-opening multi-MiB files on each
+        // reordering. A user selection or an archived thread overrides it.
+        let now = chrono::Utc::now().timestamp_millis();
+        let keep = self.tails.values().find(|t| t.member.queen).filter(|t| {
+            !force
+                && (t.member.state == State::Working
+                    || t.member.resting_until(now).is_some()
+                    || self.handoff.is_some_and(|until| until > now))
+        });
+        let chosen = self
+            .selection
+            .root
+            .as_ref()
+            .or_else(|| keep.map(|t| &t.member.id));
+        let root = self
+            .rows
+            .iter()
+            .find(|r| {
+                r.parent.is_empty()
+                    && Some(&r.id) == chosen
+                    && (self.selection.root.is_some() || r.updated > (now / 1000) - 120)
+            })
+            .or_else(|| {
+                self.selection.root = None;
+                self.rows.iter().find(|r| r.parent.is_empty())
+            });
+        let Some(root) = root else {
+            self.tails.clear();
+            return;
+        };
+        // A bounded BFS prevents corrupt/cyclic edge data from expanding forever.
+        let mut ids = vec![root.id.as_str()];
+        let mut i = 0;
+        while i < ids.len() && ids.len() < 96 {
+            for row in &self.rows {
+                if row.parent == ids[i]
+                    && row.path.starts_with("/root/")
+                    && !ids.contains(&row.id.as_str())
+                {
+                    ids.push(&row.id);
+                    if ids.len() == 96 {
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        self.tails.retain(|id, _| ids.contains(&id.as_str()));
+        for row in self
+            .rows
+            .iter()
+            .filter(|row| ids.contains(&row.id.as_str()))
+        {
+            let need = self.tails.get(&row.id).is_none_or(|t| {
+                t.member.state == State::Offline || (force && t.member.state == State::Unknown)
+            });
+            if need {
+                self.tails.insert(
+                    row.id.clone(),
+                    Tail::new(row, &self.sessions, row.id == root.id),
+                );
+            }
+        }
+    }
+
+    fn snapshot(&mut self) -> Snapshot {
+        let mut view = Snapshot {
+            online: true,
+            automatic: self.selection.root.is_none(),
+            ..Snapshot::default()
+        };
+        for row in self.rows.iter().filter(|r| r.parent.is_empty()) {
+            if self.tails.contains_key(&row.id) {
+                view.selected = view.choices.len()
+            }
+            let mut name = label(&row.name);
+            if name.is_empty() {
+                name = format!(
+                    "未命名任务 · {}",
+                    &row.id.chars().take(8).collect::<String>()
+                )
+            }
+            view.choices.push(Choice {
+                id: row.id.clone(),
+                name,
+                workers: self.rows.iter().filter(|r| r.parent == row.id).count(),
+            })
+        }
+        for tail in self.tails.values() {
+            view.members.push(tail.member.clone());
+            view.events.extend(tail.events.iter().cloned());
+        }
+        if view
+            .members
+            .iter()
+            .any(|m| m.queen && m.state == State::Offline)
+        {
+            view.online = false;
+        }
+        // Keep the task picker stable while the user is pointing at a row.
+        let selected = view.task().map(|t| t.id.clone());
+        view.choices.sort_by(|a, b| b.id.cmp(&a.id));
+        view.selected = view
+            .choices
+            .iter()
+            .position(|t| Some(&t.id) == selected.as_ref())
+            .unwrap_or(0);
+        view.members
+            .sort_by(|a, b| b.queen.cmp(&a.queen).then(a.id.cmp(&b.id)));
+        view.reconcile(&mut self.selection);
+        let now = chrono::Utc::now().timestamp_millis();
+        self.handoff = [view.current(), view.members.first()]
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.resting_until(now))
+            .max();
+        view
+    }
+}
+
+fn run(home: PathBuf, hwnd: isize, shared: Arc<Shared>, rx: Receiver<Command>) {
+    let mut reader = None;
+    let mut force = true;
+    let mut tick = 0;
+    let mut working = false;
+    let mut missing = 0;
+    loop {
+        let now = chrono::Utc::now().timestamp_millis();
+        let open = shared.panels.load(Ordering::Relaxed) > 0;
+        let mut send = open && now / 1000 != tick;
+        tick = now / 1000;
+        let deadline = shared.deadline.load(Ordering::Relaxed);
+        if deadline != 0 && deadline <= now {
+            let _ =
+                shared
+                    .deadline
+                    .compare_exchange(deadline, 0, Ordering::Relaxed, Ordering::Relaxed);
+            send = true;
+        }
+        if reader.is_none() {
+            reader = Reader::open(&home)
+        }
+        let next = match reader.as_mut().and_then(|r| r.update(force, working)) {
+            Some(dirty) => {
+                missing = 0;
+                dirty
+                    .then(|| reader.as_mut().map(Reader::snapshot))
+                    .flatten()
+            }
+            None => {
+                missing += 1;
+                if missing >= 2 {
+                    reader = None;
+                    Some(Snapshot::default())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(state) = next {
+            working = state.members.iter().any(|m| m.state == State::Working);
+            let mut slot = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if **slot != state {
+                *slot = Arc::new(state);
+                send = true
+            }
+        }
+        if send && !shared.queued.swap(true, Ordering::AcqRel) {
+            // SAFETY: Value-only wakeup to the primary bar. No worker-owned
+            // pointer is sent and the HWND is never dereferenced.
+            if unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut _)),
+                    super::super::HIVE_CHANGED,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            }
+            .is_err()
+            {
+                break;
+            }
+        }
+        force = false;
+        let mut delay: i64 = if open {
+            500
+        } else if working {
+            850
+        } else if reader.is_none() {
+            8000
+        } else {
+            2400
+        };
+        if open {
+            delay = delay.min(1005 - now.rem_euclid(1000))
+        }
+        if deadline > now {
+            delay = delay.min(deadline - now + 5)
+        }
+        match rx.recv_timeout(Duration::from_millis(delay.max(20) as u64)) {
+            Ok(Command::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(cmd) => {
+                force = true;
+                if let Some(r) = reader.as_mut() {
+                    match cmd {
+                        Command::Task(id) => r.selection.root = id,
+                        Command::Follow(root, id) => {
+                            if let Some(id) = id {
+                                r.selection.root = Some(root.clone());
+                                r.selection.pins.insert(root, id);
+                            } else {
+                                r.selection.pins.remove(&root);
+                            }
+                        }
+                        Command::Refresh | Command::Wake => {}
+                    }
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+impl Feed {
+    pub fn fixture(s: Snapshot) -> (Self, Receiver<Command>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                tx,
+                shared: Arc::new(Shared {
+                    state: Mutex::new(Arc::new(s)),
+                    ..Shared::default()
+                }),
+            },
+            rx,
+        )
+    }
+}
+#[cfg(all(test, feature = "motion-lab"))]
+#[test]
+fn reads_this_codex_install_without_exporting_chat_content() -> anyhow::Result<()> {
+    use anyhow::Context;
+    let Some(folder) = env::var_os("MUELLE_HIVE_PREVIEW") else {
+        return Ok(());
+    };
+    let home = PathBuf::from(env::var_os("USERPROFILE").context("profile")?).join(".codex");
+    let t0 = Instant::now();
+    let mut r = Reader::open(&home).context("open Codex index")?;
+    r.update(true, true).context("read Codex")?;
+    let one = r.snapshot();
+    anyhow::ensure!(one.online && !one.members.is_empty() && !one.choices.is_empty());
+    let first = r.tails.values().map(|t| t.bytes).sum::<u64>();
+    let t1 = Instant::now();
+    let mut stable = 0;
+    for _ in 0..50 {
+        if r.update(false, true) == Some(false) {
+            stable += 1
+        }
+    }
+    let t2 = Instant::now();
+    let delta = r.tails.values().map(|t| t.bytes).sum::<u64>() - first;
+    let other = one
+        .choices
+        .iter()
+        .find(|c| c.workers > 0 && c.id != one.members[0].id)
+        .context("thread tree")?;
+    r.selection.root = Some(other.id.clone());
+    r.update(true, true).context("switch tree")?;
+    let view = r.snapshot();
+    anyhow::ensure!(
+        view.members.len() >= 2 && view.members[0].id == other.id && view.members[0].queen
+    );
+    let actual = view
+        .members
+        .iter()
+        .filter(|m| m.state == State::Done)
+        .count();
+    let report = serde_json::json!({"roots":one.choices.len(),"members":view.members.len(),"done":actual,"recent_events":view.events.len(),"first_read_bytes":first,"incremental_50_reads":delta,"unchanged":stable,"first_us":(t1-t0).as_micros(),"fifty_us":(t2-t1).as_micros(),"current":format!("{:?}",one.members[0].state),"timed":one.members[0].start>0});
+    fs::write(
+        PathBuf::from(folder).join("reader.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    anyhow::ensure!(stable > 40 && actual > 0);
+    Ok(())
+}

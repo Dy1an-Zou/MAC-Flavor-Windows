@@ -41,6 +41,7 @@ pub(super) struct HitZones {
     pub(super) triggers: (i32, i32),
     /// AI capsules apart from the island, else empty.
     pub(super) usage: (i32, i32),
+    pub(super) hive: (i32, i32),
     /// The popup under it, with its bottom edge.
     pub(super) panel: (i32, i32),
     pub(super) panel_bottom: i32,
@@ -59,6 +60,7 @@ impl HitZones {
         (in_bar
             && (within(self.triggers)
                 || within(self.usage)
+                || within(self.hive)
                 || within(self.speaker)
                 || within(self.shelf)))
             || (in_panel && within(self.panel))
@@ -260,6 +262,7 @@ pub(super) unsafe extern "system" fn bar_proc(
             }
         }
         MUSIC_FOCUS_LOST => app::menu_bar_music_focus_lost(),
+        super::HIVE_CHANGED => app::menu_bar_hive_changed(),
         TRAY_CHANGED => app::menu_bar_tray_changed(false),
         TRAY_REGISTRY_CHANGED => app::menu_bar_tray_changed(true),
         WM_RBUTTONUP => {
