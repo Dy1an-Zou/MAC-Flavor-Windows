@@ -2,11 +2,15 @@
 
 # 风味MAC · Build from source
 
-**0.1.46-preview.1** · [Windows x64 ZIP](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [Git tag](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.1)
+**0.1.46-preview.2** · [Windows x64 ZIP](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [Git tag](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.2)
 
 要构建这一版，请检出下方标签。日常开发用 `flavor-mac` 分支，`main` 保留上游程序和双语介绍。上游的安装脚本与 WinGet 发布流程面向原版 Muelle。公开预览包只分发三个运行文件、许可和说明。
 
 Check out the tag below for this preview. The `flavor-mac` branch contains the fork. The `main` branch keeps the upstream application and the bilingual tour. Upstream installer and WinGet scripts target the original Muelle. This ZIP ships three runtime files, the license and documentation.
+
+预览版 2 重新编译了 `muelle.exe`，`muelle-settings.exe` 和 `muelle_hook.dll` 与预览版 1 的公开包逐字节一致。下方命令从源码构建全部三个文件。蜂巢的精灵图直接嵌入程序，运行和构建都无需安装 LibreSprite。[美术来源及分层原稿](hive/README.md)
+
+Preview 2 rebuilds `muelle.exe`. The Settings executable and hook DLL are byte-identical to the Preview 1 downloads. The steps below build all three files from source. The program embeds its Hive sprites. Building and running it requires no LibreSprite installation. [Art credits and layered files](hive/README.md)
 
 ## 准备环境 · Prerequisites
 
@@ -19,7 +23,7 @@ Windows x64 · Git · Rust MSVC (`rust-toolchain.toml`) · Visual Studio C++ Bui
 Start in a fresh directory in PowerShell. Build the Settings frontend first so Tauri can embed it in the executable.
 
 ```powershell
-git clone --branch flavormac-0.1.46-preview.1 --depth 1 https://github.com/Dy1an-Zou/Muelle.git Muelle-FlavorMAC
+git clone --branch flavormac-0.1.46-preview.2 --depth 1 https://github.com/Dy1an-Zou/Muelle.git Muelle-FlavorMAC
 Set-Location Muelle-FlavorMAC
 Push-Location apps/settings
 pnpm install --frozen-lockfile
@@ -40,13 +44,13 @@ Copy these three files from Cargo's `release` directory into the same folder. Qu
 
 ## 可选源码补丁 · Optional source patch
 
-已经有上游 0.1.46 的干净检出时，可以用[源码补丁](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-from-v0.1.46.patch)替代上面的克隆步骤。它包含应用改动和测试，不包含介绍页与下载包。把补丁放在源码目录的上一级。请核对基线，先检查可否应用，再应用一次。请勿对风味MAC 分支重复打补丁。
+已经有上游 0.1.46 的干净检出时，可以用[源码补丁](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-from-v0.1.46.patch)替代上面的克隆步骤。它包含应用改动和测试，不包含介绍页与下载包。把补丁放在源码目录的上一级。请核对基线，先检查可否应用，再应用一次。请勿对风味MAC 分支重复打补丁。
 
-If you already have a clean checkout of upstream 0.1.46, you can use the [source patch](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-from-v0.1.46.patch) instead of cloning the tag. It includes application changes and tests. The tour and binaries are separate. Save the patch one directory above the checkout. Run the commands below from the checkout root. Skip this step on the FlavorMAC branch.
+If you already have a clean checkout of upstream 0.1.46, you can use the [source patch](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-from-v0.1.46.patch) instead of cloning the tag. It includes application changes and tests. The tour and binaries are separate. Save the patch one directory above the checkout. Run the commands below from the checkout root. Skip this step on the FlavorMAC branch.
 
 ```powershell
 if ((git rev-parse HEAD) -ne "163475836f1905cfc0cbb725d06813cb2a1b46d6" -or (git status --porcelain)) { throw "Expected a clean upstream v0.1.46 checkout" }
-$patch = "..\Muelle-FlavorMAC-0.1.46-preview.1-from-v0.1.46.patch"
+$patch = "..\Muelle-FlavorMAC-0.1.46-preview.2-from-v0.1.46.patch"
 git apply --check $patch
 if ($LASTEXITCODE -eq 0) { git apply $patch }
 ```

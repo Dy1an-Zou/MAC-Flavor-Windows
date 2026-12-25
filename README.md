@@ -6,9 +6,56 @@
 
 我们给 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) 加了点料，取名「风味MAC」。抬头看 AI 余量，低头从程序坞挑刚下载的文件。包装袋上那只猫也会跑到菜单栏上。
 
-**[下载 Windows x64 预览版](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip)** · [更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [发布页和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [风味MAC 源码](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
+**[下载 Windows x64 预览版 2](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [发布页和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [风味MAC 源码](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
 
-> **0.1.46 预览版 1** · 退出 Muelle，完整解压到新目录，运行 `muelle.exe`。这是未签名的社区版。已有用户请先看[更新和回退说明](docs/flavor-mac/CHANGELOG.zh-CN.md)，两版共用偏好设置。`main` 保留上游程序，改版在 `flavor-mac` 分支。
+> **0.1.46 预览版 2** · 退出 Muelle，完整解压到新目录，运行 `muelle.exe`。这是未签名的社区版。已有用户请先看[更新和回退说明](docs/flavor-mac/CHANGELOG.zh-CN.md)，两版共用偏好设置。`main` 保留上游程序，改版在 `flavor-mac` 分支。
+
+## 这包加了蜂蜜
+
+![Now with Codex Hive · 琥珀色蜂巢里，工蜂给戴皇冠的蜂后送信](docs/flavor-mac/hive/codex-hive.png)
+
+**蜂后是 Codex 的主任务，每只工蜂是一个子任务。** 点一只跟着它飞，花田从身后掠过。它飞去找蜂后时，留意它带的是一句话，还是一罐蜂蜜。
+
+<table>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <a href="docs/flavor-mac/hive/bee-mail.png"><img src="docs/flavor-mac/hive/bee-mail.png" width="560" alt="Now with Bee Mail"></a><br>
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
+        <img src="docs/flavor-mac/hive/report.gif" width="560" alt="工蜂飞到蜂后面前汇报，掉头飞回花田">
+      </picture><br>
+      汇报完，掉头接着干。
+    </td>
+    <td width="50%" valign="top" align="center">
+      <a href="docs/flavor-mac/hive/paid-naps.png"><img src="docs/flavor-mac/hive/paid-naps.png" width="560" alt="Now with Paid Naps"></a><br>
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
+        <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="工蜂送出蜂蜜，回到亮着灯的宿舍，盖好被子睡觉">
+      </picture><br>
+      交完活，回宿舍带薪睡觉。
+    </td>
+  </tr>
+</table>
+
+**鼠标停在花田上**，就能看本轮用时、成员状态和最近协作。点左上角换任务，点蜂房或成员换跟拍对象。可以固定面板，也可以重看刚才的汇报。切换视角不会打断任务。
+
+<details>
+<summary>展开看蜂巢面板和任务切换</summary>
+
+<p align="center">
+  <img src="docs/flavor-mac/hive/panel.png" width="646" alt="蜂后和三只工蜂，本轮用时 12 分 30 秒，正在跟拍蓝莓">
+</p>
+<p align="center">
+  <img src="docs/flavor-mac/hive/picker.png" width="646" alt="左上角展开的任务列表可以切换任务，也能恢复自动选择">
+</p>
+
+面板由程序离屏绘制，图里用的是示例任务。上面两段动画用同一套精灵图演示流程，实际飞行时机跟着任务走。
+
+</details>
+
+打开菜单栏和「显示灵动岛」，给小蜜蜂留一点空位。蜂巢只读本机 Codex 索引和会话记录，面板会显示任务名，隐藏消息正文。 [查看预览版 2 的改动和关闭方法](docs/flavor-mac/CHANGELOG.zh-CN.md) · [像素画与分层源文件](docs/flavor-mac/hive/README.md)
+
+**托盘也可以直接整理了。** 在「菜单栏图标」里拖动排序，在「已收纳」和「菜单栏」之间来回拖。右键打开应用自己的菜单后，可以接着操作。
 
 ## 看剩余额度，省一道减法
 
@@ -74,5 +121,7 @@
 ---
 
 菜单由 Muelle 离屏绘制，字幕和指针为后期添加。Codex 余量为真实快照，设备名称、电量、音量、时间和文件名均为示例。下载动画放慢了速度，虾条的动作取自设置页。
+
+工蜂的飞行动画来自 Re-Logic 的《泰拉瑞亚》Honey Bee。蜂后、睡姿和三张横幅用 LibreSprite 制作。[美术来源](docs/flavor-mac/hive/README.md)
 
 感谢 [Cristian Olivera](https://github.com/CristianOlivera1) 和 [Muelle 的贡献者们](https://github.com/crafter-station/Muelle/graphs/contributors)。[上游项目](https://github.com/crafter-station/Muelle) · [MIT 许可](LICENSE)
