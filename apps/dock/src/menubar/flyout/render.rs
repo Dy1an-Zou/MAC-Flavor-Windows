@@ -159,6 +159,11 @@ impl Flyout {
         self.ui.press = map(self.ui.press);
         self.ui.hover = map(self.ui.hover);
         self.frame = next;
+        if self.page == Page::Tray
+            && let Some(index) = self.ui.focus
+        {
+            self.frame.reveal(index);
+        }
     }
 }
 impl MenuBar {
@@ -281,6 +286,7 @@ impl MenuBar {
             } else if old_height > 0.
                 && (old_height - popup.frame.h).abs() > 1.
                 && popup.drag.is_none()
+                && popup.ui.tray_drag.is_none()
             {
                 animate(gfx, &group, Motion::Detail, old_height, popup.frame.h)?;
             }

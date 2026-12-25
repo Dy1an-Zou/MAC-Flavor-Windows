@@ -22,6 +22,41 @@ impl Flyout {
         let (x, y) = self.point(x, y);
         self.frame.at(x, y)
     }
+    pub(super) fn begin_press(&mut self, look: Option<&super::Look>, x: f32, y: f32) {
+        self.transient = false;
+        self.switch_to = None;
+        self.ui.focus = None;
+        self.ui.press = self.at(x, y);
+        self.pressed = self.ui.press.and_then(|i| self.frame.hits.get(i)).cloned();
+        if self.tray_context.take().is_some() {
+            // A dismissed app menu can leave its owner in front. The next
+            // click starts a new gesture without taking focus from that app.
+            self.foreground = unsafe { GetForegroundWindow().0 as isize };
+        }
+        self.ui.tray_drag = match self.pressed.as_ref().map(|h| &h.command) {
+            Some(Cmd::Tray(id)) => look
+                .and_then(|look| look.tray.all().iter().find(|v| v.id == *id && v.actionable))
+                .map(|v| super::tray_page::TrayDrag::begin(v, (x, y))),
+            _ => None,
+        };
+        self.drag = self.pressed.clone().filter(|hit| hit.slider.is_some());
+    }
+
+    pub(super) fn finish_press(&mut self, point: Option<(f32, f32)>) -> Option<Cmd> {
+        let down = self.pressed.take();
+        let tray_drag = self.ui.tray_drag.take();
+        self.ui.press = None;
+        let (x, y) = point?;
+        if let Some(mut row) = tray_drag
+            && row.moved((x, y), self.point(x, y))
+        {
+            // A cancelled drop must never fall through to the icon's default action.
+            self.ui.hover = None;
+            return self.frame.tray_drop(&row);
+        }
+        let up = self.frame.hits.get(self.at(x, y)?)?;
+        (down?.command == up.command).then(|| up.command.clone())
+    }
     fn schedule(&mut self, change: Change) {
         let detail = self.detail(change.source());
         self.feedback = None;
@@ -78,12 +113,7 @@ impl MenuBar {
         let Some(f) = &mut self.flyout else {
             return Ok(false);
         };
-        f.transient = false;
-        f.switch_to = None;
-        f.ui.focus = None;
-        f.ui.press = f.at(x, y);
-        f.pressed = f.ui.press.and_then(|i| f.frame.hits.get(i)).cloned();
-        f.drag = f.pressed.clone().filter(|hit| hit.slider.is_some());
+        f.begin_press(self.look.as_ref(), x, y);
         // SAFETY: capture is paired with release_status/drop_status. It is
         // released before opening a system settings target.
         unsafe {
@@ -125,14 +155,8 @@ impl MenuBar {
             }
             return Ok(false);
         }
-        let down = f.pressed.take();
-        f.ui.press = None;
         let drag = f.drag.is_some();
-        let cmd = point
-            .and_then(|(x, y)| f.at(x, y))
-            .and_then(|i| f.frame.hits.get(i))
-            .filter(|up| down.as_ref().is_some_and(|d| d.command == up.command))
-            .map(|h| h.command.clone());
+        let cmd = f.finish_press(point);
         unsafe {
             if GetCapture() == self.hwnd {
                 let _ = ReleaseCapture();
@@ -251,6 +275,24 @@ impl MenuBar {
                 )
                 .map(|()| true);
         }
+        let local = f.point(x, y);
+        if f.page == Page::Tray
+            && (local.0 < 0. || local.0 >= f.frame.w || local.1 < 0. || local.1 >= f.frame.h)
+        {
+            return Ok(false);
+        }
+        if f.page == Page::Tray && f.frame.tray_wheel(local.1, delta) {
+            f.ui.focus = None;
+            f.ui.hover = if let Some(row) = &mut f.ui.tray_drag {
+                // Wheel movement underneath a pressed row is also a drag.
+                row.cursor = Some(local);
+                None
+            } else {
+                f.at(x, y)
+            };
+            self.status_repaint(gfx, false)?;
+            return Ok(true);
+        }
         let was = f.frame.scroll;
         f.frame.scroll = (was - f32::from(delta) / 120. * 42.).clamp(0., f.frame.max_scroll());
         if was != f.frame.scroll {
@@ -272,6 +314,14 @@ impl MenuBar {
         }
         if f.drag.is_some() {
             self.drag_status(gfx, x, false)?;
+            return Ok(true);
+        }
+        let local = f.point(x, y);
+        if let Some(row) = &mut f.ui.tray_drag {
+            if row.moved((x, y), local) {
+                f.ui.hover = None;
+                self.status_repaint(gfx, false)?;
+            }
             return Ok(true);
         }
         let hovered = f.at(x, y);
@@ -314,10 +364,23 @@ impl MenuBar {
         x: f32,
         y: f32,
     ) -> Result<bool> {
-        let Some(f) = &self.flyout else {
+        let Some(f) = &mut self.flyout else {
             return Ok(false);
         };
         if self.panel_exit.is_some() {
+            return Ok(true);
+        }
+        if let Some(row) = &f.ui.tray_drag {
+            // Only a delivered button-up commits. Polling or losing capture
+            // may cancel the drag, never commit it over an unrelated window.
+            if unsafe { GetCapture() } != self.hwnd {
+                self.release_status(gfx, None)?;
+            } else if primary_button_pressed()
+                && let Some(cursor) = row.cursor
+                && f.frame.tray_edge_scroll(cursor)
+            {
+                self.status_repaint(gfx, false)?;
+            }
             return Ok(true);
         }
         if f.drag.is_some() {
@@ -335,7 +398,10 @@ impl MenuBar {
             y >= bar && y < f.y + f.frame.h * f.scale && x >= f.x && x < f.x + f.frame.w * f.scale;
         let foreground = unsafe { GetForegroundWindow().0 as isize };
         if (f.transient && !panel && !inside)
-            || (foreground != 0 && foreground != self.hwnd.0 as isize && foreground != f.foreground)
+            || (foreground != 0
+                && foreground != self.hwnd.0 as isize
+                && foreground != f.foreground
+                && !f.tray_handoff(foreground))
         {
             self.dismiss_island(gfx)?;
         } else if !inside && !panel && f.ui.hover.is_some() {
@@ -360,9 +426,25 @@ impl MenuBar {
                 Ok(())
             };
         }
+        if f.ui.tray_drag.is_some() {
+            if key == 0x1b {
+                self.release_status(gfx, None)?;
+            }
+            return Ok(());
+        }
         let shift = unsafe { GetKeyState(0x10) } < 0;
         let selected = f.ui.focus.and_then(|i| f.frame.hits.get(i)).cloned();
         match key {
+            0x1b if f.tray_tools => return self.status_command(gfx, Cmd::TrayTools),
+            0x21 | 0x22 if !f.frame.panes.is_empty() => f.tray_page_key(key == 0x22),
+            0x25..=0x28
+                if shift && matches!(selected.as_ref().map(|h| &h.command), Some(Cmd::Tray(_))) =>
+            {
+                if let Some(op) = f.tray_key_move(key) {
+                    return self.status_command(gfx, Cmd::Arrange(op));
+                }
+                return Ok(());
+            }
             0x1b if f.confirm.is_some() => return self.status_command(gfx, Cmd::Cancel),
             0x1b | 0x08 if !f.stack.is_empty() => return self.status_command(gfx, Cmd::Back),
             0x1b => return self.dismiss_island(gfx),
@@ -491,16 +573,18 @@ impl MenuBar {
                 }
             }
             Cmd::SyncOverflow => {
+                f.tray_tools = false;
                 if !self.tray.as_ref().is_some_and(|tray| tray.sync_overflow()) {
                     f.feedback = Some(Fault::Temporary);
                 }
             }
-            Cmd::Organize => {
-                f.arrange = !f.arrange;
+            Cmd::TrayTools => {
+                f.tray_tools = !f.tray_tools;
                 f.frame.scroll = 0.;
                 f.motion = Motion::Detail;
             }
             Cmd::Arrange(op) => {
+                f.tray_tools = false;
                 if !self.tray.as_ref().is_some_and(|t| t.arrange(op)) {
                     f.feedback = Some(Fault::Temporary);
                 }

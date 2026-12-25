@@ -6,6 +6,8 @@ mod lab;
 #[cfg(feature = "tray-lab")]
 #[path = "tray_lab.rs"]
 mod tray_lab;
+#[path = "tray_tests.rs"]
+mod tray_tests;
 use super::super::{AccessoryReading, MenuBarWidgets, Status, Volume};
 use super::*;
 use crate::gfx::menu_canvas::{Rect, preview};

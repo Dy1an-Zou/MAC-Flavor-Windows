@@ -92,52 +92,77 @@ pub enum Gesture {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrange {
-    Pin(u64),
-    Hide(u64),
-    Move(u64, i8),
+    /// The anchor is a stable icon ID, never an index into a stale provider list.
+    Place {
+        id: u64,
+        from_bar: bool,
+        to_bar: bool,
+        at: Slot,
+    },
     Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Before(u64),
+    After(u64),
+    Empty,
 }
 
 impl Arrange {
     fn change(self, layout: &mut muelle_config::TrayLayout, active: &[Icon]) {
-        match self {
-            Self::Reset => *layout = Default::default(),
-            Self::Pin(id) | Self::Hide(id) => {
-                if !active.iter().any(|v| v.id == id && v.actionable) {
-                    return;
-                }
-                let key = id.to_string();
-                layout.hidden.retain(|n| n != &key);
-                layout.pinned.retain(|n| n != &key);
-                if matches!(self, Self::Pin(_)) {
-                    layout.pinned.insert(0, key);
-                } else {
-                    layout.hidden.insert(0, key);
-                }
-            }
-            Self::Move(id, by) => {
-                let mut order = active
+        let Self::Place {
+            id,
+            from_bar,
+            to_bar,
+            at,
+        } = self
+        else {
+            *layout = Default::default();
+            return;
+        };
+        let Some(src) = active
+            .iter()
+            .position(|v| v.id == id && v.actionable && v.on_bar == from_bar)
+        else {
+            return;
+        };
+        let mut order: Vec<_> = active.iter().map(|v| v.id.to_string()).collect();
+        let key = order.remove(src);
+        // Validate both ends against the same worker snapshot. A program can
+        // disappear, or move groups, between mouse-down and the config write.
+        let dest = match at {
+            Slot::Before(anchor) | Slot::After(anchor) => {
+                let Some(index) = active
                     .iter()
-                    .map(|icon| icon.id.to_string())
-                    .collect::<Vec<_>>();
-                let Some(index) = active.iter().position(|v| v.id == id) else {
+                    .position(|v| v.id == anchor && v.on_bar == to_bar && v.id != id)
+                else {
                     return;
                 };
-                let next = index
-                    .saturating_add_signed(isize::from(by))
-                    .min(order.len() - 1);
-                order.swap(index, next);
-                // Preserve relative preferences for temporarily disconnected icons.
-                let missing = layout
-                    .order
-                    .iter()
-                    .filter(|n| !order.contains(n))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                order.extend(missing);
-                layout.order = order;
+                index - usize::from(src < index) + usize::from(matches!(at, Slot::After(_)))
+            }
+            Slot::Empty if !active.iter().any(|v| v.on_bar == to_bar) => order.len(),
+            Slot::Empty => return,
+        };
+        if from_bar != to_bar {
+            layout.hidden.retain(|n| n != &key);
+            layout.pinned.retain(|n| n != &key);
+            if to_bar {
+                layout.pinned.insert(0, key.clone());
+            } else {
+                layout.hidden.insert(0, key.clone());
             }
         }
+        order.insert(dest, key);
+        // Keep preferences for programs that are currently closed.
+        let missing = layout
+            .order
+            .iter()
+            .filter(|n| !order.contains(n))
+            .cloned()
+            .collect::<Vec<_>>();
+        order.extend(missing);
+        layout.order = order;
         layout.normalize();
     }
 }
@@ -606,15 +631,124 @@ mod tests {
         ]);
         assert_eq!(data.icons()[0].plate, [true, false]);
         let mut prefs = muelle_config::TrayLayout::default();
-        Arrange::Pin(123).change(&mut prefs, data.all());
-        assert!(prefs.pinned.is_empty());
-        Arrange::Hide(big).change(&mut prefs, data.all());
+        Arrange::Place {
+            id: 123,
+            from_bar: false,
+            to_bar: true,
+            at: Slot::After(big),
+        }
+        .change(&mut prefs, data.all());
+        assert_eq!(prefs, muelle_config::TrayLayout::default());
+        Arrange::Place {
+            id: big,
+            from_bar: true,
+            to_bar: false,
+            at: Slot::After(123),
+        }
+        .change(&mut prefs, data.all());
         assert_eq!(prefs.hidden, [big.to_string()]);
-        Arrange::Pin(big).change(&mut prefs, data.all());
+        assert_eq!(prefs.order, ["123".into(), big.to_string()]);
+        let mut unpinned = data.all().to_vec();
+        unpinned[0].on_bar = false;
+        Arrange::Place {
+            id: big,
+            from_bar: false,
+            to_bar: true,
+            at: Slot::Empty,
+        }
+        .change(&mut prefs, &unpinned);
         assert!(prefs.hidden.is_empty());
         assert_eq!(prefs.pinned, [big.to_string()]);
-        Arrange::Move(big, 1).change(&mut prefs, data.all());
-        assert_eq!(prefs.order, ["123".into(), big.to_string()]);
+    }
+    #[test]
+    fn drop_is_atomic_across_groups_and_retains_closed_apps_when_serialized() {
+        let art = Arc::new(IconImage {
+            width: 1,
+            height: 1,
+            bgra: vec![18, 33, 90, 255],
+        });
+        let ids = [1, 5, u64::MAX, 3, 8, 4];
+        let data = Snapshot::sample(
+            ids.into_iter()
+                .map(|id| {
+                    (
+                        id,
+                        "same".to_string(),
+                        art.clone(),
+                        matches!(id, 5 | 8),
+                        true,
+                    )
+                })
+                .collect(),
+        );
+        let mut layout = muelle_config::TrayLayout {
+            pinned: vec!["5".into()],
+            hidden: vec![u64::MAX.to_string()],
+            order: vec!["1".into(), "91".into(), "92".into()],
+        };
+        let op = Arrange::Place {
+            id: u64::MAX,
+            from_bar: false,
+            to_bar: true,
+            at: Slot::Before(8),
+        };
+        op.change(&mut layout, data.all());
+        let bytes = serde_json::to_vec(&layout).unwrap();
+        let layout: muelle_config::TrayLayout = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(layout.pinned, [u64::MAX.to_string(), "5".into()]);
+        assert!(layout.hidden.is_empty());
+        assert_eq!(
+            layout.order,
+            [1, 5, 3, u64::MAX, 8, 4, 91, 92].map(|v| v.to_string())
+        );
+        for (src, from, to, at) in [
+            (44, false, true, Slot::Before(5)),
+            (1, true, true, Slot::Before(5)),
+            (1, false, true, Slot::Before(80)),
+            (1, false, true, Slot::Before(3)),
+            (1, false, true, Slot::Empty),
+            (1, false, false, Slot::After(1)),
+        ] {
+            let mut copy = layout.clone();
+            Arrange::Place {
+                id: src,
+                from_bar: from,
+                to_bar: to,
+                at,
+            }
+            .change(&mut copy, data.all());
+            assert_eq!(copy, layout);
+        }
+    }
+    #[test]
+    fn reorder_uses_neighbors_in_the_same_group_without_changing_pin_overrides() {
+        let art = Arc::new(IconImage {
+            width: 1,
+            height: 1,
+            bgra: vec![18, 33, 90, 255],
+        });
+        let data = Snapshot::sample(
+            (0..6)
+                .map(|id| (id, "App".to_owned(), art.clone(), id % 2 == 1, true))
+                .collect(),
+        );
+        for (id, to_bar, at, expected) in [
+            (0, false, Slot::After(4), [1, 2, 3, 4, 0, 5]),
+            (5, true, Slot::Before(1), [0, 5, 1, 2, 3, 4]),
+            (5, true, Slot::After(1), [0, 1, 5, 2, 3, 4]),
+            (0, false, Slot::Before(4), [1, 2, 3, 0, 4, 5]),
+        ] {
+            let mut layout = muelle_config::TrayLayout::default();
+            Arrange::Place {
+                id,
+                from_bar: to_bar,
+                to_bar,
+                at,
+            }
+            .change(&mut layout, data.all());
+            assert_eq!(layout.order, expected.map(|n| n.to_string()));
+            assert!(layout.hidden.is_empty() && layout.pinned.is_empty());
+        }
     }
     #[test]
     fn empty_snapshots_do_not_force_menu_bar_redraws() {

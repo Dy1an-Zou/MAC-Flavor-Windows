@@ -124,7 +124,7 @@ enum Command {
     Widgets,
     Tray(u64),
     SyncOverflow,
-    Organize,
+    TrayTools,
     Arrange(crate::tray::Arrange),
     Date(calendar::Navigate),
     Group(String),
@@ -160,7 +160,8 @@ pub(super) struct Flyout {
     count: u32,
     query: search::Query,
     collapsed: Vec<Action>,
-    arrange: bool,
+    tray_tools: bool,
+    tray_context: Option<tray_page::ContextMenu>,
     open_group: Option<String>,
     pending: Option<Change>,
     feedback: Option<Fault>,
@@ -221,7 +222,8 @@ impl Flyout {
             count: 0,
             query: search::Query::default(),
             collapsed: Vec::new(),
-            arrange: false,
+            tray_tools: false,
+            tray_context: None,
             open_group: None,
             stack: Vec::new(),
             pending: None,
@@ -318,6 +320,8 @@ impl Flyout {
             self.bus.data.inbox = None;
             self.open_group = None;
         }
+        self.tray_context = None;
+        self.tray_tools = false;
         self.page = page;
         self.frame.scroll = scroll;
         self.ui = Interaction::default();
@@ -402,16 +406,21 @@ impl MenuBar {
             self.panel_span = super::Span::default();
         }
     }
-    pub(crate) fn accessory_shortcut(
+    pub(crate) fn status_shortcut(
         &mut self,
         gfx: &Gfx,
         op: crate::app::panels::Operation,
+        tray: bool,
     ) -> Result<bool> {
         use crate::app::panels::Operation;
-        let ours = self
-            .flyout
-            .as_ref()
-            .is_some_and(|f| matches!(f.owner, Action::Accessory(_)));
+        let matches_panel = |action| {
+            if tray {
+                action == Action::HiddenIcons
+            } else {
+                matches!(action, Action::Accessory(_))
+            }
+        };
+        let ours = self.flyout.as_ref().is_some_and(|f| matches_panel(f.owner));
         if op == Operation::Visible {
             return Ok(self.visible
                 && ours
@@ -436,11 +445,7 @@ impl MenuBar {
             self.dismiss_island(gfx)?;
             return Ok(true);
         }
-        let Some(&(_, _, action)) = self
-            .zones
-            .iter()
-            .find(|zone| matches!(zone.2, Action::Accessory(_)))
-        else {
+        let Some(&(_, _, action)) = self.zones.iter().find(|zone| matches_panel(zone.2)) else {
             return Ok(false);
         };
         self.show_status(gfx, action, false)
@@ -545,18 +550,24 @@ impl MenuBar {
             && f.page == Page::Tray
             && self.panel_exit.is_none()
         {
+            f.tray_context = None;
             f.feedback = Some(Fault::Temporary);
             self.status_repaint(gfx, true)?;
         }
         Ok(())
     }
     pub fn status_menu_context(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
-        if let Some(f) = &self.flyout
+        if let Some(f) = &mut self.flyout
             && f.page == Page::Tray
             && self.panel_exit.is_none()
             && let Some(Command::Tray(id)) = f.at(x, y).map(|i| &f.frame.hits[i].command)
             && let Some(tray) = &self.tray
         {
+            if f.ui.tray_drag.is_some() {
+                return self.release_status(gfx, None);
+            }
+            f.switch_to = None;
+            f.tray_context = Some(tray_page::ContextMenu::new());
             if !tray.invoke(*id, true) {
                 self.tray_action_failed(gfx)?;
             }

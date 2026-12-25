@@ -61,7 +61,7 @@ impl Flyout {
             Page::Display => self.display(&mut f, look),
             Page::Center => self.center(&mut f, look),
             Page::Search => self.search_page(&mut f),
-            Page::Tray => self.tray_page(&mut f, look),
+            Page::Tray => self.tray_page(&mut f, look, limit),
             Page::Power => self.power(&mut f),
             Page::Accessories => self.accessories_page(&mut f),
             Page::Calendar => self.calendar(&mut f, look),

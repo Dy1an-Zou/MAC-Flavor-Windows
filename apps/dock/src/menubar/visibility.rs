@@ -229,6 +229,9 @@ impl MenuBar {
         {
             // SAFETY: Read-only Escape state; checked only while a popup is open without keyboard focus.
             if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0 {
+                if self.flyout.as_ref().is_some_and(|f| f.tray_popup_open()) {
+                    return Ok(());
+                }
                 return self.dismiss_island(gfx);
             }
         }

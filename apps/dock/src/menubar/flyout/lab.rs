@@ -38,7 +38,7 @@ fn queue() -> Result<Queue> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     Ok(Queue(controller))
 }
-fn hidden(gfx: &Gfx, mut view: Look) -> Result<MenuBar> {
+pub(super) fn hidden(gfx: &Gfx, mut view: Look) -> Result<MenuBar> {
     view.held = None;
     view.panel = None;
     view.widgets.layout.animations = false;
@@ -80,6 +80,44 @@ const CORE: [Action; 4] = [
     Action::Sound,
     Action::QuickSettings,
 ];
+
+#[test]
+fn tray_wheel_move_and_escape_run_on_the_hidden_bar_without_injecting_input() -> Result<()> {
+    let _queue = queue()?;
+    let gfx = Gfx::new()?;
+    let (_, mut v) = super::tray_tests::menu(17, 3, 1.5, 720.);
+    v.scale = 1.5;
+    let mut bar = hidden(&gfx, v)?;
+    assert!(bar.show_status(&gfx, Action::HiddenIcons, false)?);
+    let f = bar.flyout.as_ref().unwrap();
+    let x = f.x + 25. * f.scale;
+    let y = f.y + (f.frame.panes[0].top + 9.) * f.scale;
+    let dest = f.y + (f.frame.panes[1].top + 20.) * f.scale;
+    assert!(bar.status_wheel(&gfx, x, y, -120)?);
+    let f = bar.flyout.as_mut().unwrap();
+    assert_eq!(f.frame.panes[0].offset, 62.);
+    f.begin_press(bar.look.as_ref(), x, y);
+    assert_eq!(f.pressed.as_ref().unwrap().command, Command::Tray(2));
+    assert!(bar.status_move(&gfx, x, dest)?);
+    let f = bar.flyout.as_ref().unwrap();
+    let drag = f.ui.tray_drag.as_ref().unwrap();
+    assert!(matches!(
+        f.frame.tray_drop(drag),
+        Some(Command::Arrange(crate::tray::Arrange::Place {
+            id: 2,
+            to_bar: true,
+            ..
+        }))
+    ));
+    bar.status_key(&gfx, 0x1b)?;
+    let f = bar.flyout.as_ref().unwrap();
+    assert!(f.ui.tray_drag.is_none() && f.pressed.is_none() && f.feedback.is_none());
+    assert_eq!(f.frame.panes[0].offset, 62.);
+    assert!(bar.panel_exit.is_none());
+    bar.status_key(&gfx, 0x1b)?;
+    assert!(bar.flyout.is_none());
+    Ok(())
+}
 
 #[test]
 fn rapid_switching_and_close_are_bound_to_one_hidden_bar() -> Result<()> {

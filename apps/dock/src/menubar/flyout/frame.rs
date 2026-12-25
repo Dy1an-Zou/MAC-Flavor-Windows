@@ -118,6 +118,30 @@ impl Hit {
         Some((((x - track.x) / track.w.max(1.)).clamp(0., 1.) * 100.).round() as u8)
     }
 }
+/// A scrollable part of the tray menu. Its rows and hit targets share
+/// one transform and a clip, independent of the title and the other list.
+pub(super) struct Pane {
+    pub hits: std::ops::Range<usize>,
+    items: std::ops::Range<usize>,
+    pub top: f32,
+    pub height: f32,
+    pub extent: f32,
+    pub offset: f32,
+}
+impl Pane {
+    pub fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+    pub fn max(&self) -> f32 {
+        (self.extent - self.height).max(0.)
+    }
+    pub fn scroll(&mut self, by: f32) -> bool {
+        let old = self.offset;
+        self.offset = (old + by).clamp(0., self.max());
+        old != self.offset
+    }
+}
+
 pub(super) struct Frame {
     pub w: f32,
     pub y: f32,
@@ -126,6 +150,7 @@ pub(super) struct Frame {
     pub palette: Palette,
     pub zh: bool,
     pub hits: Vec<Hit>,
+    pub panes: Vec<Pane>,
     list: Vec<(Rect, Draw)>,
 }
 #[derive(Default)]
@@ -135,6 +160,7 @@ pub(super) struct Interaction {
     pub focus: Option<usize>,
     pub slide: Option<(Slider, u8)>,
     pub separate_thumb: Option<char>,
+    pub tray_drag: Option<super::tray_page::TrayDrag>,
 }
 impl Frame {
     pub fn new(w: f32, zh: bool, palette: Palette) -> Self {
@@ -146,8 +172,24 @@ impl Frame {
             palette,
             zh,
             hits: Vec::new(),
+            panes: Vec::new(),
             list: Vec::with_capacity(96),
         }
+    }
+    pub fn pane(&mut self, limit: f32, offset: f32, body: impl FnOnce(&mut Self)) {
+        let (top, start, first) = (self.y, self.list.len(), self.hits.len());
+        body(self);
+        let extent = self.y - top;
+        let height = extent.min(limit);
+        self.panes.push(Pane {
+            hits: first..self.hits.len(),
+            items: start..self.list.len(),
+            top,
+            height,
+            extent,
+            offset: offset.clamp(0., extent - height),
+        });
+        self.y = top + height;
     }
     pub fn finish(&mut self, limit: f32, scroll: f32) {
         self.y += 8.;
@@ -159,7 +201,15 @@ impl Frame {
     }
     pub fn reveal(&mut self, index: usize) {
         if let Some(hit) = self.hits.get(index) {
-            let r = hit.rect;
+            let mut r = hit.rect;
+            if let Some(p) = self.panes.iter_mut().find(|p| p.hits.contains(&index)) {
+                p.offset = p
+                    .offset
+                    .min(r.y - p.top)
+                    .max(r.y + r.h - p.bottom())
+                    .clamp(0., p.max());
+                r.y -= p.offset;
+            }
             if r.y < self.scroll + 6. {
                 self.scroll = (r.y - 6.).max(0.);
             }
@@ -172,9 +222,17 @@ impl Frame {
         if y < 0. || y >= self.h {
             return None;
         }
-        self.hits
-            .iter()
-            .rposition(|h| h.rect.contains(x, y + self.scroll))
+        let y = y + self.scroll;
+        if let Some(p) = self.panes.iter().find(|p| y >= p.top && y < p.bottom()) {
+            return p
+                .hits
+                .clone()
+                .rev()
+                .find(|i| self.hits[*i].rect.contains(x, y + p.offset));
+        }
+        self.hits.iter().enumerate().rev().find_map(|(i, h)| {
+            (h.rect.contains(x, y) && !self.panes.iter().any(|p| p.hits.contains(&i))).then_some(i)
+        })
     }
     pub fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
         if self.zh { zh } else { en }
@@ -439,6 +497,91 @@ impl Frame {
         let first = items.next()?;
         items.next().is_none().then_some(first)
     }
+    fn paint_items(
+        &self,
+        c: &mut Canvas<'_>,
+        ui: &Interaction,
+        items: &[(Rect, Draw)],
+        offset: f32,
+    ) -> Result<()> {
+        let p = self.palette;
+        for (area, item) in items {
+            let r = Rect {
+                y: area.y - offset,
+                ..*area
+            };
+            if r.y + r.h < -10. || r.y > self.h + 10. {
+                continue;
+            }
+            match item {
+                Draw::Fill(rad, col) => c.round(r, *rad, *col),
+                Draw::Rim(rad, col) => c.shape(r, *rad, *col, if p.strong { 1. } else { 0.75 }),
+                Draw::Edit(field) => c.edit(r, field, p.fg, p.blue, p.press)?,
+                Draw::Text(s, f, col) => c.text(r, s, *f, *col)?,
+                Draw::Image(icon) => c.image(r, icon)?,
+                Draw::Hot(i, rad) => {
+                    if ui.press == Some(*i) {
+                        c.round(r, *rad, p.press);
+                    } else if ui.hover == Some(*i) {
+                        c.round(r, *rad, p.hover);
+                    }
+                    if ui.focus == Some(*i) || p.strong && ui.hover == Some(*i) {
+                        c.shape(r.inset(1.), *rad, p.blue, 1.5);
+                    }
+                }
+                Draw::Slide(key, v, muted) => {
+                    let preview = ui.slide.as_ref().filter(|(k, _)| k == key).map(|(_, v)| *v);
+                    let level = preview.unwrap_or(*v).min(100);
+                    let x = r.x + r.w * f32::from(level) / 100.;
+                    let h = if preview.is_some() { 5. } else { 4. };
+                    let rail = Rect::new(r.x, r.y - h / 2., r.w, h);
+                    c.round(rail, h / 2., p.rail);
+                    c.round(
+                        Rect {
+                            w: x - rail.x,
+                            ..rail
+                        },
+                        h / 2.,
+                        if *muted { p.quiet } else { p.on },
+                    );
+                    let hot = ui
+                        .hover
+                        .or(ui.focus)
+                        .and_then(|i| self.hits.get(i))
+                        .is_some_and(|h| matches!(&h.command,Cmd::Slide(k) if k==key));
+                    let knob = if hot || preview.is_some() { 18. } else { 15. };
+                    let a = Rect::new(x - knob / 2., r.y - knob / 2., knob, knob);
+                    c.round(Rect { y: a.y + 1., ..a }.inset(-0.8), knob, 0x24000000);
+                    c.round(a, knob, if p.strong { p.base } else { 0xffffffff });
+                    c.shape(
+                        a,
+                        knob,
+                        if hot || p.strong { p.on } else { 0x30000000 },
+                        if hot { 1.5 } else { 0.65 },
+                    );
+                }
+                Draw::Switch(g, on) => {
+                    c.round(r, 10., if *on { p.on } else { p.rail });
+                    if ui.separate_thumb == Some(*g) {
+                        continue;
+                    }
+                    let x = r.x + if *on { 16. } else { 2. };
+                    let knob = Rect::new(x, r.y + 2., 16., 16.);
+                    c.round(
+                        Rect {
+                            y: r.y + 2.8,
+                            ..knob
+                        },
+                        8.,
+                        0x23000000,
+                    );
+                    c.round(knob, 8., if p.strong { p.base } else { 0xffffffff });
+                    c.shape(knob, 8., 0x28000000, 0.65);
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn paint(&self, c: &mut Canvas<'_>, ui: &Interaction) -> Result<()> {
         let p = self.palette;
         let bounds = Rect::new(0., 0., self.w, self.h);
@@ -447,80 +590,31 @@ impl Frame {
         }
         let viewport = Rect::new(0., 4., self.w, (self.h - 8.).max(1.));
         c.clip(viewport, |c| {
-            for (area, item) in &self.list {
-                let r = Rect {
-                    y: area.y - self.scroll,
-                    ..*area
-                };
-                if r.y + r.h < -10. || r.y > self.h + 10. {
-                    continue;
+            let mut start = 0;
+            for pane in &self.panes {
+                self.paint_items(c, ui, &self.list[start..pane.items.start], self.scroll)?;
+                let y = pane.top - self.scroll;
+                c.clip(Rect::new(0., y, self.w, pane.height), |c| {
+                    self.paint_items(
+                        c,
+                        ui,
+                        &self.list[pane.items.clone()],
+                        self.scroll + pane.offset,
+                    )
+                })?;
+                if pane.max() > 0. {
+                    let usable = (pane.height - 4.).max(1.);
+                    let h = (usable * pane.height / pane.extent)
+                        .clamp(14., usable.max(14.))
+                        .min(usable);
+                    let top = y + 2. + pane.offset / pane.max() * (usable - h);
+                    c.round(Rect::new(self.w - 7., top, 3., h), 1.5, p.rail);
                 }
-                match item {
-                    Draw::Fill(rad, col) => c.round(r, *rad, *col),
-                    Draw::Rim(rad, col) => c.shape(r, *rad, *col, if p.strong { 1. } else { 0.75 }),
-                    Draw::Edit(field) => c.edit(r, field, p.fg, p.blue, p.press)?,
-                    Draw::Text(s, f, col) => c.text(r, s, *f, *col)?,
-                    Draw::Image(icon) => c.image(r, icon)?,
-                    Draw::Hot(i, rad) => {
-                        if ui.press == Some(*i) {
-                            c.round(r, *rad, p.press);
-                        } else if ui.hover == Some(*i) {
-                            c.round(r, *rad, p.hover);
-                        }
-                        if ui.focus == Some(*i) || p.strong && ui.hover == Some(*i) {
-                            c.shape(r.inset(1.), *rad, p.blue, 1.5);
-                        }
-                    }
-                    Draw::Slide(key, v, muted) => {
-                        let preview = ui.slide.as_ref().filter(|(k, _)| k == key).map(|(_, v)| *v);
-                        let level = preview.unwrap_or(*v).min(100);
-                        let x = r.x + r.w * f32::from(level) / 100.;
-                        let h = if preview.is_some() { 5. } else { 4. };
-                        let rail = Rect::new(r.x, r.y - h / 2., r.w, h);
-                        c.round(rail, h / 2., p.rail);
-                        c.round(
-                            Rect {
-                                w: x - rail.x,
-                                ..rail
-                            },
-                            h / 2.,
-                            if *muted { p.quiet } else { p.on },
-                        );
-                        let hot = ui
-                            .hover
-                            .or(ui.focus)
-                            .and_then(|i| self.hits.get(i))
-                            .is_some_and(|h| matches!(&h.command,Cmd::Slide(k) if k==key));
-                        let knob = if hot || preview.is_some() { 18. } else { 15. };
-                        let a = Rect::new(x - knob / 2., r.y - knob / 2., knob, knob);
-                        c.round(Rect { y: a.y + 1., ..a }.inset(-0.8), knob, 0x24000000);
-                        c.round(a, knob, if p.strong { p.base } else { 0xffffffff });
-                        c.shape(
-                            a,
-                            knob,
-                            if hot || p.strong { p.on } else { 0x30000000 },
-                            if hot { 1.5 } else { 0.65 },
-                        );
-                    }
-                    Draw::Switch(g, on) => {
-                        c.round(r, 10., if *on { p.on } else { p.rail });
-                        if ui.separate_thumb == Some(*g) {
-                            continue;
-                        }
-                        let x = r.x + if *on { 16. } else { 2. };
-                        let knob = Rect::new(x, r.y + 2., 16., 16.);
-                        c.round(
-                            Rect {
-                                y: r.y + 2.8,
-                                ..knob
-                            },
-                            8.,
-                            0x23000000,
-                        );
-                        c.round(knob, 8., if p.strong { p.base } else { 0xffffffff });
-                        c.shape(knob, 8., 0x28000000, 0.65);
-                    }
-                }
+                start = pane.items.end;
+            }
+            self.paint_items(c, ui, &self.list[start..], self.scroll)?;
+            if let Some(drag) = &ui.tray_drag {
+                self.paint_tray_drag(c, drag)?;
             }
             if self.max_scroll() > 0. {
                 let usable = (self.h - 26.).max(1.);

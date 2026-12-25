@@ -122,6 +122,15 @@ impl MenuBar {
             .as_ref()
             .is_some_and(|keyboard| !keyboard.owns_focus())
         {
+            // The native tray menu borrows focus from the dropdown.
+            let foreground = unsafe { GetForegroundWindow().0 as isize };
+            if self
+                .flyout
+                .as_mut()
+                .is_some_and(|f| f.tray_handoff(foreground))
+            {
+                return Ok(());
+            }
             self.dismiss_island(gfx)?;
         }
         Ok(())

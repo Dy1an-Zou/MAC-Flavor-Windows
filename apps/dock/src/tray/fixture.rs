@@ -47,13 +47,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         if action == WM_CONTEXTMENU || action == WM_RBUTTONUP {
             CLICKS.fetch_or(2, Ordering::Relaxed);
             if MENU_PROBE.load(Ordering::Relaxed) {
-                // Electron returns without creating a menu if this fails.
-                if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+                // The foreground-grant regression below deliberately models
+                // Electron. A separate dropdown test runs from a hidden bar,
+                // so also exercise an app which can show a non-activating menu.
+                let granted = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+                let nonactivating = std::env::var_os("MUELLE_TRAY_PROBE_BACKGROUND_MENU").is_some();
+                if !granted && !nonactivating {
                     MENU_STATUS.store(1, Ordering::Release);
                 } else if let Ok(menu) = unsafe { CreatePopupMenu() } {
                     unsafe {
                         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Muelle test menu"));
-                        MENU_STATUS.store(2, Ordering::Release);
+                        MENU_STATUS.store(if granted { 2 } else { 3 }, Ordering::Release);
                         let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, 200, 200, None, hwnd, None);
                         let _ = DestroyMenu(menu);
                     }

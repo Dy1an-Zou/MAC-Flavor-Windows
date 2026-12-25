@@ -44,6 +44,7 @@ pub(crate) fn request(name: &str, op: &str) -> Result<()> {
     let panel = match name {
         "downloads" => 1,
         "accessories" => 2,
+        "tray" => 3,
         _ => bail!("unknown panel"),
     };
     let op = match op {
@@ -112,8 +113,8 @@ impl App {
                 self.open_stack_on(self.input, Role::Folder, &path)?;
                 Ok(self.folder_stack.as_ref().is_some_and(|v| !v.closing()) != active)
             }
-            2 => match self.menubar.as_mut() {
-                Some(bar) => bar.accessory_shortcut(&self.gfx, op),
+            2 | 3 => match self.menubar.as_mut() {
+                Some(bar) => bar.status_shortcut(&self.gfx, op, panel == 3),
                 None => Ok(false),
             },
             _ => Ok(false),
