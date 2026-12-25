@@ -1,6 +1,9 @@
-use super::director::{Frame, Scene, TRIP};
+#[cfg(feature = "motion-lab")]
+use super::director::Frame;
+use super::director::{Scene, TRIP};
 use super::model::{Action, Activity, Choice, Member, Selection, State};
 use super::*;
+#[cfg(feature = "motion-lab")]
 use anyhow::Context;
 
 fn sample() -> Snapshot {
@@ -38,10 +41,11 @@ fn sample() -> Snapshot {
             },
             Choice {
                 id: "5".into(),
-                name: "Muelle · 检查拖放和滚动".into(),
+                name: "MAC-Flavor Windows · 检查拖放和滚动".into(),
                 workers: 2,
             },
-        ],
+        ]
+        .into(),
         automatic: false,
         members,
         focus: 1,
@@ -330,6 +334,8 @@ fn real_hover_bridge_member_click_switch_and_retained_animations() -> Result<()>
     );
     let (u, v) = point(548., 25.);
     bar.click(&gfx, u, v)?;
+    assert!(bar.hive_pinned());
+    bar.dismiss_from_outside(&gfx)?;
     assert!(bar.hive_pinned());
     bar.hover(&gfx, false)?;
     assert_eq!(bar.panel, Some(Island::Hive));

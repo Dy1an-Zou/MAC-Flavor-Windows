@@ -319,7 +319,9 @@ impl Database {
 
     /// Copy only the requested text columns, without exposing statement pointers.
     pub(crate) fn columns<const N: usize>(
-        &self, sql: &str, mut row: impl FnMut([String; N])
+        &self,
+        sql: &str,
+        mut row: impl FnMut([String; N]),
     ) -> Option<()> {
         self.query(sql, |db, statement| {
             row(std::array::from_fn(|i| db.text(statement, i as c_int)));

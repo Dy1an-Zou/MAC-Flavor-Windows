@@ -502,6 +502,23 @@ pub enum Contents {
     Unavailable,
 }
 
+impl Contents {
+    /// Invalidate the rows as soon as the request changes, before dispatch.
+    /// Both click and Enter activate the current rows before the worker replies.
+    pub fn begin(
+        &mut self,
+        current: &mut Option<(Vec<String>, usize)>,
+        wanted: Option<(Vec<String>, usize)>,
+    ) -> bool {
+        if *current == wanted {
+            return false;
+        }
+        *self = Self::Pending;
+        *current = wanted;
+        true
+    }
+}
+
 /// Results gathered separately from the name index.
 pub struct Extras<'a> {
     pub definition: Option<&'a Definition>,
@@ -1063,6 +1080,14 @@ mod tests {
         let rows = with_extras("in:tax", &none, &history, &settings(), None, &found);
         assert_eq!(rows.len(), ROWS);
         assert!(rows.iter().all(|r| r.entry.kind == Kind::File));
+
+        let mut old = Query::parse("in:plan").content_search(true);
+        let mut contents = found;
+        let next = Query::parse("in:planet").content_search(true);
+        assert!(contents.begin(&mut old, next.clone()));
+        let rows = with_extras("in:planet", &none, &history, &settings(), None, &contents);
+        assert!(rows.iter().all(|row| row.entry.kind == Kind::Notice));
+        assert!(!contents.begin(&mut old, next));
     }
 
     fn app(name: &str) -> Entry {

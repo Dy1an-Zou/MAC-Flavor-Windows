@@ -61,7 +61,7 @@ fn face_x(gfx: &Gfx, view: &Companion) -> Result<i32> {
         "missing Xiatiao, {} lit pixels",
         head.len()
     );
-    assert!(head.last().unwrap() - head.first().unwrap() < 60);
+    assert!(head[head.len() - 1] - head[0] < 60);
     Ok(head[head.len() / 2])
 }
 
@@ -96,15 +96,24 @@ fn native_xiatiao_both_walks_reach_the_last_frame_before_a_pose_change() -> Resu
         let mut samples = Vec::new();
         for n in 192..200 {
             let t = n as f32 / 200.;
-            for c in view.playback.paused.as_ref().unwrap() {
+            for c in view
+                .playback
+                .paused
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("animation clocks should be paused"))?
+            {
                 c.SetProgress(t)?;
             }
             assert!((clock.Progress()? - t).abs() < 0.0001);
             assert!(view.waiting_for_animation());
             let x = face_x(&gfx, &view)?;
             assert_eq!(view.x, origin, "walking must not commit its target early");
-            let expected =
-                home as f32 + origin - view.home + (view.destination.unwrap() - origin) * t;
+            let expected = home as f32 + origin - view.home
+                + (view
+                    .destination
+                    .ok_or_else(|| anyhow::anyhow!("missing destination"))?
+                    - origin)
+                    * t;
             anyhow::ensure!(
                 (x as f32 - expected).abs() <= 2.,
                 "t={t} x={x} expected={expected}"
@@ -218,7 +227,12 @@ fn native_xiatiao_never_changes_sides_when_a_module_moves() -> Result<()> {
         view.advance(&gfx)?;
         view.pause()?;
         let progress = |view: &Companion, t| -> Result<()> {
-            for clock in view.playback.paused.as_ref().unwrap() {
+            for clock in view
+                .playback
+                .paused
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("animation clocks should be paused"))?
+            {
                 clock.SetProgress(t)?;
             }
             Ok(())
@@ -417,7 +431,10 @@ fn native_resumed_bar_motion_preserves_position_and_clamps_only_when_needed() ->
         assert_eq!(clock.Progress()?, 0.5);
         view.resume()?;
         assert_eq!(view.script, VecDeque::from([Act::Workout]));
-        let endpoint = view.playback.fit_x(view.destination.unwrap());
+        let endpoint = view.playback.fit_x(
+            view.destination
+                .ok_or_else(|| anyhow::anyhow!("missing destination"))?,
+        );
         view.advance(&gfx)?;
         assert!(
             (view.x - endpoint).abs() < 0.01,

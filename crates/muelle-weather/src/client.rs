@@ -71,9 +71,9 @@ impl Client {
             }))
             .retry(reqwest::retry::never())
             .user_agent(concat!(
-                "Muelle/",
+                "MAC-Flavor-Windows/",
                 env!("CARGO_PKG_VERSION"),
-                " (+https://github.com/crafter-station/Muelle)"
+                " (+https://github.com/Dy1an-Zou/MAC-Flavor-Windows)"
             ))
             .build()
             .map_err(|error| Error::Network(error.without_url()))?;

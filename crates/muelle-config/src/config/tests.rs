@@ -258,7 +258,7 @@ fn xiatiao_is_enabled_by_default_without_replacing_saved_mascot_choices()
 }
 
 #[test]
-fn flavormac_keeps_upstream_updates_opt_in() -> Result<(), serde_json::Error> {
+fn mac_flavor_windows_keeps_updates_opt_in() -> Result<(), serde_json::Error> {
     let fresh = Config::default();
     assert!(!fresh.check_updates && !fresh.auto_update);
     for (check, install) in [(true, true), (true, false), (false, true), (false, false)] {

@@ -62,7 +62,7 @@ pub const STRINGS: Strings = Strings {
     verb: "동사",
     adjective: "형용사",
     adverb: "부사",
-    own_settings: "Muelle 검색 설정",
+    own_settings: "MAC-Flavor Windows 검색 설정",
     own_settings_note: "이 검색창의 환경 설정",
     pages: [
         "디스플레이",

@@ -744,7 +744,7 @@ mod tests {
             result,
         };
         sources.complete(done(Ok(vec![mouse.clone()])));
-        assert!(sources.devices().next().unwrap().charging);
+        assert_eq!(sources.devices().next().map(|d| d.charging), Some(true));
         let now = Instant::now();
         let later = sources.entries[&key].next;
         sources.refresh_power(now);
@@ -755,7 +755,7 @@ mod tests {
         // Asleep: the receiver answers, the mouse does not.
         sources.complete(done(Ok(Vec::new())));
         assert_eq!(sources.devices().next().and_then(|d| d.percent), Some(90));
-        assert!(!sources.devices().next().unwrap().charging);
+        assert_eq!(sources.devices().next().map(|d| d.charging), Some(false));
         // A failed query does not drop it either.
         sources.complete(done(Err(anyhow::anyhow!("timeout"))));
         assert_eq!(sources.devices().count(), 1);

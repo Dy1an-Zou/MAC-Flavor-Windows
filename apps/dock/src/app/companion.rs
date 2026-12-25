@@ -42,6 +42,14 @@ pub(super) struct State {
     paused_at: Option<Instant>,
 }
 
+impl State {
+    fn failed_visit(&mut self, now: Instant) {
+        self.on_bar = false;
+        self.entrance = Entrance::Arrive;
+        self.next_trip = Some(now + TRIP_EVERY);
+    }
+}
+
 /// Between two visits to the menu bar.
 const TRIP_EVERY: Duration = Duration::from_secs(90);
 
@@ -229,14 +237,18 @@ impl App {
                 self.arm_companion(delay);
             }
             Err(error) => {
-                // Not on the bar after all (too little room there): the dock.
                 if self.companion.on_bar {
-                    self.companion.on_bar = false;
-                    self.companion.entrance = Entrance::Arrive;
+                    self.companion.failed_visit(Instant::now());
                     muelle_shell::log::line(&format!("mascota en la barra superior: {error:#}"));
-                    return self.sync_companion();
+                    // Never recurse into the same failed window creation.
+                    if dock_ready {
+                        self.arm_companion(Some(Duration::from_millis(16)));
+                    } else {
+                        self.wake_companion_for_trip();
+                    }
+                } else {
+                    self.companion_failed(&error);
                 }
-                self.companion_failed(&error);
             }
         }
     }
@@ -526,6 +538,20 @@ impl App {
 
 fn companion_motion() -> bool {
     muelle_shell::system::animations_enabled() && !muelle_shell::system::energy_saver_on()
+}
+
+#[cfg(test)]
+#[test]
+fn failed_bar_visit_is_not_immediately_due_again() {
+    let now = Instant::now();
+    let mut state = State {
+        on_bar: true,
+        next_trip: Some(now),
+        ..State::default()
+    };
+    state.failed_visit(now);
+    assert!(!state.on_bar);
+    assert_eq!(state.next_trip, Some(now + TRIP_EVERY));
 }
 
 #[cfg(test)]

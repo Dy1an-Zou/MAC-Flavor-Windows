@@ -114,7 +114,8 @@ impl Action {
         let owner = HWND::default();
         match self {
             Self::Settings { page, point } => {
-                let settings = env::current_exe()?.with_file_name("muelle-settings.exe");
+                let settings =
+                    env::current_exe()?.with_file_name("mac-flavor-windows-settings.exe");
                 let mut command = Command::new(settings);
                 command.arg(format!("--display-point={},{}", point.0, point.1));
                 match page {
@@ -218,7 +219,7 @@ impl Workers {
     fn new() -> Result<Self> {
         let execute = |action| {
             if let Err(error) = start_helper(action) {
-                eprintln!("muelle: operación del shell: {error:#}");
+                eprintln!("MAC-Flavor Windows: operación del shell: {error:#}");
             }
         };
         Ok(Self {
@@ -267,7 +268,7 @@ fn notify_failure(message: &'static str) {
                 MessageBoxW(
                     None,
                     &windows::core::HSTRING::from(message),
-                    windows::core::w!("Muelle"),
+                    windows::core::w!("MAC-Flavor Windows"),
                     MB_OK | MB_ICONWARNING,
                 );
             }

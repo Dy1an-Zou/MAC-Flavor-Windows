@@ -6,7 +6,10 @@ use anyhow::Result;
 use muelle_core::{bounce, frame::DockEdge, layout::Rect, roster::Roster};
 use muelle_shell::{
     launcher, power, status,
-    system::{animations_enabled, monitor_at, set_window_transitions, window_screen},
+    system::{
+        animations_enabled, monitor_at, restore_genie_transitions, suppress_genie_transitions,
+        window_screen,
+    },
     tracker::{self, TrackedWindow},
 };
 use windows::Win32::{
@@ -399,28 +402,30 @@ impl App {
         self.thumbnails.sync(&shown);
     }
 
-    /// Turns off the system's transitions for every tracked window. Windows
-    /// starts its own minimize animation before the dock hears about the
-    /// minimize, and it cannot be cancelled afterwards, so it has to be off in
-    /// advance for the genie to be the only animation. Re-asserted on sync
-    /// because some apps (such as Firefox's `nsWindow`) reset
-    /// `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` during frame or state
-    /// changes (issue #253).
+    /// The shell begins minimizing before its notification arrives. Suppress
+    /// transitions once per window, then reassert on focus and restore only.
     pub(super) fn calm_windows(&mut self) {
         if !self.config.genie || !animations_enabled() {
             stand_in::release();
             crate::minimize_hook::set_enabled(false);
+            self.restore_transitions();
             return;
         }
         crate::minimize_hook::set_enabled(true);
         self.schedule_stand_in();
-        let windows = &self.windows;
-        self.calmed
-            .retain(|hwnd| windows.iter().any(|window| window.hwnd == *hwnd));
-        for window in windows {
-            set_window_transitions(window.hwnd, false);
-            if !self.calmed.contains(&window.hwnd) {
-                self.calmed.push(window.hwnd);
+        let active = self
+            .windows
+            .iter()
+            .map(|window| window.hwnd)
+            .collect::<std::collections::HashSet<_>>();
+        self.calmed.retain(|hwnd| {
+            active.contains(hwnd) || !restore_genie_transitions(*hwnd, std::process::id())
+        });
+        for hwnd in active {
+            if suppress_genie_transitions(hwnd, false) {
+                self.calmed.insert(hwnd);
+            } else {
+                self.calmed.remove(&hwnd);
             }
         }
     }
@@ -468,16 +473,14 @@ impl App {
         {
             return;
         }
-        set_window_transitions(hwnd, false);
-        if !self.calmed.contains(&hwnd) {
-            self.calmed.push(hwnd);
+        if suppress_genie_transitions(hwnd, true) {
+            self.calmed.insert(hwnd);
         }
     }
 
     pub(super) fn restore_transitions(&mut self) {
-        for hwnd in self.calmed.drain(..) {
-            set_window_transitions(hwnd, true);
-        }
+        self.calmed
+            .retain(|hwnd| !restore_genie_transitions(*hwnd, std::process::id()));
     }
 
     /// Brings windows to the front. A minimized one flies out of the dock if
@@ -490,9 +493,9 @@ impl App {
             return None;
         }
         for hwnd in &windows {
-            if self.minimized.contains(hwnd) {
-                set_window_transitions(*hwnd, true);
-                self.calmed.retain(|calmed| calmed != hwnd);
+            if self.minimized.contains(hwnd) && restore_genie_transitions(*hwnd, std::process::id())
+            {
+                self.calmed.remove(hwnd);
             }
         }
         Some(Outside::Activate(windows))
@@ -695,7 +698,7 @@ impl App {
             self.sync_weather();
         }
         if let Err(error) = self.start_following() {
-            eprintln!("muelle: Alt+Tab: {error:#}");
+            eprintln!("MAC-Flavor Windows: Alt+Tab: {error:#}");
         }
         Ok(())
     }

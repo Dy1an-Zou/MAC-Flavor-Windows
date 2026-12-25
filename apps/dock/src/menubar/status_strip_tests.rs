@@ -1,6 +1,7 @@
 //! Off-screen compositor tests. No HWND, input, accounts or provider traffic.
 use super::*;
 use crate::menubar::{AccessoryReading, Status};
+use anyhow::Context as _;
 use muelle_shell::status::{Privacy, TaskbarButtons, Volume};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
@@ -80,17 +81,30 @@ fn status_strip_reuses_only_matching_artwork_and_clock() -> Result<()> {
     let mut slot = None;
     let initial = StatusStrip::prepare(&mut slot, &gfx, fixture(), "09:30:00")?;
     let bell = initial.items[0].0.brush.clone();
-    let time = initial.items[initial.clock_index.unwrap()].0.brush.clone();
+    let time = initial.items[initial.clock_index.context("missing clock")?]
+        .0
+        .brush
+        .clone();
     let original = initial
         .items
         .iter()
         .map(|(label, action)| (*action, label.width, label.height))
         .collect::<Vec<_>>();
     let unchanged = StatusStrip::prepare(&mut slot, &gfx, fixture(), "09:30:00")?;
-    assert!(unchanged.items[unchanged.clock_index.unwrap()].0.brush == time);
+    assert!(
+        unchanged.items[unchanged.clock_index.context("missing clock")?]
+            .0
+            .brush
+            == time
+    );
     let next = StatusStrip::prepare(&mut slot, &gfx, fixture(), "09:30:01")?;
     assert!(next.items[0].0.brush == bell);
-    assert!(next.items[next.clock_index.unwrap()].0.brush != time);
+    assert!(
+        next.items[next.clock_index.context("missing clock")?]
+            .0
+            .brush
+            != time
+    );
     let redrawn = StatusStrip::draw(&gfx, fixture(), "09:30:01")?;
     for ((a, action), (b, other)) in next.items.iter().zip(&redrawn.items) {
         assert_eq!((a.width, a.height, action), (b.width, b.height, other));
@@ -150,7 +164,10 @@ fn status_strip_reuses_only_matching_artwork_and_clock() -> Result<()> {
             .iter()
             .all(|(_, a)| !matches!(a, Action::Clock | Action::Bluetooth))
     );
-    assert_eq!(compact.items.last().unwrap().1, Action::QuickSettings);
+    assert_eq!(
+        compact.items.last().context("missing quick settings")?.1,
+        Action::QuickSettings
+    );
     let next = StatusStrip::prepare(&mut slot, &gfx, key, "12:32")?;
     let fit = next.fit(105., 16., 5., 4.);
     assert!(!fit.collapsed.contains(&Action::QuickSettings));

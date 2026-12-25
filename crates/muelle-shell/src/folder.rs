@@ -563,9 +563,9 @@ mod tests {
     }
 
     #[test]
-    fn downloads_keep_finished_files_and_folders_without_changing_pins() {
+    fn downloads_keep_finished_files_and_folders_without_changing_pins() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("muelle-downloads-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        fs::create_dir(&root)?;
         for name in [
             "one.pdf",
             "two.Part",
@@ -574,11 +574,13 @@ mod tests {
             "x.tmp",
             "x.partial",
         ] {
-            fs::write(root.join(name), b"x").unwrap();
+            fs::write(root.join(name), b"x")?;
         }
-        fs::create_dir(root.join("project.part")).unwrap();
-        let path = root.to_str().unwrap();
-        let items = recent_downloads(path, 15).unwrap();
+        fs::create_dir(root.join("project.part"))?;
+        let path = root
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("non-Unicode test path"))?;
+        let items = recent_downloads(path, 15)?;
         assert_eq!(items.len(), 2);
         assert!(
             items
@@ -586,13 +588,11 @@ mod tests {
                 .any(|e| e.is_folder && e.name == "project.part")
         );
         assert!(items.iter().any(|e| e.name == "one.pdf"));
-        assert_eq!(recent_downloads(path, 1).unwrap(), items[..1]);
-        assert!(recent_downloads(path, 0).unwrap().is_empty());
-        assert_eq!(
-            list_stack(path, FolderSort::DateAdded, 20).unwrap().0.len(),
-            7
-        );
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(recent_downloads(path, 1)?, items[..1]);
+        assert!(recent_downloads(path, 0)?.is_empty());
+        assert_eq!(list_stack(path, FolderSort::DateAdded, 20)?.0.len(), 7);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

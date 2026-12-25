@@ -1,5 +1,5 @@
 //! "Copy diagnostics": what a bug report needs to reproduce a problem, the
-//! Muelle version, Windows build, displays and settings, without the user's
+//! MAC-Flavor Windows version, Windows build, displays and settings, without the user's
 //! location or name. Nothing leaves the computer: the text goes to the
 //! clipboard, and the user decides where to paste it.
 
@@ -142,7 +142,7 @@ fn config_json(redactor: &Redactor) -> String {
 pub(crate) fn report(version: &str) -> String {
     let redactor = Redactor::from_environment();
     format!(
-        "**Muelle:** {version}\n**Windows:** {windows}\n**Displays:**\n{displays}\n\
+        "**MAC-Flavor Windows:** {version}\n**Windows:** {windows}\n**Displays:**\n{displays}\n\
          <details><summary>config.json (location and user name removed)</summary>\n\n\
          ```json\n{config}\n```\n\n</details>\n",
         windows = muelle_shell::system::windows_version(),
@@ -211,13 +211,14 @@ pub async fn import_settings(text: String) -> Result<muelle_config::Config, Stri
         let profile = std::env::var("USERPROFILE").ok();
         let patch = settings_from(&text, profile.as_deref())?;
         let path = muelle_config::default_path();
-        if path.exists() {
-            std::fs::copy(&path, path.with_extension("json.before-import"))
-                .map_err(|_| "backup".to_owned())?;
-        }
-        let config = muelle_config::update_preferences(&path, patch).map_err(|error| {
+        let config = muelle_config::import_preferences(&path, patch).map_err(|error| {
             muelle_shell::log::line(&format!("importar ajustes: {error}"));
-            "invalid".to_owned()
+            match error {
+                muelle_config::ConfigError::EmptyImport => "empty",
+                muelle_config::ConfigError::Parse { .. } => "invalid",
+                _ => "backup",
+            }
+            .to_owned()
         })?;
         muelle_shell::dock_link::notify_config_changed();
         Ok(config)
@@ -293,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_pasted_report_imports_its_settings_without_the_removed_values() -> Result<(), String> {
-        let report = "**Muelle:** 0.1.38\n<details><summary>config.json</summary>\n\n```json\n\
+        let report = "**MAC-Flavor Windows:** 0.1.38\n<details><summary>config.json</summary>\n\n```json\n\
             {\"iconSize\": 64, \"weatherLocation\": \"<removed>\", \
              \"menuBarMusicFolder\": \"%USERPROFILE%\\\\Music\"}\n```\n\n</details>\n";
         let settings = settings_from(report, Some(r"C:\Users\Ana"))?;

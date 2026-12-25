@@ -162,6 +162,20 @@ pub struct Volume {
     pub percent: u8,
 }
 
+fn stepped_level(current: f32, delta: i32) -> u8 {
+    let percent = (current.clamp(0.0, 1.0) * 100.0).round() as i32;
+    percent.saturating_add(delta).clamp(0, 100) as u8
+}
+
+#[test]
+fn wheel_uses_live_level_after_route_and_external_changes() {
+    assert_eq!(stepped_level(0.92, 2), 94);
+    assert_eq!(stepped_level(0.06, 2), 8);
+    assert_eq!(stepped_level(0.30, -2), 28);
+    assert_eq!(stepped_level(0.0, -2), 0);
+    assert_eq!(stepped_level(1.0, 2), 100);
+}
+
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeChanged {
     window: isize,
@@ -172,6 +186,33 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeChanged_Impl {
     fn OnNotify(&self, _data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
         notify(self.window, self.message);
         Ok(())
+    }
+}
+
+/// Lives on the flyout's COM worker, never sends a COM pointer to the UI.
+pub struct EndpointWatch {
+    endpoint: IAudioEndpointVolume,
+    callback: IAudioEndpointVolumeCallback,
+}
+
+impl EndpointWatch {
+    pub fn register(endpoint: &IAudioEndpointVolume, window: isize, message: u32) -> Result<Self> {
+        let callback: IAudioEndpointVolumeCallback = VolumeChanged { window, message }.into();
+        // SAFETY: The callback and endpoint live until they are unregistered below.
+        unsafe {
+            endpoint.RegisterControlChangeNotify(&callback)?;
+        }
+        Ok(Self {
+            endpoint: endpoint.clone(),
+            callback,
+        })
+    }
+}
+
+impl Drop for EndpointWatch {
+    fn drop(&mut self) {
+        // SAFETY: Same COM worker that called register, before apartment teardown.
+        let _ = unsafe { self.endpoint.UnregisterControlChangeNotify(&self.callback) };
     }
 }
 
@@ -302,6 +343,25 @@ impl AudioWatch {
         })
     }
 
+    /// Read and write the same endpoint. A wheel gesture adjusts volume only,
+    /// it never changes the user's mute state or carries a previous level over.
+    pub fn adjust_percent(&mut self, step: impl FnOnce(&str) -> i32) -> Result<Option<u8>> {
+        self.follow_default();
+        let Some((id, endpoint, _)) = &self.endpoint else {
+            return Ok(None);
+        };
+        let delta = step(id);
+        if delta == 0 {
+            return Ok(None);
+        }
+        // SAFETY: The endpoint is retained in this COM apartment throughout.
+        unsafe {
+            let level = stepped_level(endpoint.GetMasterVolumeLevelScalar()?, delta);
+            endpoint.SetMasterVolumeLevelScalar(f32::from(level) / 100.0, std::ptr::null())?;
+            Ok(Some(level))
+        }
+    }
+
     /// Uses the watched default output; the existing callback updates all UI.
     pub fn set_percent(&mut self, percent: u8) -> Result<()> {
         self.follow_default();
@@ -341,10 +401,15 @@ impl AudioWatch {
                 return;
             };
             let Ok(raw) = device.GetId() else {
+                self.unbind();
                 return;
             };
             let id = raw.to_string().unwrap_or_default();
             CoTaskMemFree(Some(raw.0.cast()));
+            if id.is_empty() {
+                self.unbind();
+                return;
+            }
             if self
                 .endpoint
                 .as_ref()

@@ -33,6 +33,7 @@ pub(super) const HEIGHT: f32 = panel::HEIGHT;
 #[derive(Default)]
 pub(super) struct Hive {
     feed: Option<Feed>,
+    visible: Option<watch::Visible>,
     pub(super) span: Span,
     art: Option<Art>,
     stage: Option<Stage>,
@@ -57,7 +58,12 @@ impl Hive {
             self.feed = Feed::start(hwnd.0 as isize)
         }
     }
-    pub(super) fn visible(&self, shown: bool) {
+    pub(super) fn visible(&mut self, shown: bool) {
+        if !shown || self.stage.is_none() || self.span.width() <= 0. {
+            self.visible = None;
+        } else if self.visible.is_none() {
+            self.visible = self.feed.as_ref().map(Feed::show);
+        }
         if let Some(stage) = &self.stage {
             let _ = stage.root.SetIsVisible(shown);
         }
@@ -68,7 +74,7 @@ impl Hive {
         };
         let now = chrono::Utc::now().timestamp_millis();
         let frame = self.director.frame(&s, now, self.motion);
-        let changed = stage.update(gfx, art, frame)?;
+        stage.update(gfx, art, frame)?;
         if !self.logged && s.online && self.span.width() > 0. {
             muelle_shell::log::line(&format!(
                 "Codex hive: connected, {} tasks, {} members, {}px, motion={}",
@@ -80,8 +86,7 @@ impl Hive {
             self.logged = true;
         }
         let deadline = self.director.deadline();
-        if changed
-            && deadline > now
+        if deadline > now
             && deadline != self.last_wake
             && let Some(feed) = &self.feed
         {
@@ -127,6 +132,13 @@ fn placement(room: Span, mut used: [Span; 3], width: f32, gap: f32) -> Option<Sp
     found
 }
 impl MenuBar {
+    pub fn dismiss_from_outside(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.hive_pinned() {
+            return Ok(());
+        }
+        self.dismiss_island(gfx)
+    }
+
     pub(super) fn hive_pinned(&self) -> bool {
         self.panel == Some(Island::Hive) && self.hive.board.as_ref().is_some_and(|p| p.pinned)
     }
@@ -146,16 +158,21 @@ impl MenuBar {
             h.board = None;
             h.opened = None
         }
-        let Some(feed) = &h.feed else { return Ok(()) };
+        let Some(feed) = h.feed.clone() else {
+            h.visible = None;
+            return Ok(());
+        };
         let px = |v: f32| (v * look.scale).round();
         let pill_height = px(23.).min(height - px(2.));
         if pill_height <= 0. {
+            h.visible = None;
             return Ok(());
         }
         let pill_width = (pill_height * 140. / 23.).round();
         let used = [self.triggers_span, self.usage_span, self.shelf_span];
         let Some(span) = placement(room, used, pill_width, px(6.)) else {
             h.stage = None;
+            h.visible = None;
             h.opened = None;
             h.board = None;
             return Ok(());
@@ -181,6 +198,7 @@ impl MenuBar {
             bounds: (span.left, 0., span.right, height),
             action: IslandAction::Toggle(Island::Hive),
         });
+        h.visible(self.visible && (!self.auto_hide || self.revealed || self.hide_until.is_some()));
         let state = feed.snapshot();
         if look.panel != Some(Island::Hive) {
             return h.sync(gfx, state, false);

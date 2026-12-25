@@ -62,7 +62,7 @@ pub const STRINGS: Strings = Strings {
     verb: "Verb",
     adjective: "Adjektiv",
     adverb: "Adverb",
-    own_settings: "Muelle-Sucheinstellungen",
+    own_settings: "MAC-Flavor Windows-Sucheinstellungen",
     own_settings_note: "Einstellungen für dieses Suchfenster",
     pages: [
         "Anzeige",

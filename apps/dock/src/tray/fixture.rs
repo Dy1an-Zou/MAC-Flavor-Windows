@@ -300,7 +300,10 @@ fn run_fixture(with_guid: bool, hidden_only: bool) -> anyhow::Result<()> {
             "could not publish the temporary icon"
         );
         let records = registry::records();
-        let entry = records.iter().find(|r| r.id == id).unwrap();
+        let entry = records
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| anyhow::anyhow!("temporary tray icon was not registered"))?;
         eprintln!(
             "MUELLE_PROBE live={} tooltip={} order={:?} promoted={:?}",
             registry::location(entry, &registry::owners(&records)).is_some(),

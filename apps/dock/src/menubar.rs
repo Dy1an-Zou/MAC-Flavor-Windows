@@ -974,10 +974,8 @@ pub struct MenuBar {
     suppress_seek_release: bool,
     pending_volume: Option<u8>,
     volume_target: Option<u8>,
-    /// What the wheel has not yet turned into a whole percent, and the last
-    /// level it set.
-    wheel_remainder: f32,
-    wheel_level: Option<(Instant, u8)>,
+    /// Fractional touchpad motion belongs to one output, never its volume.
+    wheel: controls::Wheel,
     /// The last movement of a touchpad over the volume.
     touchpad_at: Option<Instant>,
     volume_controls: Option<VolumeControls>,
@@ -1082,6 +1080,7 @@ pub enum IslandSection {
 #[derive(Clone, Copy)]
 pub enum StatusEvent {
     Changed,
+    Microphone,
     Hover,
     Refresh,
     Blur,
@@ -1108,6 +1107,7 @@ pub enum MirrorEvent {
     VolumeFlush,
     ProgressTick,
     Dismiss,
+    OutsideClick,
     /// The secondary display's DPI changed; refresh this copy at its new scale.
     DpiChanged,
 }

@@ -7,6 +7,7 @@
 #[path = "scene/material_tests.rs"]
 mod material_tests;
 
+#[path = "scene/download.rs"]
 mod download;
 
 use std::{cell::Cell, rc::Rc};
@@ -1361,7 +1362,13 @@ mod attention_tests {
             fraction: 0.4,
         };
         scene.set_download(&gfx, Some((0, downloading)))?;
-        let dial = scene.download.as_ref().unwrap().1.visual.clone();
+        let dial = scene
+            .download
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing download indicator"))?
+            .1
+            .visual
+            .clone();
         scene.set_progress(&gfx, [Some(downloading), None].into_iter())?;
         let visual = scene.progress[0]
             .as_ref()
@@ -1382,7 +1389,15 @@ mod attention_tests {
             fraction: 0.7,
         };
         scene.set_download(&gfx, Some((0, paused)))?;
-        assert!(scene.download.as_ref().unwrap().1.visual == dial);
+        assert!(
+            scene
+                .download
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("missing download indicator"))?
+                .1
+                .visual
+                == dial
+        );
         scene.set_progress(&gfx, [Some(paused), None].into_iter())?;
         let bar = scene.progress[0]
             .as_ref()

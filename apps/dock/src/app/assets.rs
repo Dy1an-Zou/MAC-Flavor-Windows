@@ -109,7 +109,9 @@ impl App {
                         entry.members.len(),
                         crate::scene::Theme::new(look).group_style(),
                     )
-                    .inspect_err(|error| eprintln!("muelle: icono del grupo `{id}`: {error:#}"))
+                    .inspect_err(|error| {
+                        eprintln!("MAC-Flavor Windows: icono del grupo `{id}`: {error:#}")
+                    })
                     .ok()
                     .or_else(|| self.placeholder.clone());
                 let names: Vec<String> = entry
@@ -125,7 +127,9 @@ impl App {
                 let label = self
                     .gfx
                     .label_brush(&label_text, scale, light, edge)
-                    .inspect_err(|error| eprintln!("muelle: etiqueta del grupo `{id}`: {error:#}"))
+                    .inspect_err(|error| {
+                        eprintln!("MAC-Flavor Windows: etiqueta del grupo `{id}`: {error:#}")
+                    })
                     .ok();
                 self.assets.insert(
                     id.clone(),
@@ -224,7 +228,9 @@ impl App {
                         let tiled = tiled_icon(&self.config, id, image, glyph, side);
                         self.gfx
                             .icon_brush(tiled.as_ref().unwrap_or(image), side)
-                            .inspect_err(|error| eprintln!("muelle: icono de `{id}`: {error:#}"))
+                            .inspect_err(|error| {
+                                eprintln!("MAC-Flavor Windows: icono de `{id}`: {error:#}")
+                            })
                             .ok()
                     })
                     .or_else(|| self.placeholder.clone())
@@ -234,7 +240,9 @@ impl App {
                 let label = self
                     .gfx
                     .label_brush(&name, scale, light, edge)
-                    .inspect_err(|error| eprintln!("muelle: etiqueta de `{id}`: {error:#}"))
+                    .inspect_err(|error| {
+                        eprintln!("MAC-Flavor Windows: etiqueta de `{id}`: {error:#}")
+                    })
                     .ok();
                 (label, name)
             });

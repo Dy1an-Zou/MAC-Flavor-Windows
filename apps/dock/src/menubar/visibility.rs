@@ -431,7 +431,8 @@ impl MenuBar {
     }
 
     fn update_island_hover(&mut self, x: f32, y: f32) -> Result<()> {
-        if self.hive_pinned() || !self.widgets.island_hover_expand
+        if self.hive_pinned()
+            || !self.widgets.island_hover_expand
             || self.panel.is_some_and(Island::hangs_from_icon)
             || self.holds_notice()
         {
@@ -721,6 +722,25 @@ impl MenuBar {
     }
 
     /// Positions the window and reserves (or frees) its strip of the screen.
+    pub(super) fn any_bar_shown(&self) -> bool {
+        self.shown() || self.mirrors.iter().any(Self::shown)
+    }
+
+    /// Only the primary owns samplers. Lending one to a hidden mirror
+    /// must never pause the other displays' readings.
+    pub(crate) fn sync_shared_readers(&mut self) {
+        if self.mirror.is_some() {
+            return;
+        }
+        let shown = self.any_bar_shown();
+        if let Some(monitor) = &self.accessories {
+            monitor.set_visible(shown);
+        }
+        self.sync_monitor(shown);
+        let has_input = self.look.as_ref().is_some_and(|look| look.input.is_some());
+        self.sync_input_timer(shown, has_input);
+    }
+
     pub(super) fn place(&mut self) -> Result<()> {
         self.sync_progress_watch();
         self.sync_music_meter();
@@ -735,14 +755,8 @@ impl MenuBar {
             self.exit_animation = None;
         }
         let on_screen = self.visible && (!hidden || self.hide_until.is_some());
-        if let Some(monitor) = &self.accessories {
-            monitor.set_visible(on_screen && !hidden);
-        }
-        let bar_shown = self.visible && !hidden;
         self.hive.visible(on_screen);
-        self.sync_monitor(bar_shown);
-        let has_input = self.look.as_ref().is_some_and(|look| look.input.is_some());
-        self.sync_input_timer(bar_shown, has_input);
+        self.sync_shared_readers();
         if !on_screen {
             // Keep the hidden tree transparent. Restoring opacity here races
             // HWND hiding and flashes its last opaque frame on the next show.

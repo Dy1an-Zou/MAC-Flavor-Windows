@@ -247,9 +247,9 @@ impl MenuBar {
         if !(on_icon || on_player) {
             return Ok(false);
         }
-        let Some(volume) = self.status.volume else {
+        if self.status.volume.is_none() {
             return Ok(false);
-        };
+        }
         // The wheel gives transient feedback without activating the bar.
         if on_icon && self.held != Some(Action::Sound) {
             self.show_status(gfx, Action::Sound, false)?;
@@ -260,22 +260,10 @@ impl MenuBar {
         } else {
             delta
         };
-        let change = wheel_percent(&mut self.wheel_remainder, delta);
-        if change == 0 {
-            return Ok(true);
-        }
-        // Count on from the last step: the system's notice may still be on its way.
-        let now = Instant::now();
-        let from = self
-            .wheel_level
-            .filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_millis(600))
-            .map_or(volume.percent, |(_, level)| level);
-        let level = (i32::from(from) + change).clamp(0, 100) as u8;
-        self.wheel_level = Some((now, level));
-        if let Some(audio) = &mut self.audio {
-            audio.set_percent(level)?;
-        }
-        if let Some(controls) = &mut self.volume_controls {
+        if let Some(audio) = &mut self.audio
+            && let Some(level) = audio.adjust_percent(|id| self.wheel.step(id, delta))?
+            && let Some(controls) = &mut self.volume_controls
+        {
             controls.paint(gfx, level)?;
         }
         Ok(true)
@@ -631,6 +619,23 @@ pub(super) fn primary_button_pressed() -> bool {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Wheel {
+    endpoint: String,
+    remainder: f32,
+}
+
+impl Wheel {
+    fn step(&mut self, id: &str, delta: i16) -> i32 {
+        if self.endpoint != id {
+            self.endpoint.clear();
+            self.endpoint.push_str(id);
+            self.remainder = 0.0;
+        }
+        wheel_percent(&mut self.remainder, delta)
+    }
+}
+
 /// Whole percents for a wheel movement, two per notch. Touchpads send small
 /// fractions of a notch, which add up in `remainder`.
 fn wheel_percent(remainder: &mut f32, delta: i16) -> i32 {
@@ -796,6 +801,15 @@ mod library_scroll_tests {
         assert!(from_touchpad(&mut seen, later(10), -34));
         assert!(from_touchpad(&mut seen, later(20), -120));
         assert!(!from_touchpad(&mut seen, later(900), -120));
+    }
+
+    #[test]
+    fn wheel_remainder_is_not_carried_to_new_output() {
+        let mut wheel = Wheel::default();
+        assert_eq!(wheel.step("speakers", 45), 0);
+        assert_eq!(wheel.step("headphones", 30), 0);
+        assert_eq!(wheel.step("headphones", 30), 1);
+        assert_eq!(wheel.step("speakers", 120), 2);
     }
 
     #[test]

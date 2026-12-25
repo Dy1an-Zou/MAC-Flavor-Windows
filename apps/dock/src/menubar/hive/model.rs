@@ -163,7 +163,7 @@ pub(super) struct Choice {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub online: bool,
-    pub choices: Vec<Choice>,
+    pub choices: std::sync::Arc<[Choice]>,
     pub selected: usize,
     pub automatic: bool,
     pub members: Vec<Member>,

@@ -811,12 +811,27 @@ impl MenuBar {
         }
         // The shelf's capsule beside the island, and its popup.
         self.draw_shelf(gfx, look, &layers, width, height, left_end, right)?;
-        self.draw_hive(gfx, look, &layers, width, height, Span { left: left_end + px(8.), right })?;
+        self.draw_hive(
+            gfx,
+            look,
+            &layers,
+            width,
+            height,
+            Span {
+                left: left_end + px(8.),
+                right,
+            },
+        )?;
         self.walk_span = walk_gap(
             self.walk_span,
             left_end,
             right,
-            [self.triggers_span, self.usage_span, self.shelf_span, self.hive.span],
+            [
+                self.triggers_span,
+                self.usage_span,
+                self.shelf_span,
+                self.hive.span,
+            ],
             px(16.0),
             px(120.0),
         );
@@ -1237,7 +1252,9 @@ impl MenuBar {
             let (left, right) = match kind {
                 Island::Music => (span.left, divider.unwrap_or(span.right)),
                 Island::Usage => (divider.unwrap_or(span.left), span.right),
-                Island::Status | Island::Notice | Island::Shelf | Island::Hive => (span.left, span.right),
+                Island::Status | Island::Notice | Island::Shelf | Island::Hive => {
+                    (span.left, span.right)
+                }
             };
             self.island_hits.push(IslandHit {
                 bounds: (left, 0.0, right, bar_height),

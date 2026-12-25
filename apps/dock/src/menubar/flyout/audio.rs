@@ -48,6 +48,7 @@ pub(super) struct Audio {
     pub input: Option<Level>,
     pub sessions: Option<Vec<Session>>,
     pub spatial: bool,
+    pub poll_input: bool,
 }
 fn percent(v: f32) -> u8 {
     (v.clamp(0., 1.) * 100.).round() as u8
@@ -131,8 +132,30 @@ fn with_sessions(
     }
     Ok(())
 }
+pub(super) struct InputWatch {
+    pub hwnd: isize,
+    pub binding: Option<(String, muelle_shell::status::EndpointWatch)>,
+}
+
+impl InputWatch {
+    fn bind(&mut self, id: &str, endpoint: &IAudioEndpointVolume) -> bool {
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|(current, _)| current == id)
+        {
+            return true;
+        }
+        self.binding =
+            muelle_shell::status::EndpointWatch::register(endpoint, self.hwnd, super::MIC_CHANGED)
+                .ok()
+                .map(|watch| (id.to_owned(), watch));
+        self.binding.is_some()
+    }
+}
+
 impl Audio {
-    pub fn read(mixer: bool) -> Result<Self> {
+    pub fn read(mixer: bool, watch: &mut InputWatch) -> Result<Self> {
         let e = enumerator()?;
         let mut data = Self {
             outputs: audio_devices::try_devices(Flow::Output)?,
@@ -143,13 +166,24 @@ impl Audio {
         unsafe {
             if let Some(mic) = data.inputs.iter().find(|d| d.default)
                 && let Ok(input) = input_device(&e, &mic.id)
-                && let (Ok(value), Ok(muted)) =
-                    (input.GetMasterVolumeLevelScalar(), input.GetMute())
             {
-                data.input = Some(Level {
-                    percent: percent(value),
-                    muted: muted.as_bool(),
-                });
+                // Listen first, then take the initial reading so there is no
+                // gap between the snapshot and the first notification.
+                data.poll_input = !watch.bind(&mic.id, &input);
+                if let (Ok(value), Ok(muted)) =
+                    (input.GetMasterVolumeLevelScalar(), input.GetMute())
+                {
+                    data.input = Some(Level {
+                        percent: percent(value),
+                        muted: muted.as_bool(),
+                    });
+                } else {
+                    watch.binding = None;
+                    data.poll_input = true;
+                }
+            } else {
+                watch.binding = None;
+                data.poll_input = data.inputs.iter().any(|device| device.default);
             }
             if let Ok(output) = e.GetDefaultAudioEndpoint(eRender, eConsole) {
                 data.spatial = output
@@ -215,8 +249,12 @@ impl Audio {
                     if let Change::Input(_, v) = change {
                         mic.SetMasterVolumeLevelScalar(scalar(*v), std::ptr::null())?;
                     }
-                    if let Change::InputMute(_, v) = change {
-                        mic.SetMute(*v, std::ptr::null())?;
+                    // Preserve the explicit action shown when the user clicked.
+                    // An external mute during the transfer must not turn the mic on.
+                    if let Change::InputMute(_, desired) = change
+                        && mic.GetMute()?.as_bool() != *desired
+                    {
+                        mic.SetMute(*desired, std::ptr::null())?;
                     }
                 }
                 Change::Session(id, _) | Change::SessionMute(id, _) => {

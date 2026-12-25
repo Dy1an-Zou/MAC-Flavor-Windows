@@ -241,14 +241,16 @@ impl Flyout {
                     r,
                     '\u{e722}',
                     f.t("截屏", "Capture"),
-                    Cmd::Open("ms-screenclip://capture/image?rectangle&user-agent=Muelle"),
+                    Cmd::Open(
+                        "ms-screenclip://capture/image?rectangle&user-agent=MAC-Flavor-Windows",
+                    ),
                     false,
                 ),
                 "record" => f.shortcut(
                     r,
                     '\u{e7c8}',
                     f.t("录屏", "Record"),
-                    Cmd::Open("ms-screenclip://capture/video?user-agent=Muelle"),
+                    Cmd::Open("ms-screenclip://capture/video?user-agent=MAC-Flavor-Windows"),
                     false,
                 ),
                 "accessories" => {
@@ -359,8 +361,8 @@ impl Flyout {
         }
         if grid.rows.is_empty() {
             f.hint(f.t(
-                "可在 Muelle 设置中添加控制项",
-                "Add controls in Muelle settings",
+                "可在 MAC-Flavor Windows 设置中添加控制项",
+                "Add controls in MAC-Flavor Windows settings",
             ));
         } else {
             f.y += grid.rows.len() as f32 * (UNIT + GAP) - GAP + 2.;

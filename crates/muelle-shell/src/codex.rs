@@ -1,7 +1,60 @@
 //! The local Codex thread directory. Remains on the worker that owns its
 //! read-only Windows SQLite connection. No prompt or response columns.
 use crate::app_badges::Database;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub fn index_file(home: &Path) -> Option<PathBuf> {
+    fs::read_dir(home)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name();
+            let n = file
+                .to_str()?
+                .strip_prefix("state_")?
+                .strip_suffix(".sqlite")?
+                .parse::<u32>()
+                .ok()?;
+            e.file_type().ok()?.is_file().then(|| (n, e.path()))
+        })
+        .max_by_key(|p| p.0)
+        .map(|p| p.1)
+}
+
+fn uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub fn trusted_rollout(path: &Path, sessions: &Path, id: &str) -> Option<PathBuf> {
+    if !uuid(id) {
+        return None;
+    }
+    let allowed = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&format!("-{id}.jsonl")))
+    };
+    // Don't even resolve network paths from a database row.
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        || !path.is_absolute()
+        || !allowed(path)
+    {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    (real.starts_with(sessions) && allowed(&real)).then_some(real)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thread {
@@ -19,6 +72,18 @@ impl Index {
     pub fn open(path: &Path) -> Option<Self> {
         let db = Database::read_only(path.to_str()?)?;
         Some(Self(db))
+    }
+
+    /// Consult the existing index instead of walking the full session tree.
+    /// Quota is shared across live and archived threads. Never read their text.
+    pub fn recent_rollouts(&self) -> Option<Vec<(String, PathBuf)>> {
+        let mut rows = Vec::new();
+        self.0.columns(
+            "SELECT id, rollout_path FROM threads WHERE rollout_path IS NOT NULL
+             ORDER BY updated_at DESC LIMIT 16",
+            |[id, path]| rows.push((id, PathBuf::from(path))),
+        )?;
+        Some(rows)
     }
 
     pub fn revision(&self) -> Option<i64> {

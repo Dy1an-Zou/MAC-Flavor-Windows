@@ -11,7 +11,7 @@ pub mod displays;
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0},
         Graphics::{
             Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
             Gdi::{
@@ -32,8 +32,8 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
             WindowsAndMessaging::{
-                FindWindowW, GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN,
-                SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+                EnumWindows, FindWindowW, GetPropW, GetShellWindow, GetSystemMetrics, RemovePropW,
+                SM_SHUTTINGDOWN, SPI_GETCLIENTAREAANIMATION, SetPropW, SystemParametersInfoW,
             },
         },
     },
@@ -807,16 +807,156 @@ pub fn animations_enabled() -> bool {
 /// Enables or disables the DWM transitions (minimize, maximize, close
 /// animations) of one window. It works across processes.
 pub fn set_window_transitions(hwnd: isize, enabled: bool) {
+    let _ = try_set_window_transitions(HWND(hwnd as *mut _), enabled);
+}
+
+fn try_set_window_transitions(window: HWND, enabled: bool) -> bool {
     let disabled = BOOL::from(!enabled);
-    // SAFETY: The value outlives the call; a window that has closed makes it fail harmlessly.
+    // SAFETY: The value outlives the call. A closed window makes the call fail.
     unsafe {
-        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-            windows::Win32::Foundation::HWND(hwnd as *mut _),
+        DwmSetWindowAttribute(
+            window,
             windows::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED,
             (&raw const disabled).cast(),
             size_of::<BOOL>() as u32,
-        );
+        )
+        .is_ok()
     }
+}
+
+// The marker belongs to this *window*, not its reusable HWND. The guard can
+// still see it after a crash, even if a virtual desktop or visibility changed.
+const GENIE_OWNER: PCWSTR = w!("MAC-Flavor Windows.Genie.Owner.v1");
+
+fn genie_owner(window: HWND) -> usize {
+    // SAFETY: Constant property name. A destroyed/reused HWND has no marker.
+    unsafe { GetPropW(window, GENIE_OWNER).0 as usize }
+}
+
+pub fn suppress_genie_transitions(hwnd: isize, reassert: bool) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmGetWindowAttribute};
+    let window = HWND(hwnd as *mut _);
+    let owner = std::process::id() as usize;
+    let existing = genie_owner(window);
+    if existing != 0 {
+        if existing != owner {
+            return false;
+        }
+        if reassert {
+            let _ = try_set_window_transitions(window, false);
+        }
+        return true;
+    }
+    let mut disabled = BOOL::default();
+    // Some Windows versions expose this as a set-only attribute. If readable,
+    // never claim a pre-disabled window. Otherwise only undo our own writes.
+    // SAFETY: The output buffer is exactly one BOOL and lives through the call.
+    let known_disabled = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw mut disabled).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    }
+    .is_ok()
+        && disabled.as_bool();
+    claim_genie_window(window, owner, known_disabled)
+}
+
+fn claim_genie_window(window: HWND, owner: usize, known_disabled: bool) -> bool {
+    if known_disabled {
+        return false;
+    }
+    // SAFETY: Store a nonzero process ID as data, never as a pointer to dereference.
+    if unsafe { SetPropW(window, GENIE_OWNER, Some(HANDLE(owner as *mut _))) }.is_err() {
+        return false;
+    }
+    if try_set_window_transitions(window, false) {
+        return true;
+    }
+    if genie_owner(window) == owner {
+        // SAFETY: Undo only the tag installed above.
+        let _ = unsafe { RemovePropW(window, GENIE_OWNER) };
+    }
+    false
+}
+
+/// True when the window no longer needs recovery. A failed write keeps its
+/// marker so the next sync or the guard can retry without a busy loop.
+pub fn restore_genie_transitions(hwnd: isize, owner: u32) -> bool {
+    let window = HWND(hwnd as *mut _);
+    if owner == 0 || genie_owner(window) != owner as usize {
+        return true;
+    }
+    if !try_set_window_transitions(window, true) {
+        return false;
+    }
+    if genie_owner(window) == owner as usize {
+        // SAFETY: Constant property name, value is an integer with no backing storage.
+        let _ = unsafe { RemovePropW(window, GENIE_OWNER) };
+    }
+    true
+}
+
+#[test]
+fn genie_restores_only_the_hidden_window_it_claimed() -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    struct Hidden(HWND);
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            // SAFETY: Created and destroyed by the same test thread.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+    let create = || {
+        // SAFETY: Hidden test-only windows. No activation, message loop or input.
+        unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .map(Hidden)
+    };
+    let enabled = create()?;
+    let disabled = create()?;
+    let pid = std::process::id();
+    let hwnd = enabled.0.0 as isize;
+    // Exercise the already-disabled branch even on set-only versions of DWM.
+    assert!(!claim_genie_window(disabled.0, pid as usize, true));
+    assert_eq!(genie_owner(disabled.0), 0);
+    for _ in 0..2 {
+        assert!(suppress_genie_transitions(hwnd, false));
+        assert!(suppress_genie_transitions(hwnd, true));
+        assert_eq!(genie_owner(enabled.0), pid as usize);
+        assert!(restore_genie_transitions(hwnd, pid.wrapping_add(1)));
+        assert_eq!(genie_owner(enabled.0), pid as usize);
+        assert!(restore_genie_transitions(hwnd, pid));
+        assert_eq!(genie_owner(enabled.0), 0);
+    }
+    Ok(())
+}
+
+pub fn recover_genie_windows(owner: u32) {
+    unsafe extern "system" fn recover(window: HWND, pid: LPARAM) -> BOOL {
+        restore_genie_transitions(window.0 as isize, pid.0 as u32);
+        BOOL(1)
+    }
+    // SAFETY: Synchronous enumeration. No pointers are passed in the LPARAM.
+    let _ = unsafe { EnumWindows(Some(recover), LPARAM(owner as isize)) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

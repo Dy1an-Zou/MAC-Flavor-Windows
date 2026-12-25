@@ -63,7 +63,7 @@ impl Visuals {
             |id, variant| {
                 IconCache::default()
                     .get_variant(id, variant, ICON_SIZE)
-                    .inspect_err(|error| eprintln!("muelle: {error}"))
+                    .inspect_err(|error| eprintln!("MAC-Flavor Windows: {error}"))
                     .ok()
             },
         )

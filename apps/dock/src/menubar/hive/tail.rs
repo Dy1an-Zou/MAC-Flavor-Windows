@@ -1,7 +1,7 @@
 //! A bounded, incremental reader for one rollout. Everything used by the
 //! animation is derived from public event types, never from response text.
 use super::model::{Action, Activity, Member, State};
-use muelle_shell::codex::Thread;
+use muelle_shell::codex::{Thread, trusted_rollout as trusted};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -13,50 +13,38 @@ use std::{
 const WINDOW: u64 = 192 * 1024;
 const MAX_LINE: usize = 128 * 1024;
 
+// A replacement can be larger than the previous rollout. Size alone cannot
+// distinguish that case from an append. Only query an already-open handle.
+fn file_key(file: &File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The borrowed file stays open and the output is a complete record.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+    Some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
 #[derive(Default)]
 pub(super) struct Tail {
     pub member: Member,
     location: PathBuf,
     offset: u64,
     modified: Option<SystemTime>,
+    key: Option<(u32, u32, u32)>,
     partial: Vec<u8>,
     skipping: bool,
     turn: String,
     pub events: Vec<Activity>,
+    event_sequence: u64,
     #[cfg(test)]
     pub bytes: u64,
-}
-
-fn uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-}
-
-pub(super) fn trusted(path: &Path, sessions: &Path, id: &str) -> Option<PathBuf> {
-    if !uuid(id) {
-        return None;
-    }
-    let allowed = |p: &Path| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&format!("-{id}.jsonl")))
-    };
-    // Don't even resolve network paths from a database row.
-    if !matches!(path.components().next(), Some(std::path::Component::Prefix(prefix))
-        if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
-        || !path.is_absolute()
-        || !allowed(path)
-    {
-        return None;
-    }
-    let real = path.canonicalize().ok()?;
-    (real.starts_with(sessions) && allowed(&real)).then_some(real)
 }
 
 impl Tail {
@@ -93,11 +81,15 @@ impl Tail {
             return Ok(false);
         }
         let mut file = File::open(&self.location)?;
-        let reset = self.offset == 0 || len <= self.offset || len - self.offset > WINDOW * 2;
+        let before = self.visible_state();
+        let key = file_key(&file);
+        let replaced = self.offset == 0 || len <= self.offset || self.key != key;
+        let reset = replaced || len - self.offset > WINDOW * 2;
         // If a large attachment arrives while watching the same turn,
         // verify the turn ID and reuse its known start instead of repeatedly
         // walking back through many MiB of tool output.
         let prior = (reset
+            && !replaced
             && len > self.offset
             && self.member.state == State::Working
             && self.member.start > 0
@@ -105,7 +97,11 @@ impl Tail {
         .then(|| (self.turn.clone(), self.member.start));
         if reset {
             self.member.reset();
-            self.events.clear();
+            // Large appends skip bytes, not history. The last WINDOW starts
+            // strictly after the old offset, so replay cannot add duplicates.
+            if replaced {
+                self.events.clear();
+            }
             self.turn.clear();
             self.partial.clear();
             self.offset = len.saturating_sub(WINDOW);
@@ -122,6 +118,7 @@ impl Tail {
             self.bytes += buf.len() as u64;
         }
         self.modified = modified;
+        self.key = key;
         // Large tool outputs can push the latest start record beyond the tail.
         // Recover its timestamp once, not on every new token.
         if reset
@@ -135,7 +132,21 @@ impl Tail {
                 self.recover_start(&mut file, start)?;
             }
         }
-        Ok(true)
+        // Most appends are tokens or tool payloads that the UI does not
+        // display. Don't clone an entire snapshot for those.
+        Ok(reset || before != self.visible_state())
+    }
+
+    fn visible_state(&self) -> (State, i64, i64, i64, &'static str, u64) {
+        let m = &self.member;
+        (
+            m.state,
+            m.start,
+            m.end,
+            m.updated,
+            m.activity,
+            self.event_sequence,
+        )
     }
 
     fn recover_start(&mut self, file: &mut File, mut cursor: u64) -> std::io::Result<()> {
@@ -146,7 +157,7 @@ impl Tail {
         let mib = if self.member.queen { 32 } else { 8 };
         let stop = cursor.saturating_sub(mib * 1024 * 1024);
         // Include the partial first record of the forward slice.
-        let mut rest = [0u8; 1024];
+        let mut rest = [0u8; 8192];
         file.seek(SeekFrom::Start(cursor))?;
         let n = file.read(&mut rest)?;
         suffix.extend_from_slice(&rest[..n]);
@@ -161,8 +172,19 @@ impl Tail {
                 self.bytes += n as u64;
             }
             buf.extend_from_slice(&suffix);
-            for line in buf.rsplit(|&b| b == b'\n') {
-                if line.len() > 8192 || !line.starts_with(b"{") {
+            // Reverse SIMD newline search skips multi-MiB tool output without
+            // inspecting every byte in a scalar predicate. A record split at
+            // the left boundary is considered in the next block.
+            let mut end = buf.len();
+            while end > 0 {
+                let start = match memchr::memrchr(b'\n', &buf[..end]) {
+                    Some(pos) => pos + 1,
+                    None if cursor == 0 => 0,
+                    None => break,
+                };
+                let line = &buf[start..end];
+                end = start.saturating_sub(1);
+                if start > n || line.len() > 8192 || !line.starts_with(b"{") {
                     continue;
                 }
                 let Ok(text) = std::str::from_utf8(line) else {
@@ -198,13 +220,19 @@ impl Tail {
                 }
             }
             suffix.clear();
-            suffix.extend_from_slice(&buf[..n.min(1024)]);
+            suffix.extend_from_slice(&buf[..n.min(8192)]);
         }
         Ok(())
     }
 
     fn consume(&mut self, bytes: &[u8]) {
-        for part in bytes.split_inclusive(|&b| b == b'\n') {
+        let mut start = 0;
+        for next in memchr::memchr_iter(b'\n', bytes)
+            .map(|i| i + 1)
+            .chain((!bytes.is_empty() && !bytes.ends_with(b"\n")).then_some(bytes.len()))
+        {
+            let part = &bytes[start..next];
+            start = next;
             let end = part.ends_with(b"\n");
             if self.skipping || self.partial.len() + part.len() > MAX_LINE {
                 self.skipping = !end;
@@ -225,18 +253,17 @@ impl Tail {
         }
     }
     fn line(&mut self, line: &[u8]) {
-        let Ok(text) = std::str::from_utf8(line) else {
-            return;
-        };
-        // Filter before deserializing. Ignore tool outputs and model internals.
-        let header = &text[..text.floor_char_boundary(180.min(text.len()))];
-        if !(header.contains("\"event_msg\"") || header.contains("\"agent_message\""))
-            || header.contains("\"token_count\"")
-            || header.contains("\"thread_settings_applied\"")
+        // Inspect only the header before rejecting a large, unrelated tool
+        // response. A split UTF-8 codepoint in this prefix is harmless.
+        let header = &line[..180.min(line.len())];
+        let has = |key: &[u8]| memchr::memmem::find(header, key).is_some();
+        if !(has(b"\"event_msg\"") || has(b"\"agent_message\""))
+            || has(b"\"token_count\"")
+            || has(b"\"thread_settings_applied\"")
         {
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(text) else {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
             return;
         };
         let Some(ts) = v["timestamp"]
@@ -322,6 +349,7 @@ impl Tail {
                             } else {
                                 (path, member.path.as_str())
                             };
+                            self.event_sequence = self.event_sequence.wrapping_add(1);
                             self.events.push(Activity::new(ts, action, from, to));
                         }
                         "协调蜂群"
@@ -359,6 +387,7 @@ impl Tail {
             Some("Message Type: NEW_TASK" | "Message Type: FOLLOWUP_TASK") => Action::Assign,
             _ => return,
         };
+        self.event_sequence = self.event_sequence.wrapping_add(1);
         self.events
             .push(Activity::new(ts, action, from, &self.member.path));
         self.trim()
@@ -417,18 +446,12 @@ mod tests {
         assert_eq!(trusted(&out, &sessions, id), None);
         let path = sessions.join(&name);
         let mut file = File::create(&path)?;
-        writeln!(
-            file,
-            "{}",
-            r#"{"timestamp":"2026-12-24T00:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t","started_at":1798070400}}"#
-        )?;
+        file.write_all(br#"{"timestamp":"2026-12-24T00:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t","started_at":1798070400}}
+"#)?;
         file.write_all(&vec![b'a'; WINDOW as usize + 100])?;
         writeln!(file)?;
-        writeln!(
-            file,
-            "{}",
-            r#"{"timestamp":"2026-12-24T00:00:05Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"a","turn_id":"t","item":{"type":"FileChange"}}}"#
-        )?;
+        file.write_all(br#"{"timestamp":"2026-12-24T00:00:05Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"a","turn_id":"t","item":{"type":"FileChange"}}}
+"#)?;
         assert!(trusted(&path, &sessions, id).is_some());
         assert!(trusted(&path, &sessions, "00000000-0000-0000-0000-000000000000").is_none());
         let mut t = toy();
@@ -441,18 +464,61 @@ mod tests {
             assert!(!t.read()?)
         }
         assert_eq!(cold, t.bytes);
+        t.events.push(Activity::new(
+            1798070405,
+            Action::Message,
+            "/root/a",
+            "/root",
+        ));
         let mut gap = vec![b'x'; (WINDOW * 3) as usize];
         gap.extend_from_slice(b"\n{\"timestamp\":\"2026-12-24T00:00:07Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"a\",\"turn_id\":\"t\",\"item\":{\"type\":\"ImageView\"}}}\n");
         file.write_all(&gap)?;
         assert!(t.read()?);
         assert_eq!(t.member.start, 1798070400);
         assert_eq!(t.bytes - cold, WINDOW);
+        assert_eq!(
+            t.events
+                .iter()
+                .filter(|a| a.action == Action::Message)
+                .count(),
+            1
+        );
         let cold = t.bytes;
         let end=b"{\"timestamp\":\"2026-12-24T00:00:12Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"t\"}}\n";
         file.write_all(end)?;
         assert!(t.read()?);
         assert_eq!(t.bytes - cold, end.len() as u64);
         assert_eq!(t.member.elapsed(1798100000), "00:12");
+        drop(file);
+        let other = sessions.join("replacement.tmp");
+        let mut file = File::create(&other)?;
+        file.set_len(t.offset + WINDOW * 3)?;
+        std::fs::rename(&other, &path)?;
+        assert!(t.read()?);
+        assert!(t.events.is_empty());
+        assert_eq!(t.member.start, 0);
+        t.events
+            .push(Activity::new(23, Action::Message, "/root/a", "/root"));
+        file.set_len(0)?;
+        assert!(t.read()?);
+        assert!(t.events.is_empty());
+
+        // A start record can straddle the 256 KiB recovery boundary. Its
+        // remaining fields may be longer than the first 1 KiB of the next block.
+        file.seek(SeekFrom::Start(0))?;
+        let mut start = serde_json::json!({
+            "type": "event_msg",
+            "payload": { "type": "task_started", "turn_id": "split", "started_at": 42 },
+            "metadata": "a".repeat(3000),
+        })
+        .to_string();
+        start.push('\n');
+        file.write_all(start.as_bytes())?;
+        let cursor = 256 * 1024 + 32;
+        file.write_all(&vec![b'x'; cursor - start.len()])?;
+        t.recover_start(&mut File::open(&path)?, cursor as u64)?;
+        assert_eq!(t.member.start, 42);
+        assert_eq!(t.turn, "split");
         drop(file);
         std::fs::remove_file(path)?;
         std::fs::remove_file(out)?;

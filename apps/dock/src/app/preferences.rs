@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use muelle_config::{Config, DockGroup, MenuBarIcon};
 use muelle_core::roster::{Group, Roster};
 use muelle_shell::{
-    pins::{app_exists, taskbar_pins, taskbar_pins_if_readable},
+    pins::{app_exists, taskbar_pins, taskbar_pins_for_sync},
     system::{monitor_at, monitor_rects, primary_monitor},
     tracker::{self, normalize_id},
 };
@@ -43,14 +43,14 @@ pub(super) fn load_config() -> Config {
             {
                 Ok(saved) => saved,
                 Err(error) => {
-                    eprintln!("muelle: {error}");
+                    eprintln!("MAC-Flavor Windows: {error}");
                     config
                 }
             }
         }
         Err(error) => {
             // Do not overwrite it; the user may want to repair the file.
-            eprintln!("muelle: {error}; se usan los valores por defecto");
+            eprintln!("MAC-Flavor Windows: {error}; se usan los valores por defecto");
             Config::default()
         }
     }
@@ -92,7 +92,7 @@ pub(super) fn roster_from(config: &Config) -> Roster {
 
 pub(super) fn save_settings(roster: &Roster, config: &Config) {
     if let Err(error) = save_dock_config(&muelle_config::default_path(), roster, config, false) {
-        eprintln!("muelle: {error}");
+        eprintln!("MAC-Flavor Windows: {error}");
     }
 }
 
@@ -143,7 +143,7 @@ pub(super) fn save_pinned_folders(config: &Config) {
         saved.pinned_folders.clone_from(&config.pinned_folders);
         Ok(saved)
     }) {
-        eprintln!("muelle: {error}");
+        eprintln!("MAC-Flavor Windows: {error}");
     }
 }
 
@@ -186,6 +186,11 @@ impl App {
             ..saved
         };
         if config == self.config {
+            // The tray owns live drag edits; importing the startup layout
+            // can equal this cached config even after a manual rearrangement.
+            if let Some(bar) = &self.menubar {
+                bar.set_tray_layout(&config.menu_bar_tray);
+            }
             return Ok(());
         }
         if config.weather_temperature_unit != self.config.weather_temperature_unit
@@ -306,7 +311,9 @@ impl App {
     /// is checked once. `pruned` says whether that prune changed anything
     /// still unsaved.
     pub(super) fn apply_taskbar_pins(&mut self, pruned: bool) -> Result<()> {
-        let Some(current) = taskbar_pins_if_readable() else {
+        let Some(current) =
+            taskbar_pins_for_sync(self.config.taskbar_pins.as_deref().unwrap_or_default())
+        else {
             if pruned {
                 save_settings(&self.roster, &self.config);
                 return self.refresh();
@@ -452,7 +459,7 @@ impl App {
                 self.config.menu_bar_auto_hide,
                 widgets,
             )
-            .inspect_err(|error| eprintln!("muelle: barra superior: {error:#}"))
+            .inspect_err(|error| eprintln!("MAC-Flavor Windows: barra superior: {error:#}"))
             .ok();
         }
         if let Some(bar) = &mut self.menubar {
@@ -495,7 +502,7 @@ impl App {
                     bar.set_notifications(&self.gfx, toasts)
                 });
             if let Err(error) = applied {
-                eprintln!("muelle: barra superior: {error:#}");
+                eprintln!("MAC-Flavor Windows: barra superior: {error:#}");
             }
         }
         self.sync_menu_bar_displays();

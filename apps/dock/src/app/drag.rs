@@ -1,5 +1,6 @@
 //! Icon reordering and OLE file drops, including spring-loaded activation.
 
+use crate::drop::DropIntent;
 use std::time::Instant;
 
 use anyhow::Result;
@@ -37,6 +38,36 @@ pub(super) fn group_drop_contains(rect: &Rect, x: f32, y: f32) -> bool {
 /// keeping Trash and folder targets intact.
 fn should_pin_over_role(role: Role, has_incoming_pin: bool) -> bool {
     has_incoming_pin && !matches!(role, Role::Trash | Role::Folder | Role::PinnedFolder)
+}
+
+impl DropAction {
+    fn permitted(mut self, intent: DropIntent, has_files: bool) -> (Self, DROPEFFECT) {
+        use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
+        if !has_files {
+            return (Self::Nothing, DROPEFFECT_NONE);
+        }
+        if let Self::Transfer { copy, .. } = &mut self {
+            if intent.control() && intent.shift() {
+                // A shortcut was requested. A file transfer cannot provide it.
+                return (Self::Nothing, DROPEFFECT_NONE);
+            }
+            if intent.control() {
+                *copy = true;
+            } else if intent.shift() {
+                *copy = false;
+            } else if !intent.allowed.contains(DROPEFFECT_MOVE)
+                && intent.allowed.contains(DROPEFFECT_COPY)
+            {
+                *copy = true;
+            }
+        }
+        let effect = intent.resolve(self.effect());
+        if effect == DROPEFFECT_NONE {
+            (Self::Nothing, effect)
+        } else {
+            (self, effect)
+        }
+    }
 }
 
 impl App {
@@ -288,7 +319,12 @@ impl App {
         &mut self,
         incoming: Vec<String>,
         point: POINT,
+        intent: DropIntent,
     ) -> Result<DROPEFFECT> {
+        if incoming.is_empty() {
+            self.on_drag_leave()?;
+            return Ok(DROPEFFECT::default());
+        }
         self.close_preview();
         // What a single dropped app or shortcut would pin, worked out once:
         // drag-over runs on every mouse move, and reading a shortcut is a
@@ -308,10 +344,13 @@ impl App {
         };
         self.incoming = incoming;
         self.drag_over = true;
-        self.on_drag_over(point)
+        self.on_drag_over(point, intent)
     }
 
-    pub(super) fn on_drag_over(&mut self, point: POINT) -> Result<DROPEFFECT> {
+    pub(super) fn on_drag_over(&mut self, point: POINT, intent: DropIntent) -> Result<DROPEFFECT> {
+        if self.incoming.is_empty() {
+            return Ok(DROPEFFECT::default());
+        }
         self.hover_at(point)?;
         if self.spring_opened_group {
             let over_group = self.group_view.as_ref().is_some_and(|v| v.contains(point));
@@ -328,7 +367,10 @@ impl App {
             }
         }
         self.aim_spring();
-        Ok(self.drop_action().effect())
+        Ok(self
+            .drop_action()
+            .permitted(intent, !self.incoming.is_empty())
+            .1)
     }
 
     pub(super) fn on_drag_leave(&mut self) -> Result<()> {
@@ -464,10 +506,11 @@ impl App {
         }
     }
 
-    pub(super) fn on_drop(&mut self, point: POINT) -> Result<DROPEFFECT> {
+    pub(super) fn on_drop(&mut self, point: POINT, intent: DropIntent) -> Result<DROPEFFECT> {
         self.hover_at(point)?;
-        let action = self.drop_action();
-        let effect = action.effect();
+        let (action, effect) = self
+            .drop_action()
+            .permitted(intent, !self.incoming.is_empty());
         let files = std::mem::take(&mut self.incoming);
         self.incoming_pin = None;
         self.incoming_folder = None;
@@ -730,6 +773,51 @@ mod pin_drop_tests {
             ("PinnedFolder", Role::PinnedFolder),
         ] {
             assert!(!should_pin_over_role(role, true), "keep {name} target");
+        }
+    }
+}
+
+#[cfg(test)]
+mod drop_contract {
+    use super::*;
+    use windows::Win32::System::{
+        Ole::{DROPEFFECT_COPY as COPY, DROPEFFECT_MOVE as MOVE, DROPEFFECT_NONE as NONE},
+        SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS},
+    };
+
+    #[test]
+    fn source_and_keys_constrain_the_actual_transfer() {
+        let both = COPY | MOVE;
+        let none = MODIFIERKEYS_FLAGS::default();
+        for (allowed, keys, default_copy, present, expected) in [
+            (both, MK_CONTROL, false, true, COPY),
+            (both, none, false, true, MOVE),
+            (COPY, none, false, true, COPY),
+            (MOVE, MK_CONTROL, false, true, NONE),
+            (COPY, MK_SHIFT, true, true, NONE),
+            (both, MK_SHIFT, true, true, MOVE),
+            (both, MK_SHIFT | MK_CONTROL, false, true, NONE),
+            (both, none, false, false, NONE),
+            (NONE, none, false, true, NONE),
+        ] {
+            let action = DropAction::Transfer {
+                folder: "dst".into(),
+                copy: default_copy,
+            };
+            let (action, reported) = action.permitted(DropIntent { allowed, keys }, present);
+            assert_eq!(reported, expected);
+            assert_eq!(action.effect(), expected);
+        }
+        for action in [DropAction::Recycle, DropAction::OpenWith("app".into())] {
+            let (chosen, reported) = action.permitted(
+                DropIntent {
+                    allowed: both,
+                    keys: none,
+                },
+                false,
+            );
+            assert!(matches!(chosen, DropAction::Nothing));
+            assert_eq!(reported, NONE);
         }
     }
 }

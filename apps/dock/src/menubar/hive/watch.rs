@@ -1,13 +1,13 @@
 //! One read-only watcher shared by every display. No I/O on the UI thread.
 //! Idle: one SQLite data_version and file stats. No per-frame window messages.
 use super::{
-    model::{Choice, Selection, Snapshot, State, label},
+    model::{Activity, Choice, Selection, Snapshot, State, label},
     tail::Tail,
 };
-use muelle_shell::codex::{Index, Thread};
+use muelle_shell::codex::{Index, Thread, index_file};
 use std::{
-    collections::HashMap,
-    env, fs,
+    collections::{HashMap, HashSet},
+    env,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -33,6 +33,7 @@ pub(super) enum Command {
 struct Shared {
     state: Mutex<Arc<Snapshot>>,
     panels: AtomicUsize,
+    displays: AtomicUsize,
     deadline: AtomicI64,
     queued: AtomicBool,
 }
@@ -42,6 +43,17 @@ pub(super) struct Feed {
     shared: Arc<Shared>,
     tx: Sender<Command>,
 }
+/// One lease per visible capsule. Hidden or crowded displays do not
+/// keep the worker polling SQLite or opening rollout files.
+pub(super) struct Visible(Feed);
+impl Drop for Visible {
+    fn drop(&mut self) {
+        if self.0.shared.displays.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.command(Command::Wake);
+        }
+    }
+}
+
 pub(super) struct Open(Arc<Shared>);
 impl Drop for Open {
     fn drop(&mut self) {
@@ -77,6 +89,12 @@ impl Feed {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+    pub fn show(&self) -> Visible {
+        if self.shared.displays.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.command(Command::Wake);
+        }
+        Visible(self.clone())
+    }
     pub fn open(&self) -> Open {
         self.shared.panels.fetch_add(1, Ordering::Relaxed);
         self.command(Command::Wake);
@@ -88,28 +106,124 @@ impl Feed {
     }
 }
 
-fn index_file(home: &Path) -> Option<PathBuf> {
-    fs::read_dir(home)
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let file = e.file_name();
-            let n = file
-                .to_str()?
-                .strip_prefix("state_")?
-                .strip_suffix(".sqlite")?
-                .parse::<u32>()
-                .ok()?;
-            e.file_type().ok()?.is_file().then(|| (n, e.path()))
+/// Rebuild the task picker only when SQLite's rows actually change. The
+/// counts and the selected tree share the same bounded, cycle-safe traversal.
+#[derive(Default)]
+struct Directory {
+    choices: Arc<[Choice]>,
+    members: HashMap<String, HashSet<String>>,
+}
+
+impl Directory {
+    fn from_rows(rows: &[Thread]) -> Self {
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for row in rows
+            .iter()
+            .filter(|r| r.path.starts_with("/root/") && !r.parent.is_empty())
+        {
+            children.entry(&row.parent).or_default().push(&row.id);
+        }
+        let mut result = Self::default();
+        let mut choices = Vec::new();
+        for row in rows.iter().filter(|r| r.parent.is_empty()) {
+            let mut queue = vec![row.id.as_str()];
+            let mut ids = HashSet::from([row.id.clone()]);
+            let mut index = 0;
+            while index < queue.len() && queue.len() < 96 {
+                if let Some(next) = children.get(queue[index]) {
+                    for &id in next {
+                        if ids.insert(id.to_owned()) {
+                            queue.push(id);
+                            if queue.len() == 96 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                index += 1;
+            }
+            let mut name = label(&row.name);
+            if name.is_empty() {
+                name = format!(
+                    "未命名任务 · {}",
+                    row.id.chars().take(8).collect::<String>()
+                );
+            }
+            choices.push(Choice {
+                id: row.id.clone(),
+                name,
+                workers: ids.len() - 1,
+            });
+            result.members.insert(row.id.clone(), ids);
+        }
+        choices.sort_by(|a, b| b.id.cmp(&a.id));
+        result.choices = choices.into();
+        result
+    }
+}
+
+#[test]
+fn picker_counts_nested_workers_once_and_excludes_unrelated_rows() {
+    let row = |id: &str, parent: &str, path: &str| Thread {
+        id: id.to_owned(),
+        parent: parent.to_owned(),
+        path: path.to_owned(),
+        name: String::new(),
+        rollout: PathBuf::new(),
+        updated: 0,
+    };
+    let tree = Directory::from_rows(&[
+        row("root", "", "/root"),
+        row("child", "root", "/root/c"),
+        row("nested", "child", "/root/c/n"),
+        row("child", "nested", "/root/c"),
+        row("hidden", "root", "/somewhere"),
+    ]);
+    assert_eq!(tree.choices[0].workers, 2);
+    assert_eq!(tree.members["root"].len(), 3);
+}
+
+fn same_tree(a: &[Thread], b: &[Thread]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.id == b.id && a.name == b.name && a.path == b.path && a.parent == b.parent
         })
-        .max_by_key(|p| p.0)
-        .map(|p| p.1)
+}
+
+// Each event owns two strings. Only copy the 24 records that can appear in
+// a snapshot, even if all 96 members have reached their history limit.
+fn latest_events<'a>(events: impl Iterator<Item = &'a Activity>) -> Vec<Activity> {
+    let mut top: Vec<&Activity> = Vec::with_capacity(24);
+    for event in events {
+        if top.len() == 24 {
+            if event.at <= top[23].at {
+                continue;
+            }
+            top.pop();
+        }
+        let position = top.partition_point(|e| e.at >= event.at);
+        top.insert(position, event);
+    }
+    top.into_iter().cloned().collect()
+}
+
+#[test]
+fn visible_event_history_matches_a_stable_sort_with_ties() {
+    use super::model::Action;
+    let mut all: Vec<_> = (0..96 * 24)
+        .map(|n| Activity::new(n % 37, Action::Message, &n.to_string(), "/root"))
+        .collect();
+    let visible = latest_events(all.iter());
+    all.sort_by_key(|e| std::cmp::Reverse(e.at));
+    assert_eq!(visible, &all[..24]);
+    assert!(latest_events(std::iter::empty()).is_empty());
 }
 
 struct Reader {
     index: Index,
     sessions: PathBuf,
     rows: Vec<Thread>,
+    directory: Directory,
     tails: HashMap<String, Tail>,
     version: Option<i64>,
     last_query: Instant,
@@ -122,12 +236,27 @@ impl Reader {
             index: Index::open(&index_file(home)?)?,
             sessions: home.join("sessions").canonicalize().ok()?,
             rows: Vec::new(),
+            directory: Directory::default(),
             tails: HashMap::new(),
             version: None,
             last_query: Instant::now(),
             handoff: None,
             selection: Selection::default(),
         })
+    }
+
+    fn apply(&mut self, command: Command) {
+        match command {
+            Command::Task(id) => self.selection.root = id,
+            Command::Follow(root, Some(id)) => {
+                self.selection.root = Some(root.clone());
+                self.selection.pins.insert(root, id);
+            }
+            Command::Follow(root, None) => {
+                self.selection.pins.remove(&root);
+            }
+            Command::Refresh | Command::Wake => {}
+        }
     }
 
     fn update(&mut self, force: bool, running: bool) -> Option<bool> {
@@ -143,8 +272,16 @@ impl Reader {
             if dirty || self.version != Some(version) {
                 let rows = self.index.directory()?;
                 self.version = Some(version);
-                if rows != self.rows || dirty {
+                let changed = rows != self.rows;
+                if changed {
+                    // Updating only a timestamp has no
+                    // effect on worker counts. Reuse immutable picker entries.
+                    if !same_tree(&rows, &self.rows) {
+                        self.directory = Directory::from_rows(&rows);
+                    }
                     self.rows = rows;
+                }
+                if changed || dirty {
                     self.choose_tree(force);
                     dirty = true;
                 }
@@ -190,29 +327,11 @@ impl Reader {
             self.tails.clear();
             return;
         };
-        // A bounded BFS prevents corrupt/cyclic edge data from expanding forever.
-        let mut ids = vec![root.id.as_str()];
-        let mut i = 0;
-        while i < ids.len() && ids.len() < 96 {
-            for row in &self.rows {
-                if row.parent == ids[i]
-                    && row.path.starts_with("/root/")
-                    && !ids.contains(&row.id.as_str())
-                {
-                    ids.push(&row.id);
-                    if ids.len() == 96 {
-                        break;
-                    }
-                }
-            }
-            i += 1;
-        }
-        self.tails.retain(|id, _| ids.contains(&id.as_str()));
-        for row in self
-            .rows
-            .iter()
-            .filter(|row| ids.contains(&row.id.as_str()))
-        {
+        let Some(ids) = self.directory.members.get(&root.id) else {
+            return;
+        };
+        self.tails.retain(|id, _| ids.contains(id));
+        for row in self.rows.iter().filter(|row| ids.contains(&row.id)) {
             let need = self.tails.get(&row.id).is_none_or(|t| {
                 t.member.state == State::Offline || (force && t.member.state == State::Unknown)
             });
@@ -231,27 +350,14 @@ impl Reader {
             automatic: self.selection.root.is_none(),
             ..Snapshot::default()
         };
-        for row in self.rows.iter().filter(|r| r.parent.is_empty()) {
-            if self.tails.contains_key(&row.id) {
-                view.selected = view.choices.len()
-            }
-            let mut name = label(&row.name);
-            if name.is_empty() {
-                name = format!(
-                    "未命名任务 · {}",
-                    &row.id.chars().take(8).collect::<String>()
-                )
-            }
-            view.choices.push(Choice {
-                id: row.id.clone(),
-                name,
-                workers: self.rows.iter().filter(|r| r.parent == row.id).count(),
-            })
-        }
-        for tail in self.tails.values() {
-            view.members.push(tail.member.clone());
-            view.events.extend(tail.events.iter().cloned());
-        }
+        view.choices.clone_from(&self.directory.choices);
+        view.selected = view
+            .choices
+            .iter()
+            .position(|choice| self.tails.contains_key(&choice.id))
+            .unwrap_or(0);
+        view.members = self.tails.values().map(|t| t.member.clone()).collect();
+        view.events = latest_events(self.tails.values().flat_map(|t| &t.events));
         if view
             .members
             .iter()
@@ -259,14 +365,7 @@ impl Reader {
         {
             view.online = false;
         }
-        // Keep the task picker stable while the user is pointing at a row.
-        let selected = view.task().map(|t| t.id.clone());
-        view.choices.sort_by(|a, b| b.id.cmp(&a.id));
-        view.selected = view
-            .choices
-            .iter()
-            .position(|t| Some(&t.id) == selected.as_ref())
-            .unwrap_or(0);
+
         view.members
             .sort_by(|a, b| b.queen.cmp(&a.queen).then(a.id.cmp(&b.id)));
         view.reconcile(&mut self.selection);
@@ -281,12 +380,26 @@ impl Reader {
 }
 
 fn run(home: PathBuf, hwnd: isize, shared: Arc<Shared>, rx: Receiver<Command>) {
-    let mut reader = None;
+    let mut reader: Option<Reader> = None;
     let mut force = true;
     let mut tick = 0;
     let mut working = false;
     let mut missing = 0;
     loop {
+        // Suspending retains the user's task selection. Reactivation wakes
+        // immediately, with one refresh to account for any missed changes.
+        if shared.displays.load(Ordering::Acquire) == 0 {
+            match rx.recv() {
+                Ok(cmd) => {
+                    if let Some(r) = reader.as_mut() {
+                        r.apply(cmd);
+                    }
+                    force = true;
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
         let now = chrono::Utc::now().timestamp_millis();
         let open = shared.panels.load(Ordering::Relaxed) > 0;
         let mut send = open && now / 1000 != tick;
@@ -365,23 +478,25 @@ fn run(home: PathBuf, hwnd: isize, shared: Arc<Shared>, rx: Receiver<Command>) {
             Ok(cmd) => {
                 force = true;
                 if let Some(r) = reader.as_mut() {
-                    match cmd {
-                        Command::Task(id) => r.selection.root = id,
-                        Command::Follow(root, id) => {
-                            if let Some(id) = id {
-                                r.selection.root = Some(root.clone());
-                                r.selection.pins.insert(root, id);
-                            } else {
-                                r.selection.pins.remove(&root);
-                            }
-                        }
-                        Command::Refresh | Command::Wake => {}
-                    }
+                    r.apply(cmd);
                 }
             }
         }
     }
 }
+#[test]
+fn watcher_only_wakes_on_first_show_and_last_hide() {
+    let (feed, rx) = Feed::fixture(Snapshot::default());
+    let first = feed.show();
+    let second = feed.show();
+    assert!(matches!(rx.try_recv(), Ok(Command::Wake)));
+    drop(first);
+    assert!(rx.try_recv().is_err());
+    drop(second);
+    assert!(matches!(rx.try_recv(), Ok(Command::Wake)));
+    assert_eq!(feed.shared.displays.load(Ordering::Acquire), 0);
+}
+
 #[cfg(test)]
 impl Feed {
     pub fn fixture(s: Snapshot) -> (Self, Receiver<Command>) {
@@ -438,7 +553,7 @@ fn reads_this_codex_install_without_exporting_chat_content() -> anyhow::Result<(
         .filter(|m| m.state == State::Done)
         .count();
     let report = serde_json::json!({"roots":one.choices.len(),"members":view.members.len(),"done":actual,"recent_events":view.events.len(),"first_read_bytes":first,"incremental_50_reads":delta,"unchanged":stable,"first_us":(t1-t0).as_micros(),"fifty_us":(t2-t1).as_micros(),"current":format!("{:?}",one.members[0].state),"timed":one.members[0].start>0});
-    fs::write(
+    std::fs::write(
         PathBuf::from(folder).join("reader.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;

@@ -110,14 +110,15 @@ pub use events::{
     menu_bar_accessories_reset, menu_bar_audio_changed, menu_bar_bluetooth_changed,
     menu_bar_check_pointer, menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island,
     menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_finish_window_shrink,
-    menu_bar_hive_changed, menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
-    menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost, menu_bar_music_key,
-    menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
-    menu_bar_registry_changed, menu_bar_scrolled, menu_bar_seconds_tick, menu_bar_shelf_changed,
-    menu_bar_shelf_drag, menu_bar_slider_press, menu_bar_slider_release, menu_bar_status_event,
-    menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush,
-    multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
-    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
+    menu_bar_hive_changed, menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed,
+    menu_bar_mirror_event, menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost,
+    menu_bar_music_key, menu_bar_music_levels_changed, menu_bar_outside_click,
+    menu_bar_pointer_moved, menu_bar_progress_tick, menu_bar_registry_changed, menu_bar_scrolled,
+    menu_bar_seconds_tick, menu_bar_shelf_changed, menu_bar_shelf_drag, menu_bar_slider_press,
+    menu_bar_slider_release, menu_bar_status_event, menu_bar_tick, menu_bar_tray_changed,
+    menu_bar_tray_context, menu_bar_volume_flush, multi_window_view_dismiss,
+    multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
+    multi_window_view_scroll, multi_window_view_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -727,6 +728,74 @@ struct Stage {
     slide_distance: f32,
 }
 
+fn placement_for(edge: DockEdge) -> menu::Placement {
+    match edge {
+        DockEdge::Bottom => menu::Placement::Above,
+        DockEdge::Left => menu::Placement::Right,
+        DockEdge::Right => menu::Placement::Left,
+    }
+}
+
+// Use only the display that received the click. There may be no hover or a
+// stale hover on the primary display while a mirror handles a folder.
+fn menu_anchor(frame: DockFrame, rect: Rect, gap: i32) -> (POINT, menu::Placement) {
+    let r = frame.rect(rect);
+    let (middle_x, middle_y) = (
+        (r.x + r.width / 2.0).round() as i32,
+        (r.y + r.height / 2.0).round() as i32,
+    );
+    let point = match frame.edge {
+        DockEdge::Bottom => POINT {
+            x: middle_x,
+            y: r.y.round() as i32 - gap,
+        },
+        DockEdge::Left => POINT {
+            x: (r.x + r.width).round() as i32 + gap,
+            y: middle_y,
+        },
+        DockEdge::Right => POINT {
+            x: r.x.round() as i32 - gap,
+            y: middle_y,
+        },
+    };
+    (point, placement_for(frame.edge))
+}
+
+#[test]
+fn pinned_folder_list_uses_the_clicked_display_and_its_edge() {
+    let icon = Rect {
+        x: 30.,
+        y: 6.,
+        width: 40.,
+        height: 40.,
+    };
+    for (edge, origin, expected, placement) in [
+        (
+            DockEdge::Bottom,
+            (-1720., 1040.),
+            (-1670, 1042),
+            menu::Placement::Above,
+        ),
+        (
+            DockEdge::Left,
+            (-1920., -60.),
+            (-1870, -10),
+            menu::Placement::Right,
+        ),
+        (
+            DockEdge::Right,
+            (-52., -60.),
+            (-50, -10),
+            menu::Placement::Left,
+        ),
+    ] {
+        let frame = DockFrame::new(edge, origin, 52.);
+        let (anchor, side) = menu_anchor(frame, icon, 4);
+        assert_eq!((anchor.x, anchor.y), expected);
+        assert_eq!(side, placement);
+    }
+}
+
 impl Stage {
     /// Dock coordinates (along, across) of a screen point. Across is
     /// negative away from the screen edge.
@@ -749,25 +818,7 @@ impl Stage {
     /// on its side away from the screen edge, centred: where menus and
     /// popups for an icon hang.
     fn beside(&self, rect: Rect, gap: i32) -> POINT {
-        let r = self.frame.rect(rect);
-        let (middle_x, middle_y) = (
-            (r.x + r.width / 2.0).round() as i32,
-            (r.y + r.height / 2.0).round() as i32,
-        );
-        match self.frame.edge {
-            DockEdge::Bottom => POINT {
-                x: middle_x,
-                y: r.y.round() as i32 - gap,
-            },
-            DockEdge::Left => POINT {
-                x: (r.x + r.width).round() as i32 + gap,
-                y: middle_y,
-            },
-            DockEdge::Right => POINT {
-                x: r.x.round() as i32 - gap,
-                y: middle_y,
-            },
-        }
+        menu_anchor(self.frame, rect, gap).0
     }
 
     /// Where Start opens for the Start icon at `rect` (dock coordinates):
@@ -787,11 +838,7 @@ impl Stage {
 
     /// Which way a menu or popup for an icon opens: away from the edge.
     fn menu_placement(&self) -> menu::Placement {
-        match self.frame.edge {
-            DockEdge::Bottom => menu::Placement::Above,
-            DockEdge::Left => menu::Placement::Right,
-            DockEdge::Right => menu::Placement::Left,
-        }
+        placement_for(self.frame.edge)
     }
 
     /// Where the dock starts along the screen axis it runs on.
@@ -937,7 +984,7 @@ pub(crate) struct App {
     /// Display names already looked up, by app id.
     names: HashMap<String, String>,
     /// Windows whose system transitions are turned off (see `calm_windows`).
-    calmed: Vec<isize>,
+    calmed: std::collections::HashSet<isize>,
     /// Windows already minimized when the dock starts get no animation.
     started: bool,
     stage: Option<Stage>,

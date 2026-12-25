@@ -1,6 +1,6 @@
 [package]
-name = "muelle-hook"
-description = "Tells the Muelle dock a window is about to minimize, before Windows hides it"
+name = "mac-flavor-windows-hook"
+description = "Tells the MAC-Flavor Windows dock a window is about to minimize, before Windows hides it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [lib]
-name = "muelle_hook"
+name = "mac_flavor_windows_hook"
 crate-type = ["cdylib"]
 
 [dependencies]

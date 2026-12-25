@@ -62,7 +62,7 @@ impl DesktopCorner {
             let hwnd = CreateWindowExW(
                 CORNER_EX_STYLE,
                 CORNER_CLASS,
-                w!("Muelle"),
+                w!("MAC-Flavor Windows"),
                 WS_POPUP,
                 0,
                 0,

@@ -443,6 +443,7 @@ impl App {
                     bar.edge_rested(&self.gfx, point)?;
                 }
                 if let Some(bar) = &mut self.menubar {
+                    bar.sync_shared_readers();
                     bar.sync_music_meter();
                 }
             }
@@ -740,6 +741,7 @@ impl App {
                     muelle_shell::log::line(&format!("barra superior en otra pantalla: {error:#}"));
                 }
             }
+            bar.sync_shared_readers();
             bar.sync_music_meter();
         }
         // Windows sometimes omits the shell event when a full-screen app
@@ -806,7 +808,7 @@ impl App {
         // Updating an app name can fail transiently; it must never prevent
         // the dock or bar from returning after full-screen mode.
         if let Err(error) = self.update_menu_bar_app() {
-            eprintln!("muelle: nombre de la barra superior: {error:#}");
+            eprintln!("MAC-Flavor Windows: nombre de la barra superior: {error:#}");
         }
         self.sync_companion();
         self.sync_weather();

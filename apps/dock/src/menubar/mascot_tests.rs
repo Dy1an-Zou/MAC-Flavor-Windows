@@ -21,6 +21,7 @@ fn at(percent: Option<u8>) -> Snapshot {
             }],
             fetched_at: None,
             local_account: None,
+            codex_scope: None,
         };
     }
     snapshot

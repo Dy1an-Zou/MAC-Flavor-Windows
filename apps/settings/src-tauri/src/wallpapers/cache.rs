@@ -83,7 +83,7 @@ pub(super) fn client() -> Result<reqwest::blocking::Client, String> {
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
         .user_agent(concat!(
-            "Muelle/",
+            "MAC-Flavor-Windows/",
             env!("CARGO_PKG_VERSION"),
             " (wallpapers)"
         ))

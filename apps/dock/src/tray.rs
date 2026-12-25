@@ -661,7 +661,8 @@ mod tests {
         assert_eq!(prefs.pinned, [big.to_string()]);
     }
     #[test]
-    fn drop_is_atomic_across_groups_and_retains_closed_apps_when_serialized() {
+    fn drop_is_atomic_across_groups_and_retains_closed_apps_when_serialized()
+    -> serde_json::Result<()> {
         let art = Arc::new(IconImage {
             width: 1,
             height: 1,
@@ -693,8 +694,8 @@ mod tests {
             at: Slot::Before(8),
         };
         op.change(&mut layout, data.all());
-        let bytes = serde_json::to_vec(&layout).unwrap();
-        let layout: muelle_config::TrayLayout = serde_json::from_slice(&bytes).unwrap();
+        let bytes = serde_json::to_vec(&layout)?;
+        let layout: muelle_config::TrayLayout = serde_json::from_slice(&bytes)?;
         assert_eq!(layout.pinned, [u64::MAX.to_string(), "5".into()]);
         assert!(layout.hidden.is_empty());
         assert_eq!(
@@ -719,6 +720,7 @@ mod tests {
             .change(&mut copy, data.all());
             assert_eq!(copy, layout);
         }
+        Ok(())
     }
     #[test]
     fn reorder_uses_neighbors_in_the_same_group_without_changing_pin_overrides() {

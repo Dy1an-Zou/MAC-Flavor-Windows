@@ -117,13 +117,17 @@ impl MenuBarLayout {
 mod tests {
     use super::*;
     #[test]
-    fn old_settings_preserve_the_current_material_and_visible_modules() {
-        let cfg:crate::Config=serde_json::from_str(r#"{"menuBarIconSize":17,"menuBarNotifications":true,"menuBarClockTarget":"clock.exe"}"#).unwrap();
+    fn old_settings_preserve_the_current_material_and_visible_modules() -> serde_json::Result<()> {
+        let cfg: crate::Config = serde_json::from_str(
+            r#"{"menuBarIconSize":17,"menuBarNotifications":true,"menuBarClockTarget":"clock.exe"}"#,
+        )?;
         assert_eq!(cfg.menu_bar_layout, MenuBarLayout::default());
         assert_eq!(cfg.menu_bar_icon_size, 17);
         assert!(cfg.menu_bar_notifications);
         assert_eq!(cfg.menu_bar_clock_target.as_deref(), Some("clock.exe"));
-        let mut layout:MenuBarLayout=serde_json::from_str(r#"{"order":["center","center","noSuchItem","sound"],"hidden":["clock","clock"],"shown":["clock"],"height":90,"blur":120,"center":["input"]}"#).unwrap();
+        let mut layout: MenuBarLayout = serde_json::from_str(
+            r#"{"order":["center","center","noSuchItem","sound"],"hidden":["clock","clock"],"shown":["clock"],"height":90,"blur":120,"center":["input"]}"#,
+        )?;
         layout.normalize();
         assert_eq!(&layout.order[..2], ["center", "sound"]);
         assert_eq!(layout.order.len(), STATUS_ITEMS.len());
@@ -135,5 +139,6 @@ mod tests {
         let stable = layout.clone();
         layout.normalize();
         assert_eq!(layout, stable);
+        Ok(())
     }
 }

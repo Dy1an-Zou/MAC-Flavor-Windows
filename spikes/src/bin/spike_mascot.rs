@@ -13,6 +13,7 @@ mod app {
     // This capture probe plays finite acts, not the interactive companion.
     // Keep its shared module's event boundary without starting the Dock runtime.
     pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
+    pub(crate) fn companion_wake() {}
 }
 
 use std::{

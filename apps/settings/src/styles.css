@@ -143,6 +143,9 @@ input:focus-visible {
 
 .sidebar-version {
   display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  line-height: 1.4;
   justify-content: space-between;
   padding: 10px 8px 0;
   font-size: 11px;

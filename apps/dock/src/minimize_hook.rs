@@ -1,5 +1,5 @@
 //! Hears of a minimize before Windows hides the window (issue #249), through
-//! `muelle_hook.dll` (`crates/muelle-hook`), installed next to `muelle.exe`.
+//! `mac_flavor_windows_hook.dll` (`crates/muelle-hook`), installed next to `mac-flavor-windows.exe`.
 //!
 //! With the genie on, a window vanishes the instant it minimizes, and the
 //! minimize event only comes afterwards: until the stand-in shows, the
@@ -47,7 +47,7 @@ use windows::{
     core::{HSTRING, s, w},
 };
 
-const DLL: &str = "muelle_hook.dll";
+const DLL: &str = "mac_flavor_windows_hook.dll";
 
 /// The message `muelle_cbt_proc` sends the dock's window: `wParam` is the
 /// window about to minimize.
@@ -89,7 +89,9 @@ pub fn set_enabled(on: bool) {
 fn start() -> Option<Hook> {
     let path = std::env::current_exe().ok()?.with_file_name(DLL);
     if !path.is_file() {
-        muelle_shell::log::line("genio: falta muelle_hook.dll; solo el evento de minimizar");
+        muelle_shell::log::line(
+            "genio: falta mac_flavor_windows_hook.dll; solo el evento de minimizar",
+        );
         return None;
     }
     let (sender, started) = mpsc::channel();
@@ -116,7 +118,7 @@ fn run(path: &std::path::Path, started: &mpsc::Sender<Option<u32>>) {
         // Makes the queue `set_enabled` posts to.
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
         let Ok(library) = LoadLibraryW(&HSTRING::from(path.as_os_str())) else {
-            muelle_shell::log::line("genio: no se pudo cargar muelle_hook.dll");
+            muelle_shell::log::line("genio: no se pudo cargar mac_flavor_windows_hook.dll");
             let _ = started.send(None);
             return;
         };

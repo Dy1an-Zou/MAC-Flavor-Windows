@@ -196,7 +196,7 @@ impl Client {
         overflow: bool,
     ) -> windows::core::Result<Vec<Button>> {
         // SAFETY: Batched property cache avoids one cross-process call per property.
-        let result = (|| unsafe {
+        unsafe {
             let cache = self.automation.CreateCacheRequest()?;
             for property in [
                 UIA_AutomationIdPropertyId,
@@ -252,8 +252,7 @@ impl Client {
                 });
             }
             Ok(buttons)
-        })();
-        result
+        }
     }
 
     pub fn connected(&self) -> bool {
@@ -304,7 +303,7 @@ impl Client {
                 let item = candidates.GetElement(i)?;
                 if item.CurrentProcessId()? as u32 != shell
                     || !item.CurrentIsEnabled()?.as_bool()
-                    || item.CurrentClassName()?.to_string() != "SystemTray.NormalButton"
+                    || item.CurrentClassName()? != "SystemTray.NormalButton"
                 {
                     continue;
                 }

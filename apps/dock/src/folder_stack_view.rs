@@ -1846,7 +1846,12 @@ mod tests {
             dock: HWND::default(),
         };
         let data = Arc::new(Snapshot {
-            entries: folder::recent_downloads(folder.to_str().unwrap(), 15)?,
+            entries: folder::recent_downloads(
+                folder
+                    .to_str()
+                    .ok_or_else(|| anyhow::anyhow!("test path is not Unicode"))?,
+                15,
+            )?,
             images: vec![None; 3],
             unavailable: false,
         });

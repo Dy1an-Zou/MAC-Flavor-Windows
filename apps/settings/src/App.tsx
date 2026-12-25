@@ -62,7 +62,7 @@ import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
 import { WeatherSettings } from "./WeatherSettings";
-import { type Texts, LANGUAGE_OPTIONS, resolveLanguage, textsFor } from "./i18n";
+import { type Texts, type ResolvedLanguage, LANGUAGE_OPTIONS, resolveLanguage, loadTexts, textsFor } from "./i18n";
 
 type UpdateState =
   | { kind: "off" }
@@ -92,6 +92,12 @@ const SAVE_INTERVAL_MS = 32;
 /** How long the reset button stays armed after the first click. */
 const RESET_CONFIRM_MS = 4000;
 
+let durations: { locale: string; format: Intl.NumberFormat } | undefined;
+function formatSeconds(locale: string, seconds: number): string {
+  if (durations?.locale !== locale) durations = { locale, format: new Intl.NumberFormat(locale) };
+  return durations.format.format(seconds);
+}
+
 export function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [autostart, setAutostartState] = useState(false);
@@ -116,6 +122,7 @@ export function App() {
   const pending = useRef<Partial<Config> | null>(null);
   const pendingMascotPreview = useRef(false);
   const writes = useRef(Promise.resolve(true));
+  const importing = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const resetTimer = useRef<number | undefined>(undefined);
 
@@ -146,6 +153,15 @@ export function App() {
     }
     return writes.current;
   }, []);
+
+  const drainSettings = useCallback(async () => {
+    let drained: Promise<boolean>;
+    do {
+      drained = flushSettings();
+      if (!await drained) return false;
+    } while (pending.current || writes.current !== drained);
+    return true;
+  }, [flushSettings]);
 
   useEffect(() => {
     let alive = true;
@@ -182,7 +198,7 @@ export function App() {
         if (!alive) return;
         setConfig(loaded);
         setAutostartState(starts);
-        // The only network access in Muelle, and the user can turn it off.
+        // Only check this fork's update channel when enabled.
         if (!loaded.checkUpdates) {
           setUpdateState({ kind: "off" });
           return;
@@ -230,16 +246,10 @@ export function App() {
         return;
       }
       closing = true;
-      // A change can be buffered or queued while an earlier write finishes.
-      let drained: Promise<boolean>;
-      do {
-        drained = flushSettings();
-        if (!await drained) {
-          event.preventDefault();
-          closing = false;
-          return;
-        }
-      } while (pending.current || writes.current !== drained);
+      if (importing.current || !await drainSettings()) {
+        event.preventDefault();
+        closing = false;
+      }
     });
     return () => {
       alive = false;
@@ -251,7 +261,7 @@ export function App() {
       navigation.then((unlisten) => unlisten()).catch(() => { });
       close.then((unlisten) => unlisten()).catch(() => { });
     };
-  }, [flushSettings]);
+  }, [flushSettings, drainSettings]);
 
   useEffect(() => {
     if (config && section === "dock" && weatherTarget) {
@@ -318,21 +328,31 @@ export function App() {
 
   // Saves any change still waiting first, so it cannot overwrite what was
   // imported a moment later.
-  const runImport = useCallback(() => {
-    void flushSettings()
-      .then(() => importSettings(importText))
-      .then((imported) => {
-        setConfig(imported);
-        setImportText("");
-        setImportOpen(false);
-        setImportState("done");
-      })
-      .catch((error) => {
-        const code = String(error);
-        setImportState(code === "empty" || code === "invalid" ? code : "error");
-        if (code !== "empty" && code !== "invalid") logError("import settings")(error);
-      });
-  }, [flushSettings, importText]);
+  const runImport = useCallback(async () => {
+    if (importing.current) return;
+    importing.current = true;
+    try {
+      if (!await drainSettings()) {
+        setImportState("error");
+        return;
+      }
+      // Queue subsequent slider edits after this import. A failed import
+      // must not poison the normal save queue.
+      const job = importSettings(importText);
+      writes.current = job.then(() => true, () => true);
+      const imported = await job;
+      setConfig({ ...imported, ...pending.current });
+      setImportText("");
+      setImportOpen(false);
+      setImportState("done");
+    } catch (error) {
+      const code = String(error);
+      setImportState(code === "empty" || code === "invalid" ? code : "error");
+      if (code !== "empty" && code !== "invalid") logError("import settings")(error);
+    } finally {
+      importing.current = false;
+    }
+  }, [drainSettings, importText]);
 
   const showProject = useCallback(() => {
     openRepository().then(() => setProjectError(false)).catch(() => setProjectError(true));
@@ -383,10 +403,31 @@ export function App() {
     getCurrentWindow().setTheme(windowTheme(appearance)).catch(logError("window theme"));
   }, [appearance]);
 
-  if (!config) return <div className="window" />;
-  const language = resolveLanguage(config.language, config.language === "auto" ? navigator.language : "");
-  const t = textsFor(language);
-  const durationFormat = new Intl.NumberFormat(config.language === "auto" ? navigator.language : config.language);
+  const locale = config?.language === "auto" ? navigator.language : config?.language ?? "en";
+  const requested = resolveLanguage(config?.language ?? "en", locale);
+  const [displayed, setDisplayed] = useState<ResolvedLanguage | null>(null);
+  useEffect(() => {
+    if (!config) return;
+    let current = true;
+    if (textsFor(requested)) {
+      setDisplayed(requested);
+    } else {
+      loadTexts(requested).then(() => {
+        if (current) setDisplayed(requested);
+      }).catch((error) => {
+        if (current) {
+          logError("load language")(error);
+          setDisplayed("en");
+        }
+      });
+    }
+    return () => { current = false; };
+  }, [requested, !!config]);
+
+  // Keep the existing controls in place while a language switch is pending.
+  const language = textsFor(requested) ? requested : displayed;
+  const t = language && textsFor(language);
+  if (!config || !t || !language) return <div className="window" />;
   const chooseFolder = () => {
     pickFolder(config.shortcutsFolder)
       .then((folder) => folder && update({ shortcutsFolder: folder }))
@@ -531,7 +572,7 @@ export function App() {
             <SettingIcon name="external" size={12} />
           </button>
           {projectError ? <p className="project-error" role="alert">{t.githubError}</p> : null}
-          <div className="sidebar-version"><span>Muelle</span><span>{version ? `v${version}` : ""}</span></div>
+          <div className="sidebar-version"><span>MAC-Flavor Windows</span><span>{version ? `v${version}` : ""}</span></div>
         </footer>
       </aside>
 
@@ -887,7 +928,7 @@ export function App() {
                   weather={config.weather ?? true}
                   weatherStyle={config.weatherStyle ?? "sky"}
                   order={dockWidgets(config.dockWidgetOrder)}
-                  locale={config.language === "auto" ? navigator.language : config.language}
+                  locale={locale}
                   wallpaper={wallpaper}
                 />
                 <Row label={t.dockClock} hint={t.dockClockHint}>
@@ -940,9 +981,9 @@ export function App() {
                     hideLabel
                     value={config.genieSpeed}
                     options={[
-                      { value: "normal", label: t.genieSpeedNormal, preview: <SpeedPreview speed="normal" />, detail: `${durationFormat.format(0.5)} s` },
-                      { value: "fast", label: t.genieSpeedFast, preview: <SpeedPreview speed="fast" />, detail: `${durationFormat.format(0.35)} s` },
-                      { value: "faster", label: t.genieSpeedFaster, preview: <SpeedPreview speed="faster" />, detail: `${durationFormat.format(0.25)} s` },
+                      { value: "normal", label: t.genieSpeedNormal, preview: <SpeedPreview speed="normal" />, detail: `${formatSeconds(locale, 0.5)} s` },
+                      { value: "fast", label: t.genieSpeedFast, preview: <SpeedPreview speed="fast" />, detail: `${formatSeconds(locale, 0.35)} s` },
+                      { value: "faster", label: t.genieSpeedFaster, preview: <SpeedPreview speed="faster" />, detail: `${formatSeconds(locale, 0.25)} s` },
                     ]}
                     onChange={(genieSpeed) => update({ genieSpeed })}
                   />

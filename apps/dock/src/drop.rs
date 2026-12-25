@@ -10,7 +10,7 @@ use windows::{
                 CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
                 DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
             },
-            SystemServices::MODIFIERKEYS_FLAGS,
+            SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS},
         },
         UI::Shell::{DragQueryFileW, HDROP},
     },
@@ -38,35 +38,71 @@ fn resolve_drop_effect(allowed: DROPEFFECT, chosen: DROPEFFECT) -> DROPEFFECT {
     }
 }
 
-/// Writes the chosen effect, limited to those the drag source allows.
-fn answer(effect: *mut DROPEFFECT, chosen: DROPEFFECT) {
+/// Keep the source mask and the latest modifiers together all the way to
+/// dispatch. A refused action must never be queued, even on a direct Drop.
+#[derive(Clone, Copy)]
+pub(crate) struct DropIntent {
+    pub allowed: DROPEFFECT,
+    pub keys: MODIFIERKEYS_FLAGS,
+}
+
+impl DropIntent {
+    pub fn control(self) -> bool {
+        self.keys.contains(MK_CONTROL)
+    }
+
+    pub fn shift(self) -> bool {
+        self.keys.contains(MK_SHIFT)
+    }
+
+    pub fn resolve(self, effect: DROPEFFECT) -> DROPEFFECT {
+        let mask = if self.control() {
+            DROPEFFECT(self.allowed.0 & !DROPEFFECT_MOVE.0)
+        } else {
+            self.allowed
+        };
+        resolve_drop_effect(mask, effect)
+    }
+}
+
+fn answer(
+    effect: *mut DROPEFFECT,
+    keys: MODIFIERKEYS_FLAGS,
+    dispatch: impl FnOnce(DropIntent) -> DROPEFFECT,
+) {
     if effect.is_null() {
         return;
     }
-    // SAFETY: OLE passes a valid pointer holding the allowed effects.
-    unsafe { *effect = resolve_drop_effect(*effect, chosen) };
+    // SAFETY: OLE passes the allowed effects in this in/out parameter.
+    let allowed = unsafe { *effect };
+    let chosen = dispatch(DropIntent { allowed, keys });
+    unsafe { *effect = chosen };
 }
 
 impl IDropTarget_Impl for DropTarget_Impl {
     fn DragEnter(
         &self,
         data: Ref<IDataObject>,
-        _keys: MODIFIERKEYS_FLAGS,
+        keys: MODIFIERKEYS_FLAGS,
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         let files = data.ok().map(dropped_files).unwrap_or_default();
-        answer(effect, app::drag_enter(files, point.x, point.y));
+        answer(effect, keys, |intent| {
+            app::drag_enter(files, point.x, point.y, intent)
+        });
         Ok(())
     }
 
     fn DragOver(
         &self,
-        _keys: MODIFIERKEYS_FLAGS,
+        keys: MODIFIERKEYS_FLAGS,
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        answer(effect, app::drag_over(point.x, point.y));
+        answer(effect, keys, |intent| {
+            app::drag_over(point.x, point.y, intent)
+        });
         Ok(())
     }
 
@@ -78,11 +114,13 @@ impl IDropTarget_Impl for DropTarget_Impl {
     fn Drop(
         &self,
         _data: Ref<IDataObject>,
-        _keys: MODIFIERKEYS_FLAGS,
+        keys: MODIFIERKEYS_FLAGS,
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        answer(effect, app::drop_files(point.x, point.y));
+        answer(effect, keys, |intent| {
+            app::drop_files(point.x, point.y, intent)
+        });
         Ok(())
     }
 }
@@ -123,7 +161,10 @@ mod tests {
     #[test]
     fn native_stack_file_round_trips_as_one_real_file() -> anyhow::Result<()> {
         use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-        let path = std::env::temp_dir().join(format!("Muelle 拖出 {}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "MAC-Flavor Windows 拖出 {}.txt",
+            std::process::id()
+        ));
         std::fs::File::create_new(&path)?;
         // SAFETY: The shell object is released on this test thread before uninitializing OLE.
         unsafe { OleInitialize(None)? };

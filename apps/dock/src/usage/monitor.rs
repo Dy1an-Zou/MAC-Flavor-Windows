@@ -53,7 +53,7 @@ fn cache_path() -> Option<PathBuf> {
 
 /// Never substitute a weekly limit for a reset primary window. A secondary
 /// limit can reset earlier and must disappear independently.
-fn expire_resets(usage: &mut ProviderUsage, now: SystemTime) -> bool {
+pub(super) fn expire_resets(usage: &mut ProviderUsage, now: SystemTime) -> bool {
     let expired = |w: &super::Window| w.resets_at.is_some_and(|at| SystemTime::from(at) <= now);
     if usage.windows.first().is_some_and(expired) {
         *usage = ProviderUsage::default();
@@ -362,9 +362,20 @@ pub(super) fn merge(previous: &mut ProviderUsage, mut fetched: ProviderUsage) {
     let now = SystemTime::now();
     expire_resets(&mut fetched, now);
     expire_resets(previous, now);
+    // Offline rollouts can contain an older quota than the last API
+    // reading. A change of account, logout or reset always wins.
+    if previous.codex_scope.is_some()
+        && previous.codex_scope == fetched.codex_scope
+        && !previous.windows.is_empty()
+        && fetched.state == State::Ready
+        && previous.fetched_at > fetched.fetched_at
+    {
+        return;
+    }
     // A logout (`SignIn`) does clear it.
     if fetched.state == State::Unavailable
         && previous.local_account.is_none()
+        && (fetched.codex_scope.is_none() || previous.codex_scope == fetched.codex_scope)
         && !previous.windows.is_empty()
     {
         previous.state = State::Unavailable;
@@ -411,6 +422,7 @@ mod cache_tests {
             }],
             fetched_at: Some(SystemTime::now()),
             local_account: None,
+            codex_scope: None,
         }
     }
 
@@ -425,6 +437,22 @@ mod cache_tests {
         assert_eq!(loaded.providers[0].compact_text(), "58%");
         assert_eq!(loaded.providers[1].compact_text(), "—");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn codex_cache_cannot_regress_or_follow_a_different_account() {
+        let mut last = reading(60);
+        last.codex_scope = Some(1);
+        let mut older = last.clone();
+        older.fetched_at = Some(SystemTime::now() - Duration::from_secs(120));
+        older.windows[0].used_percent = 10;
+        merge(&mut last, older.clone());
+        assert_eq!(last.compact_text(), "58%");
+        older.codex_scope = Some(2);
+        merge(&mut last, older);
+        assert_eq!(last.compact_text(), "90%");
+        merge(&mut last, super::super::sign_in());
+        assert!(last.windows.is_empty());
     }
 
     #[test]

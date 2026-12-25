@@ -264,6 +264,7 @@ impl Snapshot {
         input: Option<keyboard::Context>,
         dates: calendar::Options,
         accessories: Option<&Accessories>,
+        mic: &mut audio::InputWatch,
     ) -> Result<Self, Fault> {
         Ok(match source {
             Source::Search => Self::Search(muelle_search::QuickIndex::read()),
@@ -286,7 +287,9 @@ impl Snapshot {
                     .and_then(|a| a.paired.as_deref());
                 Self::Bluetooth(bluetooth::read(source == Source::Nearby, alive, cache))
             }
-            Source::Audio => Self::Audio(audio::Audio::read(detail).map_err(|_| Fault::Temporary)?),
+            Source::Audio => {
+                Self::Audio(audio::Audio::read(detail, mic).map_err(|_| Fault::Temporary)?)
+            }
         })
     }
 }
@@ -336,6 +339,10 @@ impl Lane {
                 let apartment = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
                     .ok()
                     .map(|()| Apartment);
+                let mut mic = audio::InputWatch {
+                    hwnd,
+                    binding: None,
+                };
                 while let Ok(job) = rx.recv() {
                     if !alive.load(Ordering::Acquire)
                         && !job.change.as_ref().is_some_and(Change::continuous)
@@ -360,6 +367,7 @@ impl Lane {
                             job.input,
                             job.dates,
                             job.accessories.as_deref(),
+                            &mut mic,
                         )
                     } else {
                         Err(Fault::Temporary)
@@ -600,16 +608,18 @@ mod tests {
         };
         let slide = |percent| Change::Audio(audio::Change::Input("mic".into(), percent));
         for n in 0..=100 {
-            lane.push(job(Some(slide(n)))).unwrap();
+            assert!(lane.push(job(Some(slide(n)))).is_ok());
         }
-        lane.push(job(Some(Change::Power(devices::Energy::Saver(true)))))
-            .unwrap();
-        lane.push(job(None)).unwrap();
+        assert!(
+            lane.push(job(Some(Change::Power(devices::Energy::Saver(true)))))
+                .is_ok()
+        );
+        assert!(lane.push(job(None)).is_ok());
         assert_eq!(lane.queued.len(), 3);
         let mut bus = Bus::new(0);
         bus.lanes.insert(Source::Audio, lane);
         drop(bus);
-        assert_eq!(rx.try_recv().unwrap().change, Some(slide(100)));
+        assert_eq!(rx.try_recv().map(|job| job.change), Ok(Some(slide(100))));
         assert!(rx.try_recv().is_err());
     }
 }

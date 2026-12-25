@@ -1,4 +1,4 @@
-# Builds the one-step installer: Muelle_<version>_x64-setup.exe.
+# Builds the one-step installer: MAC-Flavor Windows_<version>_x64-setup.exe.
 # Usage: scripts/build-installer.ps1   (from any folder)
 #
 # With TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) set,
@@ -14,15 +14,15 @@ try {
     $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
     $triple = 'x86_64-pc-windows-msvc'
 
-    cargo build --release -p muelle -p muelle-hook
+    cargo build --release -p mac-flavor-windows -p mac-flavor-windows-hook
     if ($LASTEXITCODE) { throw 'cargo build muelle failed' }
 
     # Tauri bundles sidecars from src-tauri/binaries/<name>-<target triple>.exe.
     $binaries = Join-Path $root 'apps/settings/src-tauri/binaries'
     New-Item -ItemType Directory -Force $binaries -ErrorAction Stop | Out-Null
-    Copy-Item (Join-Path $target 'release/muelle.exe') (Join-Path $binaries "muelle-$triple.exe") -Force -ErrorAction Stop
-    # The genie's minimize hook, installed next to muelle.exe (a bundle resource).
-    Copy-Item (Join-Path $target 'release/muelle_hook.dll') (Join-Path $binaries 'muelle_hook.dll') -Force -ErrorAction Stop
+    Copy-Item (Join-Path $target 'release/mac-flavor-windows.exe') (Join-Path $binaries "mac-flavor-windows-$triple.exe") -Force -ErrorAction Stop
+    # The genie's minimize hook, installed next to mac-flavor-windows.exe (a bundle resource).
+    Copy-Item (Join-Path $target 'release/mac_flavor_windows_hook.dll') (Join-Path $binaries 'mac_flavor_windows_hook.dll') -Force -ErrorAction Stop
 
     $configs = @('--config', 'src-tauri/tauri.bundle.conf.json')
     if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {

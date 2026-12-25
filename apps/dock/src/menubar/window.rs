@@ -182,7 +182,7 @@ pub(super) unsafe extern "system" fn mirror_proc(
         HIDE_ANIMATION_DONE => MirrorEvent::FinishHide(Some(w.0)),
         PANEL_CLOSE_DONE => MirrorEvent::FinishPanelClose(Some(w.0)),
         SHRINK_WINDOW => MirrorEvent::FinishWindowShrink,
-        DISMISS_ISLAND => MirrorEvent::Dismiss,
+        DISMISS_ISLAND => MirrorEvent::OutsideClick,
         WM_DPICHANGED => MirrorEvent::DpiChanged,
         // Outside the dock's borrow: the drag runs its own message loop.
         SHELF_DRAG => {
@@ -217,6 +217,7 @@ pub(super) unsafe extern "system" fn mirror_proc(
 fn status_message(msg: u32, w: WPARAM) -> Option<StatusEvent> {
     Some(match msg {
         flyout::CHANGED => StatusEvent::Changed,
+        flyout::MIC_CHANGED => StatusEvent::Microphone,
         flyout::FOCUS_LOST => StatusEvent::Blur,
         WM_TIMER if w.0 == flyout::HOVER => StatusEvent::Hover,
         WM_TIMER if w.0 == flyout::REFRESH => StatusEvent::Refresh,
@@ -322,7 +323,7 @@ pub(super) unsafe extern "system" fn bar_proc(
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => app::menu_bar_finish_panel_close(None),
         PANEL_CLOSE_DONE => app::menu_bar_finish_panel_close(Some(w.0)),
         SHRINK_WINDOW => app::menu_bar_finish_window_shrink(),
-        DISMISS_ISLAND => app::menu_bar_dismiss_island(),
+        DISMISS_ISLAND => app::menu_bar_outside_click(),
         // Outside the dock's borrow: the drag runs its own message loop.
         SHELF_DRAG => crate::shelf::drag_out(w.0 as u64),
         crate::shelf::CHANGED => app::menu_bar_shelf_changed(),

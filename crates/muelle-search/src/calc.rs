@@ -73,6 +73,18 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
                 }
                 i += 1;
             }
+            // Also understand the scientific notation produced by format().
+            if matches!(chars.get(i), Some('e' | 'E')) {
+                let digits = i + 1 + usize::from(matches!(chars.get(i + 1), Some('+' | '-')));
+                if chars.get(digits).is_some_and(char::is_ascii_digit) {
+                    number.extend(&chars[i..digits]);
+                    i = digits;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        number.push(chars[i]);
+                        i += 1;
+                    }
+                }
+            }
             tokens.push(Token::Num(number.parse().ok()?));
         } else if c.is_alphabetic() {
             let start = i;
@@ -271,7 +283,13 @@ impl Parser {
                         "exp" => f64::exp,
                         _ => return None,
                     };
-                    let argument = self.unary()?;
+                    // An explicit closing parenthesis ends this call. Only the
+                    // unparenthesized form (sqrt 9) consumes a unary expression.
+                    let argument = if self.peek() == Some(&Token::Op('(')) {
+                        self.primary()?
+                    } else {
+                        self.unary()?
+                    };
                     self.operations += 1;
                     Some(Operand::plain(function(argument.value)))
                 }
@@ -312,6 +330,11 @@ mod tests {
 
     #[test]
     fn functions_and_constants() {
+        assert_eq!(result("floor(1.5)^2").as_deref(), Some("1"));
+        assert_eq!(result("sqrt(9)%").as_deref(), Some("0.03"));
+        assert_eq!(result("sqrt(floor(3.2)^2)").as_deref(), Some("3"));
+        assert_eq!(result("1e-3 * 2").as_deref(), Some("0.002"));
+        assert_eq!(result("=1e-10").as_deref(), Some("1e-10"));
         assert_eq!(result("sqrt(81)").as_deref(), Some("9"));
         assert_eq!(result("sqrt 16 + 1").as_deref(), Some("5"));
         assert_eq!(result("2pi").as_deref(), Some("6.28318530718"));

@@ -300,7 +300,7 @@ pub struct Config {
     /// The mascot comes out for moments worth it (an AI plan resetting or
     /// running out, the charger, energy saver).
     pub mascot: bool,
-    /// FlavorMAC starts with Xiatiao unless a companion was already chosen.
+    /// MAC-Flavor Windows starts with Xiatiao unless a companion was already chosen.
     pub mascot_character: MascotCharacter,
     /// Keep a lively companion on the visible Dock between events, visiting
     /// the menu bar now and then. On by default; does not prevent automatic
@@ -309,7 +309,7 @@ pub struct Config {
     /// The mascot also suggests a break after 90 minutes of work without a
     /// pause. Off by default: a reminder is only welcome when asked for.
     pub mascot_break_reminder: bool,
-    /// Settings can check the upstream Muelle release channel when opened.
+    /// Settings can check this distribution's release channel when opened.
     pub check_updates: bool,
     /// With `check_updates`: once a day, while the user is away from the
     /// computer, new versions are downloaded and installed without asking.
@@ -648,8 +648,8 @@ impl Default for Config {
             mascot_character: MascotCharacter::Xiatiao,
             mascot_always_visible: true,
             mascot_break_reminder: false,
-            // The upstream installer replaces FlavorMAC. Keep the user's
-            // saved preferences and opt new profiles out of this channel.
+            // Checking for and installing updates is opt-in for new profiles.
+            // Explicit preferences in an existing installation are retained.
             check_updates: false,
             auto_update: false,
             language: Language::Auto,

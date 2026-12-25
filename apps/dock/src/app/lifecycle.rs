@@ -71,6 +71,33 @@ use super::{
     with_app, with_app_then,
 };
 
+// Explorer forgets every registered strip when it restarts. The geometry
+// cache and its old registration must be invalidated together on each display.
+fn reset_work_area<S, A>(stage: &mut Option<S>, appbar: &mut Option<A>) {
+    *stage = None;
+    *appbar = None;
+}
+
+#[test]
+fn fresh_work_area_reserves_an_unchanged_layout_on_each_display() {
+    for screen in [0, -1920] {
+        let mut stage = Some(screen);
+        let mut registration = Some(1);
+        reset_work_area(&mut stage, &mut registration);
+        assert_eq!(registration, None);
+        let mut reservations = 0;
+        for _ in 0..2 {
+            if stage == Some(screen) {
+                continue;
+            }
+            registration.get_or_insert(2);
+            stage = Some(screen);
+            reservations += 1;
+        }
+        assert_eq!((registration, reservations), (Some(2), 1));
+    }
+}
+
 pub fn request_quit() {
     // SAFETY: Searches for the window and posts a message with no associated data.
     unsafe {
@@ -135,7 +162,7 @@ pub(super) fn create_visual_surface(
         let visual = CreateWindowExW(
             style,
             VISUAL_WINDOW_CLASS,
-            w!("Muelle"),
+            w!("MAC-Flavor Windows"),
             WS_POPUP,
             0,
             0,
@@ -221,7 +248,9 @@ pub(super) fn message_loop() {
                 let status = GetMessageW(&mut msg, None, 0, 0);
                 if status.0 <= 0 {
                     if status.0 < 0 {
-                        eprintln!("muelle: error al leer la cola de mensajes de Windows");
+                        eprintln!(
+                            "MAC-Flavor Windows: error al leer la cola de mensajes de Windows"
+                        );
                     }
                     return;
                 }
@@ -262,7 +291,7 @@ pub fn run() -> Result<()> {
         let input = CreateWindowExW(
             base | WINDOW_EX_STYLE::default(),
             class,
-            w!("Muelle"),
+            w!("MAC-Flavor Windows"),
             WS_POPUP,
             0,
             0,
@@ -367,7 +396,7 @@ pub fn run() -> Result<()> {
             display_ids: Vec::new(),
             followed_display: None,
             names: HashMap::new(),
-            calmed: Vec::new(),
+            calmed: Default::default(),
             started: false,
             stage: None,
             backdrop_startup: super::backdrops::StartupRecovery::default(),
@@ -416,7 +445,7 @@ pub fn run() -> Result<()> {
         // Pins and unpins made on the Windows taskbar while Muelle was closed.
         // Already pruned just above: resolving every pin again is slow at sign-in.
         if let Err(error) = app.apply_taskbar_pins(false) {
-            eprintln!("muelle: apps fijadas de la barra de Windows: {error:#}");
+            eprintln!("MAC-Flavor Windows: apps fijadas de la barra de Windows: {error:#}");
         }
         muelle_shell::log::line("inicio: composición inicial del Dock");
         app.sync().context("inicio: componer el Dock")?;
@@ -637,12 +666,12 @@ impl App {
         self.schedule_update();
         let settings = env::current_exe()
             .ok()
-            .map(|exe| exe.with_file_name("muelle-settings.exe"))
+            .map(|exe| exe.with_file_name("mac-flavor-windows-settings.exe"))
             .filter(|path| path.exists());
         if let Some(settings) = settings
             && let Err(error) = std::process::Command::new(settings).arg("--update").spawn()
         {
-            eprintln!("muelle: actualización: {error}");
+            eprintln!("MAC-Flavor Windows: actualización: {error}");
         }
     }
 
@@ -667,7 +696,9 @@ impl App {
                 // Re-assert disabled DWM transitions immediately before handing
                 // back to the real window so apps that reset the attribute
                 // (e.g. Firefox) do not play Windows' restore zoom over genie.
-                muelle_shell::system::set_window_transitions(flight.hwnd, false);
+                if self.calmed.contains(&flight.hwnd) {
+                    muelle_shell::system::suppress_genie_transitions(flight.hwnd, true);
+                }
                 restore = Some(flight.hwnd);
             }
             if !going && let Some(snapshot) = flight.take_snapshot_for_restore() {
@@ -715,13 +746,13 @@ impl App {
         muelle_shell::launcher::restore_start_menu();
         // Otherwise the bar shows no app name until the user switches windows.
         if let Err(error) = self.update_menu_bar_app() {
-            eprintln!("muelle: barra superior: {error:#}");
+            eprintln!("MAC-Flavor Windows: barra superior: {error:#}");
         }
         // Otherwise no bar is dimmed until the user switches windows.
         if self.config.menu_bar_dim_inactive {
             self.follow_focus();
             if let Err(error) = self.update_fullscreen() {
-                eprintln!("muelle: atenuar la barra de otras pantallas: {error:#}");
+                eprintln!("MAC-Flavor Windows: atenuar la barra de otras pantallas: {error:#}");
             }
         }
         muelle_shell::log::line(&format!(
@@ -744,7 +775,11 @@ impl App {
             move || {
                 // Only with the guard watching, which gives the taskbar back
                 // if the dock dies. At sign-in it may still be starting.
-                let hidden = crate::guard::wait_ready(GUARD_READY_WAIT) && taskbar::take_over();
+                let mut hidden = crate::guard::wait_ready(GUARD_READY_WAIT) && taskbar::take_over();
+                if hidden && !crate::guard::wait_ready(std::time::Duration::ZERO) {
+                    taskbar::give_back_on_exit();
+                    hidden = false;
+                }
                 // SAFETY: Only a message with scalar data is sent to our UI.
                 unsafe {
                     let _ = PostMessageW(
@@ -802,8 +837,13 @@ impl App {
         // it at sign-in: it is invisible now, so the focus leaves it (#48).
         self.leave_hidden_taskbar()?;
         if rebuild {
-            self.appbar = None;
+            reset_work_area(&mut self.stage, &mut self.appbar);
             self.appbar = AppBar::register(self.input, APPBAR_CALLBACK);
+            for mirror in &mut self.dock_mirrors {
+                // Mirrors retained without transparency also need a new strip.
+                // Re-register on refresh only if the surface survives recovery.
+                reset_work_area(&mut mirror.stage, &mut mirror.appbar);
+            }
             self.menubar = None;
             self.apply_menu_bar_setting();
             return self.recover_dock_backdrops();

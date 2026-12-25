@@ -24,6 +24,43 @@ fn save_then_load_should_round_trip() {
 }
 
 #[test]
+fn invalid_and_failed_imports_leave_both_files_untouched() -> Result<(), Box<dyn std::error::Error>>
+{
+    let path = scratch("transactional-import");
+    let backup = path.with_extension("json.before-import");
+    let initial = Config {
+        icon_size: 48,
+        pinned: vec!["app".into()],
+        ..Config::default()
+    };
+    save(&path, &initial)?;
+    let original = fs::read(&path)?;
+    let patch = |s: &str| serde_json::from_str(s);
+    let next = import_preferences(&path, patch(r#"{"iconSize":64,"pinned":[]}"#)?)?;
+    assert_eq!(next.icon_size, 64);
+    assert_eq!(next.pinned, ["app"]);
+    let current = fs::read(&path)?;
+    assert_eq!(fs::read(&backup)?, original);
+    for bad in [
+        r#"{"iconSize":"large"}"#,
+        r#"{"pinned":[]}"#,
+        r#"{"unknown":true}"#,
+    ] {
+        assert!(import_preferences(&path, patch(bad)?).is_err());
+        assert_eq!(fs::read(&backup)?, original);
+        assert_eq!(fs::read(&path)?, current);
+    }
+    import_preferences(&path, patch(r#"{"iconSize":64}"#)?)?;
+    assert_eq!(fs::read(&backup)?, original);
+    // Force the final write to fail without changing file permissions.
+    fs::create_dir(path.with_extension("json.tmp"))?;
+    assert!(import_preferences(&path, patch(r#"{"iconSize":56}"#)?).is_err());
+    assert_eq!(fs::read(&backup)?, original);
+    assert_eq!(fs::read(&path)?, current);
+    Ok(())
+}
+
+#[test]
 fn settings_patch_keeps_dock_edits_made_since_opening() -> Result<(), ConfigError> {
     let path = scratch("settings-patch");
     let initial = Config::default();
@@ -213,6 +250,7 @@ fn an_unreadable_file_is_set_aside_instead_of_blocking_every_save()
     // made every later save fail, so no setting could ever change.
     for (name, broken) in [
         ("empty", Vec::new()),
+        ("partial-cjk", vec![b'{', b'"', 0xe6, 0x96]),
         ("zeros", vec![0u8; 512]),
         ("garbage", b"{\"iconSize\": 4".to_vec()),
     ] {

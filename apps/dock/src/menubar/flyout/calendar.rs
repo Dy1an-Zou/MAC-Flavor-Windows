@@ -359,15 +359,15 @@ impl Flyout {
 mod tests {
     use super::*;
     #[test]
-    fn all_months_have_complete_weeks_and_leap_days_survive_clamping() {
-        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
-        assert_eq!(shifted(d(2024, 1, 31), 1), d(2024, 2, 29));
-        assert_eq!(shifted(d(2025, 1, 31), 1), d(2025, 2, 28));
-        assert_eq!(shifted(d(2025, 1, 1), -1), d(2024, 12, 1));
+    fn all_months_have_complete_weeks_and_leap_days_survive_clamping() -> Result<(), &'static str> {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).ok_or("invalid calendar date");
+        assert_eq!(shifted(d(2024, 1, 31)?, 1), d(2024, 2, 29)?);
+        assert_eq!(shifted(d(2025, 1, 31)?, 1), d(2025, 2, 28)?);
+        assert_eq!(shifted(d(2025, 1, 1)?, -1), d(2024, 12, 1)?);
         for year in 2000..=2030 {
             for m in 1..=12 {
                 for sunday in [true, false] {
-                    let day = d(year, m, 1);
+                    let day = d(year, m, 1)?;
                     let dates = cells(day, sunday);
                     assert!(dates.len() == 35 || dates.len() == 42);
                     assert_eq!(
@@ -381,5 +381,6 @@ mod tests {
                 }
             }
         }
+        Ok(())
     }
 }

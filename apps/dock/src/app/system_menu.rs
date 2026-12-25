@@ -164,7 +164,7 @@ fn confirmed(question: &str) -> bool {
         MessageBoxW(
             None,
             &HSTRING::from(question),
-            w!("Muelle"),
+            w!("MAC-Flavor Windows"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_SYSTEMMODAL,
         )
     };

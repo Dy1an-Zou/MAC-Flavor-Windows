@@ -18,13 +18,20 @@ const compiled = new Map();
 for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   const filename = path.join(source, file);
   const { code } = await transformWithEsbuild(readFileSync(filename, "utf8"), filename, {
-    format: "cjs", jsx: "automatic",
+    format: "cjs", jsx: "automatic", supported: { "dynamic-import": false },
   });
   compiled.set(filename, runInThisContext(`(function(require,module,exports){${code}\n})`, { filename }));
 }
 const texts = Object.fromEntries(["en", "es", "fr", "de", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa"].map((language) => [
   language, JSON.parse(readFileSync(path.join(source, "i18n", `${language}.json`), "utf8")),
 ]));
+// The synchronous render harness exercises every locale. Warm the real
+// loader once here. Its cold and shared-promise behavior is tested separately.
+const localePath = path.join(source, "i18n.ts");
+const catalog = { exports: {} };
+compiled.get(localePath)(createRequire(localePath), catalog, catalog.exports);
+await Promise.all(Object.keys(texts).map(catalog.exports.loadTexts));
+
 const base = {
   language: "en", menuBar: true, smartHide: false,
   iconSize: 48, magnifiedSize: 77,
@@ -86,6 +93,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
     setTheme(theme) { this.themes.push(theme); return Promise.resolve(); },
   };
   const mocks = {
+    "./i18n": catalog.exports,
     "@tauri-apps/api/app": { getVersion: async () => "0.1.26" },
     "@tauri-apps/api/event": {
       listen: async (event, callback) => {
@@ -103,6 +111,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
           case "open_weather_location_settings": weatherCalls.push("privacy"); return;
           case "open_weather_attribution": weatherCalls.push("source"); return;
           case "get_config": return { ...loaded };
+          case "import_settings": return galleryNative.importSettings(args.text);
           case "settings_target": { const target = settingsTarget; settingsTarget = null; return target; }
           case "get_autostart": return false;
           case "windows_preferences": return {
@@ -173,7 +182,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
     async mount() { render(); const cleanup = effects.map((effect) => effect()); await settle(); return () => cleanup.forEach((fn) => fn?.()); },
     change(label, value) { find((node) => node.props.label === label && typeof node.props.onChange === "function").props.onChange(value); },
     button(text) { find((node) => node.type === "button" && node.props.children === text).props.onClick(); },
-    input(label, value) { find((node) => node.type === "input" && node.props["aria-label"] === label).props.onChange({ target: { value } }); },
+    input(label, value) { find((node) => (node.type === "input" || node.type === "textarea") && node.props["aria-label"] === label).props.onChange({ target: { value } }); },
     submit() { find((node) => node.type === "form").props.onSubmit({ preventDefault() { } }); },
     body() { return gallery || weather ? render() : find((node) => node.props.className === "content-body"); },
     fire(delay) { for (const [id, timer] of [...timers]) if (timer.delay === delay) { timers.delete(id); timer.callback(); } },
@@ -1109,6 +1118,30 @@ test("failed writes remain retryable and prevent closing until saved", async () 
     assert.equal(await view.close(), false);
     assert.deepEqual(view.calls, Array(3).fill({ menuBarMusic: false }));
     assert.ok(!renderToStaticMarkup(view.body()).includes(texts.en.saveError));
+  } finally { unmount(); }
+});
+
+test("an unsuccessful save cannot cross an import and overwrite it at close", async () => {
+  let fail = true;
+  const imports = [];
+  const view = fixture("system", {}, async () => { if (fail) throw new Error("disk busy"); }, {
+    importSettings(text) { imports.push(text); return { ...base, checkUpdates: true }; },
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.checkUpdates, false);
+    view.button(texts.en.importSettingsOpen);
+    view.input(texts.en.importSettingsPaste, '{"checkUpdates":true}');
+    view.button(texts.en.importSettingsApply);
+    await settle();
+    assert.deepEqual(imports, []);
+    assert.equal(view.calls.length, 1);
+    fail = false;
+    view.button(texts.en.importSettingsApply);
+    await settle();
+    assert.equal(imports.length, 1);
+    assert.equal(await view.close(), false);
+    assert.deepEqual(view.calls, [{ checkUpdates: false }, { checkUpdates: false }]);
   } finally { unmount(); }
 });
 

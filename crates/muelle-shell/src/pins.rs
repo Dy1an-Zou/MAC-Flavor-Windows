@@ -63,12 +63,25 @@ pub fn taskbar_pins() -> Vec<String> {
 /// unpinned".
 #[must_use]
 pub fn taskbar_pins_if_readable() -> Option<Vec<String>> {
+    taskbar_pins_for_sync(&[])
+}
+
+/// A missing shortcut is an unpin. An unreadable shortcut or a temporarily
+/// offline volume is not. Reuse only identities from the previous snapshot.
+pub fn taskbar_pins_for_sync(previous: &[String]) -> Option<Vec<String>> {
     let appdata = env::var("APPDATA").ok()?;
     let folder = PathBuf::from(appdata)
         .join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
+    let mut complete = true;
     let links = fs::read_dir(folder).map(|entries| {
         entries
-            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry.path()),
+                Err(_) => {
+                    complete = false;
+                    None
+                }
+            })
             .filter(|path| {
                 path.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
@@ -77,7 +90,10 @@ pub fn taskbar_pins_if_readable() -> Option<Vec<String>> {
     });
     // Either source alone still gives pins: Windows 10 may have shortcuts
     // and no `Favorites` value yet, if the taskbar was never edited.
-    let (favorites, mut links) = match (favorites(), links) {
+    let favorites = favorites();
+    let have_favorites = favorites.is_some();
+    complete &= links.is_ok();
+    let (favorites, mut links) = match (favorites, links) {
         (None, Err(_)) => return None,
         (favorites, links) => (favorites.unwrap_or_default(), links.unwrap_or_default()),
     };
@@ -87,6 +103,16 @@ pub fn taskbar_pins_if_readable() -> Option<Vec<String>> {
     let mut found: Vec<(usize, String)> = Vec::new();
     for link in &links {
         let Some(id) = shortcut_id(link) else {
+            // Only unresolved links need a second look, never the common path.
+            match read_link(link) {
+                Some((Some(target), _)) => {
+                    let id = normalize_id(&target);
+                    if previous.contains(&id) && !Path::new(&target).exists() {
+                        found.push((usize::MAX, id));
+                    }
+                }
+                _ => complete = false,
+            }
             continue;
         };
         let position = link
@@ -110,7 +136,36 @@ pub fn taskbar_pins_if_readable() -> Option<Vec<String>> {
             pins.push(id);
         }
     }
+    retain_unreadable_pins(&mut pins, previous, complete, have_favorites);
     Some(pins)
+}
+
+fn retain_unreadable_pins(
+    pins: &mut Vec<String>,
+    previous: &[String],
+    complete: bool,
+    have_favorites: bool,
+) {
+    if complete && have_favorites {
+        return;
+    }
+    for id in previous {
+        if (!complete || (!have_favorites && id.starts_with(APPS_FOLDER))) && !pins.contains(id) {
+            pins.push(id.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_pin_snapshot_does_not_remove_an_offline_group_member() {
+    let prior = vec![r"F:\tools\editor.exe".to_owned(), "active".to_owned()];
+    let mut snapshot = vec!["active".to_owned()];
+    retain_unreadable_pins(&mut snapshot, &prior, false, true);
+    assert!(snapshot.contains(&prior[0]));
+    let mut removed = vec!["active".to_owned()];
+    retain_unreadable_pins(&mut removed, &prior, true, true);
+    assert!(!removed.contains(&prior[0]));
 }
 
 /// Tells a window, by posting it `message`, when apps are pinned to or

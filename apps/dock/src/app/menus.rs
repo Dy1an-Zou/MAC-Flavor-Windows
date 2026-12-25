@@ -41,7 +41,7 @@ pub(super) fn run_outside(outside: Outside) {
     let submit = |action| {
         let result = shell_work::dispatch(action);
         if let Err(error) = result {
-            eprintln!("muelle: operación no iniciada: {error:#}");
+            eprintln!("MAC-Flavor Windows: operación no iniciada: {error:#}");
             shell_work::notify_not_started();
         }
     };
@@ -246,14 +246,6 @@ impl App {
     /// The shortcuts folder's menu, above its icon. The label hides while
     /// the menu is open, as for the context menu.
     pub(super) fn folder_menu(&mut self, folder: String) -> Result<Option<Outside>> {
-        self.folder_menu_sorted(folder, FolderSort::Name)
-    }
-
-    pub(super) fn folder_menu_sorted(
-        &mut self,
-        folder: String,
-        sort: FolderSort,
-    ) -> Result<Option<Outside>> {
         let Some(anchor) = self.hovered.and_then(|index| self.anchor_beside(index)) else {
             return Ok(None);
         };
@@ -261,6 +253,16 @@ impl App {
             .stage
             .as_ref()
             .map_or(menu::Placement::Above, Stage::menu_placement);
+        self.folder_menu_at(folder, FolderSort::Name, anchor, placement)
+    }
+
+    pub(super) fn folder_menu_at(
+        &mut self,
+        folder: String,
+        sort: FolderSort,
+        anchor: POINT,
+        placement: menu::Placement,
+    ) -> Result<Option<Outside>> {
         self.close_preview();
         self.close_group_view();
         self.close_folder_stack();
@@ -787,7 +789,7 @@ impl App {
             }
             CMD_REMOVE_FOLDER => {
                 if let Err(error) = forget_shortcuts_folder(&self.config) {
-                    eprintln!("muelle: {error}");
+                    eprintln!("MAC-Flavor Windows: {error}");
                 }
                 self.config.shortcuts_folder = None;
                 self.refresh()?;

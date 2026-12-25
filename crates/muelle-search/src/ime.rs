@@ -100,12 +100,7 @@ pub fn apply(field: &mut TextField, composed: usize, composition: Composition) -
         field.insert(&result);
     }
     match composition.composing {
-        Some(text) if !text.is_empty() => {
-            let before = field.len();
-            field.insert(&text);
-            // Fewer when the field is full.
-            field.len().saturating_sub(before)
-        }
+        Some(text) if !text.is_empty() => field.insert_counted(&text),
         _ => 0,
     }
 }
@@ -155,7 +150,16 @@ mod tests {
         let mut field = TextField::default();
         field.insert("old");
         field.select_all();
-        compose(&mut field, 0, "", "đ");
+        let count = compose(&mut field, 0, "", "n");
+        assert_eq!(count, 1);
+        let count = compose(&mut field, count, "", "ni");
+        assert_eq!(field.text(), "ni");
+        assert_eq!(compose(&mut field, count, "你", ""), 0);
+        assert_eq!(field.text(), "你");
+        field.select_all();
+        let count = compose(&mut field, 0, "", "đ");
         assert_eq!(field.text(), "đ");
+        compose(&mut field, count, "", "");
+        assert!(field.is_empty());
     }
 }

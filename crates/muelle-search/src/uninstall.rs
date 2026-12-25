@@ -120,9 +120,8 @@ fn within(path: &str, folder: &str) -> bool {
         && path[folder.len()..].starts_with('\\')
 }
 
-/// The one program that is certainly this app: of the same name, else with its
-/// icon in it, else installed in the folder it runs from. Uninstalling the
-/// wrong program is far worse than not finding one.
+/// A known shortcut target must agree with the uninstall record. Never let
+/// a display-name match overrule a different version's path or directory.
 fn matching<'a>(list: &'a [Installed], name: &str, path: Option<&str>) -> Option<&'a Installed> {
     let only = |wanted: &dyn Fn(&Installed) -> bool| {
         let mut found = list.iter().filter(|app| wanted(app));
@@ -131,15 +130,35 @@ fn matching<'a>(list: &'a [Installed], name: &str, path: Option<&str>) -> Option
             .all(|other| other.command == first.command)
             .then_some(first)
     };
-    only(&|app| app.name.eq_ignore_ascii_case(name)).or_else(|| {
-        let path = path?;
-        only(&|app| {
-            let icon = app.icon.split(',').next().unwrap_or("").trim_matches('"');
-            icon.eq_ignore_ascii_case(path)
-        })
-        // Not a drive or a folder that many programs share.
-        .or_else(|| only(&|app| app.folder.matches('\\').count() >= 2 && within(path, &app.folder)))
-    })
+    let named = |app: &Installed| app.name.eq_ignore_ascii_case(name);
+    let Some(path) = path else {
+        return only(&named);
+    };
+    let by_icon = |app: &Installed| {
+        let icon = app.icon.trim();
+        let file = icon
+            .rsplit_once(',')
+            .filter(|(_, idx)| idx.trim().parse::<i32>().is_ok())
+            .map_or(icon, |(file, _)| file)
+            .trim()
+            .trim_matches('"');
+        file.eq_ignore_ascii_case(path)
+    };
+    let by_folder = |app: &Installed| {
+        app.folder.trim_end_matches('\\').matches('\\').count() >= 2 && within(path, &app.folder)
+    };
+    let candidate = if list.iter().any(by_icon) {
+        only(&by_icon)
+    } else {
+        only(&by_folder)
+    }?;
+    if list
+        .iter()
+        .any(|app| (named(app) || by_folder(app)) && app.command != candidate.command)
+    {
+        return None;
+    }
+    Some(candidate)
 }
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -270,6 +289,22 @@ mod tests {
         );
         assert_eq!(found("Writer", Some(r"C:\Program Files\Suite\w.exe")), None);
         assert_eq!(found("Other", Some(r"C:\Other\o.exe")), None);
+    }
+
+    #[test]
+    fn shortcut_to_a_new_install_never_removes_its_namesake() {
+        let list = [
+            app("Editor", r"C:\Apps\old", r"C:\Apps\old\editor.exe,0"),
+            app("Editor 2", r"C:\Apps\new", r"C:\Apps\new\editor.exe,0"),
+        ];
+        let path = Some(r"C:\Apps\new\editor.exe");
+        assert!(matching(&list, "Editor", path).is_none());
+        assert!(matching(&list[..1], "Editor", path).is_none());
+        assert_eq!(
+            matching(&list, "Editor 2", path).map(|a| a.name.as_str()),
+            Some("Editor 2")
+        );
+        assert!(matching(&list, "Editor", Some(r"C:\Apps\older\editor.exe")).is_none());
     }
 
     #[test]

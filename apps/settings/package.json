@@ -1,12 +1,14 @@
 {
-  "name": "muelle-settings",
+  "name": "mac-flavor-windows-settings",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "test": "node --test tests/*.test.mjs",
+    "test:installer": "pwsh -NoProfile -File ../../scripts/Test-TaskbarRestore.ps1 && pwsh -NoProfile -File ../../scripts/Test-InstallerPrivacy.ps1",
     "build": "tsc --noEmit && vite build",
+    "bundle:windows": "node scripts/bundle-windows.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

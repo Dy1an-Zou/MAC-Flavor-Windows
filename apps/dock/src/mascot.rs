@@ -20,6 +20,7 @@ mod preview_tests;
 mod santa;
 #[path = "mascot/workout.rs"]
 pub(crate) mod workout;
+#[path = "mascot/xiatiao.rs"]
 mod xiatiao;
 
 use std::time::{Duration, Instant};

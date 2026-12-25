@@ -1,10 +1,23 @@
-[风味MAC 首页](../../README.md) · **简体中文** · [English](CHANGELOG.en.md)
+[MAC-Flavor Windows 首页](../../README.md) · **简体中文** · [English](CHANGELOG.en.md)
 
-# 风味MAC 更新记录
+# MAC-Flavor Windows 更新记录
+
+<a id="unreleased"></a>
+## MAC-Flavor Windows · 尚未发布
+
+程序坞、设置、窗口动画组件和 GitHub 仓库统一更名。沿用原来的偏好和缓存目录。切换前先退出旧版，新版的三个文件要放在一起。[构建方法](BUILD.md)
+
+- 拖文件时尊重复制、移动和来源限制。遇到同名卸载项会转到 Windows 设置。快捷方式暂时失联时保留固定分组。
+- 隐藏任务栏前检查守护进程。唤醒或资源管理器重启后，主屏和副屏重新预留程序坞空间。窗口离开管理范围时释放 Genie 对它的动画设置。
+- 滚轮从当前设备的音量起算并保留静音。声音和隐私面板跟随系统麦克风状态。取消拖动托盘图标后不会误点其他图标。换音乐目录时先保存并释放旧曲目。
+- 固定蜂群面板后可以回编辑器工作。大段输出保留之前的汇报。所有屏幕都隐藏组件时暂停读取。离线额度按事件时间选择，跳过已重置的窗口。
+- 搜索清理过期结果，修正拼音替换和函数括号计算。导入设置会等之前的保存结束，并在验证通过后才更新备份。
+- 在副屏点击固定文件夹时，列表跟着副屏图标打开。宠物窗口创建失败后会等下一次机会再试。
+- 设置页按需加载语言包。退出和卸载时保留共享配置与恢复备份。
 
 ## 0.1.46 预览版 2 · 2026 年 12 月 25 日
 
-[下载 Windows x64 压缩包](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [发布说明和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [本版源码](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.2)
+[下载 Windows x64 压缩包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [发布说明和校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavormac-0.1.46-preview.2)
 
 ### 工蜂交完活，有宿舍睡了
 
@@ -47,9 +60,9 @@ $env:MUELLE_DISABLE_HIVE = '1'
 
 ## 0.1.46 预览版 1 · 2026 年 12 月 22 日
 
-[下载 Windows x64 压缩包](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [发布说明和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [本版源码](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.1)
+[下载 Windows x64 压缩包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [发布说明和校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.1) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavormac-0.1.46-preview.1)
 
-第一次把「风味MAC」打成公开版。它基于 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46)，有独立的[开发分支](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)。设置里显示的 0.1.46 是上游版本号。
+第一次把「风味MAC」打成公开版。它基于 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46)，有独立的[开发分支](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac)。设置里显示的 0.1.46 是上游版本号。
 
 ### 文件下好了，直接拖走
 
@@ -93,7 +106,7 @@ $env:MUELLE_DISABLE_HIVE = '1'
 1. 这是未签名的社区预览包，面向 Windows x64。先退出已运行的 Muelle 和设置窗口。已有配置可先备份 `%APPDATA%\Muelle\config.json`。
 2. 把 ZIP **完整解压到新目录**，保留三个程序文件在一起，双击 `muelle.exe`。`muelle-settings.exe` 打开设置，需要 WebView2 运行时。不要覆盖原安装目录。
 3. 看不到入口时，确认「程序坞」里的「显示下载」和「菜单栏」里的「显示菜单栏」已打开。扇形展开适用于横向程序坞。新配置默认选中虾条。
-4. **旧配置与原版共用。** 原版的更新通道可能把程序换回上游版本。新配置默认关闭「自动检查更新」和「自动安装更新」。若旧配置已开启，请在「更新」里先关闭「自动安装更新」，再关闭「自动检查更新」。以后从[这里](https://github.com/Dy1an-Zou/Muelle/releases)下载新版，退出后换到新目录。
+4. **旧配置与原版共用。** 原版的更新通道可能把程序换回上游版本。新配置默认关闭「自动检查更新」和「自动安装更新」。若旧配置已开启，请在「更新」里先关闭「自动安装更新」，再关闭「自动检查更新」。以后从[这里](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases)下载新版，退出后换到新目录。
 5. 回到原版时，先退出风味MAC，再启动原版。如果给解压版开过开机启动，先在设置中关闭它。要恢复原来的偏好，请在两边都退出后还原备份。
 
 新配置沿用 Muelle 的 AI 余量和天气选项，默认开启。前者会使用本机已登录客户端的凭据向对应服务查询，后者会请求天气服务。不需要时可在设置中关闭。压缩包不附带用户配置或登录信息。

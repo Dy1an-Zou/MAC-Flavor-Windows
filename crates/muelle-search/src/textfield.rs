@@ -53,6 +53,11 @@ impl TextField {
 
     /// Replaces the selection with `text`, dropping control characters.
     pub fn insert(&mut self, text: &str) {
+        self.insert_counted(text);
+    }
+
+    /// Actual inserted characters, independent of how many were selected.
+    pub fn insert_counted(&mut self, text: &str) -> usize {
         self.delete_selection();
         let room = MAX_CHARS - self.chars.len();
         // Pasted multi-line text keeps only its first line.
@@ -71,6 +76,7 @@ impl TextField {
         self.chars.splice(self.caret..self.caret, new);
         self.caret += count;
         self.anchor = self.caret;
+        count
     }
 
     pub fn delete_selection(&mut self) -> bool {

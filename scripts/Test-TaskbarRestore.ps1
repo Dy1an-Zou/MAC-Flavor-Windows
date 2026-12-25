@@ -21,9 +21,18 @@ $delete = $restore.IndexOf('Delete "')
 if ($set -lt 0 -or $verify -le $set -or $delete -le $verify) {
     throw 'Verify GETSTATE after SETSTATE, before deleting the saved preference.'
 }
-$cleanup = $hooks.Substring($hooks.IndexOf('!macro NSIS_HOOK_POSTUNINSTALL'))
-if ($cleanup -notmatch '(?s)\$MuelleTaskbarRestored = 1\s+RmDir /r "\$LOCALAPPDATA\\Muelle"\s+\$\{EndIf\}') {
-    throw 'Recovery directory cleanup must require confirmed restoration.'
+if ($hooks -match '(?im)^\s*(RmDir|Delete)\s+[^\r\n]*\$(LOCAL)?APPDATA\\Muelle\b' -or
+    $hooks -match '(?im)^\s*DeleteRegKey\s+HKCU\s+"Software\\Muelle"') {
+    throw 'Uninstall must preserve the shared profile, backups and taskbar recovery state.'
+}
+if (($hooks -split '!insertmacro MAC_FLAVOR_CHECK_LEGACY_DOCK').Count -ne 3 -or
+    !$hooks.Contains('FindProcessCurrentUser "muelle.exe"') -or
+    !$hooks.Contains('FindProcessCurrentUser "mac-flavor-windows.exe"')) {
+    throw 'Both installation and removal must guard the shared taskbar record.'
+}
+if ($hooks.IndexOf('"/NOLAUNCH"') -lt 0 -or
+    $hooks.IndexOf('"/NOLAUNCH"') -gt $hooks.IndexOf('--autostart on')) {
+    throw 'Silent staging must leave startup and the active desktop alone.'
 }
 if ($restore -notmatch '\$3 != \$6' -or $restore -notmatch '\$6 != "0"' -or
     $restore -notmatch '\$6 != "1"' -or $restore -notmatch 'i 48' -or $restore -notmatch 'i 36') {
@@ -64,7 +73,7 @@ RequestExecutionLevel user
 !include FileFunc.nsh
 !addplugindir "__PLUGINS__"
 !include "__HOOKS__"
-Name "Muelle taskbar hook compile check"
+Name "MAC-Flavor Windows taskbar hook compile check"
 OutFile "__OUTPUT__"
 Var UpdateMode
 Var DeleteAppDataCheckboxState

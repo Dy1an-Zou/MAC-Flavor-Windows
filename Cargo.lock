@@ -2190,6 +2190,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "mac-flavor-windows"
+version = "0.1.46"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "memchr",
+ "muelle-config",
+ "muelle-core",
+ "muelle-search",
+ "muelle-shell",
+ "muelle-weather",
+ "png",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-future",
+ "windows-numerics",
+ "winresource",
+]
+
+[[package]]
+name = "mac-flavor-windows-hook"
+version = "0.1.46"
+dependencies = [
+ "windows",
+ "winresource",
+]
+
+[[package]]
+name = "mac-flavor-windows-settings"
+version = "0.1.46"
+dependencies = [
+ "base64 0.23.1",
+ "muelle-config",
+ "muelle-shell",
+ "png",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "windows-future",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2291,29 +2345,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "muelle"
-version = "0.1.46"
-dependencies = [
- "anyhow",
- "chrono",
- "muelle-config",
- "muelle-core",
- "muelle-search",
- "muelle-shell",
- "muelle-weather",
- "png",
- "reqwest",
- "serde",
- "serde_json",
- "windows",
- "windows-collections",
- "windows-core",
- "windows-future",
- "windows-numerics",
- "winresource",
-]
-
-[[package]]
 name = "muelle-config"
 version = "0.1.46"
 dependencies = [
@@ -2327,14 +2358,6 @@ name = "muelle-core"
 version = "0.1.46"
 
 [[package]]
-name = "muelle-hook"
-version = "0.1.46"
-dependencies = [
- "windows",
- "winresource",
-]
-
-[[package]]
 name = "muelle-search"
 version = "0.1.46"
 dependencies = [
@@ -2342,28 +2365,6 @@ dependencies = [
  "muelle-shell",
  "windows",
  "windows-numerics",
-]
-
-[[package]]
-name = "muelle-settings"
-version = "0.1.46"
-dependencies = [
- "base64 0.23.1",
- "muelle-config",
- "muelle-shell",
- "png",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "webview2-com",
- "windows",
- "windows-core",
- "windows-future",
 ]
 
 [[package]]
@@ -3869,6 +3870,7 @@ dependencies = [
  "anyhow",
  "muelle-config",
  "muelle-core",
+ "muelle-search",
  "muelle-shell",
  "png",
  "serde",
@@ -3876,6 +3878,7 @@ dependencies = [
  "windows",
  "windows-collections",
  "windows-core",
+ "windows-future",
  "windows-numerics",
 ]
 

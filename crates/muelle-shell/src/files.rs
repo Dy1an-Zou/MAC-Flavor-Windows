@@ -45,8 +45,30 @@ pub fn transfer(
 /// `true` if both paths are on the same volume, where Explorer moves instead of copying.
 #[must_use]
 pub fn same_volume(a: &str, b: &str) -> bool {
-    let root = |path: &str| path.get(..3).map(str::to_ascii_lowercase);
-    root(a).is_some() && root(a) == root(b)
+    use std::path::{Component, Path, Prefix};
+    fn volume(path: &str) -> Option<Prefix<'_>> {
+        let mut components = Path::new(path).components();
+        let Component::Prefix(prefix) = components.next()? else {
+            return None;
+        };
+        let kind = prefix.kind();
+        match kind {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) if Path::new(path).has_root() => {
+                Some(Prefix::Disk(d))
+            }
+            Prefix::UNC(host, share) | Prefix::VerbatimUNC(host, share) if !share.is_empty() => {
+                Some(Prefix::UNC(host, share))
+            }
+            _ => None,
+        }
+    }
+    match (volume(a), volume(b)) {
+        (Some(Prefix::Disk(x)), Some(Prefix::Disk(y))) => x.eq_ignore_ascii_case(&y),
+        (Some(Prefix::UNC(host, share)), Some(Prefix::UNC(other, folder))) => {
+            host.eq_ignore_ascii_case(other) && share.eq_ignore_ascii_case(folder)
+        }
+        _ => false,
+    }
 }
 
 /// SHFileOperation takes lists of paths separated by and ending in two NULs.
@@ -115,6 +137,10 @@ mod tests {
 
     #[test]
     fn same_volume_should_detect_different_drives() {
+        assert!(!same_volume(r"\\nas\docs\file", r"\\nas\photos"));
+        assert!(!same_volume(r"\\nas1\docs\file", r"\\nas2\docs"));
+        assert!(same_volume(r"\\nas\docs\file", r"\\NAS\Docs"));
+        assert!(!same_volume("abc", "abcd"));
         assert!(!same_volume(r"D:\x.txt", r"C:\Downloads"));
     }
 }

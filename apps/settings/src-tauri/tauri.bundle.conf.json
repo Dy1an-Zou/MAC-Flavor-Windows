@@ -5,16 +5,16 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "Muelle",
+    "publisher": "MAC-Flavor Windows",
     "copyright": "Copyright (c) 2026 Muelle contributors",
-    "homepage": "https://github.com/crafter-station/Muelle",
+    "homepage": "https://github.com/Dy1an-Zou/MAC-Flavor-Windows",
     "shortDescription": "Dock estilo macOS para Windows",
     "category": "Utility",
     "externalBin": [
-      "binaries/muelle"
+      "binaries/mac-flavor-windows"
     ],
     "resources": {
-      "binaries/muelle_hook.dll": "muelle_hook.dll"
+      "binaries/mac_flavor_windows_hook.dll": "mac_flavor_windows_hook.dll"
     },
     "windows": {
       "nsis": {

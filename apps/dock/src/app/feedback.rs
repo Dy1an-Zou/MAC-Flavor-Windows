@@ -308,7 +308,7 @@ pub(super) fn query_bin_in_background() {
         });
     if let Err(error) = spawned {
         BIN_QUERY.0.store(0, Ordering::Release);
-        eprintln!("muelle: no se pudo consultar la Papelera: {error}");
+        eprintln!("MAC-Flavor Windows: no se pudo consultar la Papelera: {error}");
     }
 }
 

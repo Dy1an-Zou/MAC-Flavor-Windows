@@ -80,6 +80,30 @@ impl Flyout {
     }
 }
 
+/// A bare button-up is not a click. In particular it may belong to a
+/// cancelled tray drag or land on a different icon after a layout refresh.
+fn committed_tray_click(
+    pressed: Option<Action>,
+    released: Option<Action>,
+    captured: bool,
+) -> Option<u64> {
+    match (pressed, released) {
+        (Some(Action::TrayIcon(a)), Some(Action::TrayIcon(b))) if captured && a == b => Some(a),
+        _ => None,
+    }
+}
+
+#[test]
+fn tray_click_requires_the_same_live_press_and_icon() {
+    let a = Some(Action::TrayIcon(7));
+    let b = Some(Action::TrayIcon(8));
+    assert_eq!(committed_tray_click(None, b, false), None);
+    assert_eq!(committed_tray_click(a, b, true), None);
+    assert_eq!(committed_tray_click(a, None, true), None);
+    assert_eq!(committed_tray_click(a, a, false), None);
+    assert_eq!(committed_tray_click(a, a, true), Some(7));
+}
+
 impl MenuBar {
     fn redraw_press(&mut self, gfx: &Gfx) -> Result<()> {
         if let Some(look) = self.look.clone() {
@@ -89,7 +113,7 @@ impl MenuBar {
     }
     pub fn press_status(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
         if let Some(a) = self.status_at(x, y)
-            && Page::from_button(a).is_some()
+            && (matches!(a, Action::TrayIcon(_)) || Page::from_button(a).is_some())
             && !(a == Action::Clock && self.clock_target.is_some())
             && !self.holds_notice()
         {
@@ -128,12 +152,21 @@ impl MenuBar {
     }
     pub fn release_status(&mut self, gfx: &Gfx, point: Option<(f32, f32)>) -> Result<bool> {
         if let Some(pressed) = self.status_pressed.take() {
-            unsafe {
-                if GetCapture() == self.hwnd {
-                    let _ = ReleaseCapture();
-                }
+            // SAFETY: Only release our own capture, before forwarding a click.
+            let captured = unsafe { GetCapture() == self.hwnd };
+            if captured {
+                let _ = unsafe { ReleaseCapture() };
             }
-            if point.and_then(|(x, y)| self.status_at(x, y)) == Some(pressed) {
+            let released = point.and_then(|(x, y)| self.status_at(x, y));
+            if matches!(pressed, Action::TrayIcon(_)) {
+                if let Some(id) = committed_tray_click(Some(pressed), released, captured) {
+                    self.dismiss_island(gfx)?;
+                    if let Some(tray) = &self.tray {
+                        tray.invoke(id, false);
+                    }
+                }
+                self.redraw_press(gfx)?;
+            } else if released == Some(pressed) {
                 self.show_status(gfx, pressed, true)?;
                 if pressed == Action::Notifications {
                     self.mark_notifications_seen(gfx)?;

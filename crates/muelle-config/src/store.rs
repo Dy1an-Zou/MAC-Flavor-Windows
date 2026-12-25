@@ -28,6 +28,8 @@ pub enum ConfigError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("no recognized preferences to import")]
+    EmptyImport,
     #[error("could not serialize the configuration")]
     Serialize(#[from] serde_json::Error),
 }
@@ -50,7 +52,7 @@ pub fn default_path() -> PathBuf {
 
 /// Reads the configuration. Returns `Ok(None)` if the file does not exist yet.
 pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
-    let text = match fs::read_to_string(path) {
+    let text = match fs::read(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -62,8 +64,8 @@ pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
     };
     // Notepad on older Windows 10 and PowerShell 5.1's UTF8 encoding start the
     // file with a byte order mark, which is not JSON.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(text)
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+    serde_json::from_slice(text)
         .map(|config: Config| Some(config.sanitized()))
         .map_err(|source| ConfigError::Parse {
             path: path.to_owned(),
@@ -110,30 +112,82 @@ pub fn update_preferences(
     path: &Path,
     patch: serde_json::Map<String, serde_json::Value>,
 ) -> Result<Config, ConfigError> {
-    update(path, |saved| {
-        let mut fields = serde_json::to_value(saved.unwrap_or_default())?;
-        if let Some(fields) = fields.as_object_mut() {
-            for (key, value) in patch {
-                if fields.contains_key(&key)
-                    && !matches!(
-                        key.as_str(),
-                        "version"
-                            | "pinned"
-                            | "groups"
-                            | "pinnedFolders"
-                            | "recent"
-                            | "taskbarPins"
-                    )
-                {
-                    fields.insert(key, value);
-                }
+    update(path, |saved| merge_preferences(path, saved, patch, false))
+}
+
+fn merge_preferences(
+    path: &Path,
+    saved: Option<Config>,
+    patch: serde_json::Map<String, serde_json::Value>,
+    importing: bool,
+) -> Result<Config, ConfigError> {
+    let mut fields = serde_json::to_value(saved.unwrap_or_default())?;
+    let mut recognized = false;
+    if let Some(fields) = fields.as_object_mut() {
+        for (key, value) in patch {
+            if !matches!(
+                key.as_str(),
+                "version" | "pinned" | "groups" | "pinnedFolders" | "recent" | "taskbarPins"
+            ) && let Some(old) = fields.get_mut(&key)
+            {
+                *old = value;
+                recognized = true;
             }
         }
-        serde_json::from_value(fields).map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source,
-        })
+    }
+    if importing && !recognized {
+        return Err(ConfigError::EmptyImport);
+    }
+    serde_json::from_value(fields).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
     })
+}
+
+/// Validate under the same lock as normal saves. Never rotate a good
+/// backup for a rejected patch or a no-op, even on a failed publication.
+pub fn import_preferences(
+    path: &Path,
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> Result<Config, ConfigError> {
+    let _lock = lock_for_write(path)?;
+    let saved = load(path)?;
+    let next = merge_preferences(path, saved.clone(), patch, true)?.sanitized();
+    if saved.as_ref() == Some(&next) {
+        return Ok(next);
+    }
+    let prepared = serde_json::to_vec_pretty(&next)?;
+    if saved.is_none() {
+        write_bytes(path, &prepared)?;
+        return Ok(next);
+    }
+    let backup = path.with_extension("json.before-import");
+    let previous = match fs::read(&backup) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(ConfigError::Io {
+                path: backup,
+                source,
+            });
+        }
+    };
+    let current = fs::read(path).map_err(|source| ConfigError::Io {
+        path: path.into(),
+        source,
+    })?;
+    write_bytes(&backup, &current)?;
+    if let Err(error) = write_bytes(path, &prepared) {
+        match previous {
+            Some(bytes) => write_bytes(&backup, &bytes)?,
+            None => fs::remove_file(&backup).map_err(|source| ConfigError::Io {
+                path: backup,
+                source,
+            })?,
+        }
+        return Err(error);
+    }
+    Ok(next)
 }
 
 fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
@@ -172,16 +226,19 @@ fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
 }
 
 fn write_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
+    write_bytes(path, &serde_json::to_vec_pretty(config)?)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     let io_error = |source| ConfigError::Io {
         path: path.to_owned(),
         source,
     };
     let temporary = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(config)?;
     // Reach the disk before the rename publishes it: after a power cut, a
     // renamed file whose data was still cached can come back empty or zeroed.
     let mut file = File::create(&temporary).map_err(io_error)?;
-    file.write_all(text.as_bytes())
+    file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(io_error)?;
     drop(file);

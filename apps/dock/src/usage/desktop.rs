@@ -193,6 +193,7 @@ fn history(
         windows,
         fetched_at: Some(sampled),
         local_account: Some(identity),
+        codex_scope: None,
     })
 }
 

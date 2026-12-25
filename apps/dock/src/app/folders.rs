@@ -61,9 +61,6 @@ impl App {
             let Some(folder) = self.pinned_folder(path).cloned() else {
                 return Ok(None);
             };
-            if folder.view == FolderView::List {
-                return self.folder_menu_sorted(folder.path, folder.sort);
-            }
             Some(folder)
         } else {
             None
@@ -92,6 +89,13 @@ impl App {
         let Some(rect) = state.rects.get(index) else {
             return Ok(None);
         };
+        if let Some(folder) = &pin
+            && folder.view == FolderView::List
+        {
+            let (anchor, placement) =
+                super::menu_anchor(stage.frame, *rect, (stage.gap / 2.0).round() as i32);
+            return self.folder_menu_at(folder.path.clone(), folder.sort, anchor, placement);
+        }
         let place = StackPlacement {
             anchor: stage.screen_rect(*rect),
             screen: stage.key.screen,

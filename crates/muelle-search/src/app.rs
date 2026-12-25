@@ -331,7 +331,7 @@ pub fn run(dock_id: u32) -> Result<()> {
         let window = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             search_link::SEARCH_WINDOW_CLASS,
-            w!("Muelle Search"),
+            w!("MAC-Flavor Windows Search"),
             WS_POPUP,
             0,
             0,
@@ -676,6 +676,8 @@ impl App {
 
     /// Makes the next search look everything up and lay it out afresh.
     fn forget_lookups(&mut self) {
+        self.contents = Contents::Pending;
+        self.content_id += 1;
         self.content_query = None;
         self.defined_word = None;
         self.definition = None;
@@ -857,20 +859,11 @@ impl App {
     }
 
     fn search_contents(&mut self, wanted: Option<(Vec<String>, usize)>) {
-        if wanted == self.content_query {
+        if !self.contents.begin(&mut self.content_query, wanted) {
             return;
         }
-        // While a word is being typed, the previous matches stay up until the
-        // new ones arrive, so the window does not flicker.
-        let extends = match (&self.content_query, &wanted) {
-            (Some(old), Some(new)) => new.0.join(" ").starts_with(&old.0.join(" ")),
-            _ => false,
-        };
-        if !extends {
-            self.contents = Contents::Pending;
-        }
         self.content_id += 1;
-        if let Some((terms, limit)) = &wanted {
+        if let Some((terms, limit)) = &self.content_query {
             let request = contents::Request {
                 id: self.content_id,
                 terms: terms.clone(),
@@ -881,7 +874,6 @@ impl App {
                 self.contents = Contents::Unavailable;
             }
         }
-        self.content_query = wanted;
     }
 
     /// Builds the result list from everything gathered so far.
@@ -1654,7 +1646,7 @@ fn open_settings(window: HWND) {
     hand_over_foreground();
     let settings = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name("muelle-settings.exe"))
+        .map(|exe| exe.with_file_name("mac-flavor-windows-settings.exe"))
         .filter(|path| path.is_file());
     if let Some(settings) = settings
         && let Err(error) = std::process::Command::new(settings)

@@ -341,6 +341,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
                 MirrorEvent::ProgressTick => bar.progress_tick(&gfx)?,
                 MirrorEvent::Dismiss => bar.dismiss_island(&gfx)?,
+                MirrorEvent::OutsideClick => bar.dismiss_from_outside(&gfx)?,
             }
             Ok(())
         })?;
@@ -773,6 +774,13 @@ pub fn menu_bar_claude_changed() {
     });
 }
 
+pub fn menu_bar_outside_click() {
+    with_app("barra superior", |app| match &mut app.menubar {
+        Some(bar) => bar.dismiss_from_outside(&app.gfx),
+        None => Ok(()),
+    });
+}
+
 pub fn menu_bar_dismiss_island() {
     with_app("barra superior", |app| match &mut app.menubar {
         Some(bar) => bar.dismiss_island(&app.gfx),
@@ -831,15 +839,20 @@ pub fn menu_bar_tick() {
     });
 }
 
-pub fn drag_enter(files: Vec<String>, x: i32, y: i32) -> DROPEFFECT {
+pub fn drag_enter(
+    files: Vec<String>,
+    x: i32,
+    y: i32,
+    intent: crate::drop::DropIntent,
+) -> DROPEFFECT {
     with_app_value("arrastre de archivos", |app| {
-        app.on_drag_enter(files, POINT { x, y })
+        app.on_drag_enter(files, POINT { x, y }, intent)
     })
 }
 
-pub fn drag_over(x: i32, y: i32) -> DROPEFFECT {
+pub fn drag_over(x: i32, y: i32, intent: crate::drop::DropIntent) -> DROPEFFECT {
     with_app_value("arrastre de archivos", |app| {
-        app.on_drag_over(POINT { x, y })
+        app.on_drag_over(POINT { x, y }, intent)
     })
 }
 
@@ -847,8 +860,8 @@ pub fn drag_leave() {
     with_app("arrastre de archivos", App::on_drag_leave);
 }
 
-pub fn drop_files(x: i32, y: i32) -> DROPEFFECT {
-    with_app_value("soltar archivos", |app| app.on_drop(POINT { x, y }))
+pub fn drop_files(x: i32, y: i32, intent: crate::drop::DropIntent) -> DROPEFFECT {
+    with_app_value("soltar archivos", |app| app.on_drop(POINT { x, y }, intent))
 }
 
 pub(super) unsafe extern "system" fn wndproc(

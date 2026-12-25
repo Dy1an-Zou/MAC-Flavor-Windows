@@ -6,10 +6,21 @@ import test from "node:test";
 import { transformWithEsbuild } from "vite";
 
 const filename = fileURLToPath(new URL("../src/i18n.ts", import.meta.url));
-const { code } = await transformWithEsbuild(readFileSync(filename, "utf8"), filename, { format: "cjs" });
+const { code } = await transformWithEsbuild(readFileSync(filename, "utf8"), filename, { format: "cjs", supported: { "dynamic-import": false } });
 const module = { exports: {} };
 new Function("require", "module", "exports", code)(createRequire(filename), module, module.exports);
-const { resolveLanguage, textsFor } = module.exports;
+const { resolveLanguage, textsFor, loadTexts } = module.exports;
+
+test("startup defers other languages and concurrent requests share a single load", async () => {
+  assert.ok(textsFor("en"));
+  assert.equal(textsFor("zh"), undefined);
+  const first = loadTexts("zh");
+  assert.equal(loadTexts("zh"), first);
+  const chinese = await first;
+  assert.equal(textsFor("zh"), chinese);
+  assert.match(chinese.autostart, /MAC-Flavor Windows/);
+  assert.equal(textsFor("de"), undefined);
+});
 
 test("automatic language resolves supported Windows regional locales and falls back safely", () => {
   for (const [tag, expected] of [
@@ -20,9 +31,10 @@ test("automatic language resolves supported Windows regional locales and falls b
   ]) assert.equal(resolveLanguage("auto", tag), expected, tag);
 });
 
-test("an explicit language always wins over Windows without losing the choice", () => {
+test("an explicit language always wins over Windows without losing the choice", async () => {
   for (const language of ["en", "es", "fr", "de", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa"]) {
     assert.equal(resolveLanguage(language, "de-DE"), language);
+    assert.ok((await loadTexts(language)).language);
     assert.ok(textsFor(language).language);
   }
 });

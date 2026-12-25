@@ -1,5 +1,5 @@
 [package]
-name = "muelle"
+name = "mac-flavor-windows"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,6 +29,7 @@ muelle-shell.workspace = true
 muelle-weather = { path = "../../crates/muelle-weather" }
 png = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
+memchr = "2"
 serde.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-core.workspace = true

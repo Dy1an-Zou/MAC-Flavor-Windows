@@ -2,14 +2,14 @@
 //!
 //! Usage:
 //! - `muelle`                     starts or recovers the dock
-//! - `muelle --quit`              closes the running dock
-//! - `muelle --panel downloads|accessories|tray show|hide|toggle|visible`
-//! - `muelle --restore`           restores the Windows taskbar
-//! - `muelle --autostart on|off`  enables or disables startup with Windows
-//! - `muelle --guard <pid>`       internal watchdog process
-//! - `muelle --usage-worker`      internal one-shot quota reader
-//! - `muelle --shell-worker`      internal one-shot shell action
-//! - `muelle --search-worker <pid>` internal search window process
+//! - `mac-flavor-windows --quit`              closes the running dock
+//! - `mac-flavor-windows --panel downloads|accessories|tray show|hide|toggle|visible`
+//! - `mac-flavor-windows --restore`           restores the Windows taskbar
+//! - `mac-flavor-windows --autostart on|off`  enables or disables startup with Windows
+//! - `mac-flavor-windows --guard <pid>`       internal watchdog process
+//! - `mac-flavor-windows --usage-worker`      internal one-shot quota reader
+//! - `mac-flavor-windows --shell-worker`      internal one-shot shell action
+//! - `mac-flavor-windows --search-worker <pid>` internal search window process
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -108,7 +108,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["--autostart", "on"] => {
-            let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+            let exe = env::current_exe().context("no se pudo localizar mac-flavor-windows.exe")?;
             Ok(autostart::set(Some(&exe.to_string_lossy()))?)
         }
         ["--autostart", "off"] => Ok(autostart::set(None)?),
@@ -130,7 +130,7 @@ fn main() -> Result<()> {
         [muelle_search::FLAG, dock] => {
             Ok(muelle_search::run(dock.parse().context("pid no válido")?)?)
         }
-        _ => bail!("uso: muelle [--quit | --restore | --autostart on|off]"),
+        _ => bail!("uso: mac-flavor-windows [--quit | --restore | --autostart on|off]"),
     }
 }
 

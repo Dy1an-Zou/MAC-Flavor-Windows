@@ -41,7 +41,7 @@ pub fn line(text: &str) {
                 for message in receiver {
                     match message {
                         Message::Line(now, text) => {
-                            eprintln!("muelle: {text}");
+                            eprintln!("MAC-Flavor Windows: {text}");
                             if let Some(path) = &path {
                                 let _ = write_record(path, now, &text);
                             }

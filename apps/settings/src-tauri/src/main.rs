@@ -1,4 +1,4 @@
-//! Muelle settings: a separate process that exists only while its window is
+//! MAC-Flavor Windows settings: a separate process that exists only while its window is
 //! open. It edits the configuration file and tells the dock to reload it.
 //!
 //! With `--update` it opens no window: the dock starts it that way once a
@@ -25,7 +25,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// The dock is installed next to this app.
 fn dock_exe() -> io::Result<PathBuf> {
-    Ok(env::current_exe()?.with_file_name("muelle.exe"))
+    Ok(env::current_exe()?.with_file_name("mac-flavor-windows.exe"))
 }
 
 #[tauri::command]
@@ -209,12 +209,17 @@ async fn check_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<Option<UpdateInfo>, String> {
-    let update = app
+    let update = match app
         .updater()
         .map_err(|error| error.to_string())?
         .check()
         .await
-        .map_err(|error| error.to_string())?;
+    {
+        Ok(update) => update.filter(own_installer),
+        // Preview ZIPs are not signed automatic updates. No stable manifest yet.
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) => None,
+        Err(error) => return Err(error.to_string()),
+    };
     let info = update.as_ref().map(|update| UpdateInfo {
         version: update.version.clone(),
         notes: update.body.clone().filter(|notes| is_release_page(notes)),
@@ -238,12 +243,33 @@ struct Progress {
     total: Option<u64>,
 }
 
-const RELEASES: &str = "https://github.com/crafter-station/Muelle/releases/";
+const RELEASES: &str = "https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/";
 
 /// The update manifest is not signed (only the installer is), so the only
 /// link it may open is a release page of this repository.
 fn is_release_page(url: &str) -> bool {
     url.starts_with(RELEASES) && !url.contains(char::is_whitespace)
+}
+
+fn own_installer(update: &Update) -> bool {
+    update
+        .download_url
+        .as_str()
+        .strip_prefix(RELEASES)
+        .is_some_and(|path| path.starts_with("download/"))
+}
+
+#[test]
+fn release_notes_stay_with_this_distribution() {
+    assert!(is_release_page(
+        "https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/v1"
+    ));
+    assert!(!is_release_page(
+        "https://github.com/crafter-station/Muelle/releases/tag/v1"
+    ));
+    assert!(!is_release_page(
+        "https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tab\nfoo"
+    ));
 }
 
 #[tauri::command]
@@ -258,7 +284,7 @@ fn open_release_notes(url: String) -> Result<(), String> {
 #[tauri::command]
 async fn open_repository() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
-        launcher::open("https://github.com/crafter-station/Muelle")
+        launcher::open("https://github.com/Dy1an-Zou/MAC-Flavor-Windows")
             .map_err(|error| error.to_string())
     })
     .await
@@ -392,10 +418,10 @@ async fn update_in_background(app: AppHandle) {
     // then it stays as the user's Settings, which shows the update itself,
     // and installing must not close it under them.
     let window_opened = || app.get_webview_window("main").is_some();
-    if let Some(update) = found.filter(|_| !window_opened())
+    if let Some(update) = found.filter(|update| !window_opened() && own_installer(update))
         && let Err(error) = update.download_and_install(|_, _| {}, || {}).await
     {
-        eprintln!("muelle-settings: actualización: {error}");
+        eprintln!("MAC-Flavor Windows Settings: actualización: {error}");
     }
     if !window_opened() {
         app.exit(0);
@@ -440,7 +466,7 @@ fn show_window(app: &AppHandle, point: Option<(i32, i32)>) {
             let _ = window.show();
             let _ = window.set_focus();
         }
-        Err(error) => eprintln!("muelle-settings: {error}"),
+        Err(error) => eprintln!("MAC-Flavor Windows Settings: {error}"),
     }
 }
 
@@ -452,7 +478,7 @@ fn main() {
         && !dock_link::is_running()
         && let Err(error) = dock_exe().and_then(|dock| Command::new(dock).spawn())
     {
-        eprintln!("muelle-settings: no se pudo abrir el dock: {error}");
+        eprintln!("MAC-Flavor Windows Settings: no se pudo abrir el dock: {error}");
     }
     let result = tauri::Builder::default()
         // First, so a second launch exits before doing anything else.
@@ -531,6 +557,6 @@ fn main() {
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {
-        eprintln!("muelle-settings: {error}");
+        eprintln!("MAC-Flavor Windows Settings: {error}");
     }
 }

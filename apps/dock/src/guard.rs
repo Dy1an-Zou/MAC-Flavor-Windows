@@ -1,4 +1,4 @@
-//! Watchdog process: a minimal second `muelle.exe` that waits for the dock to
+//! Watchdog process: a minimal second `mac-flavor-windows.exe` that waits for the dock to
 //! exit (normally, after a failure, or via End Task) and then restores the
 //! Windows taskbar. Explicit recovery requests also replace that instance,
 //! after a bounded graceful close and restoration of the desktop.
@@ -11,18 +11,16 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use muelle_shell::{
-    dock_link::DOCK_WINDOW_CLASS, power, system::set_window_transitions, taskbar,
-    tracker::WindowTracker,
-};
+use muelle_shell::{dock_link::DOCK_WINDOW_CLASS, power, system::recover_genie_windows, taskbar};
 use windows::{
     Win32::{
         Foundation::{HANDLE, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM},
         System::Diagnostics::Debug::CheckRemoteDebuggerPresent,
         System::Threading::{
-            CreateEventW, EVENT_MODIFY_STATE, GetExitCodeProcess, NORMAL_PRIORITY_CLASS,
-            OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, TerminateProcess,
+            CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetExitCodeProcess, MUTEX_MODIFY_STATE,
+            NORMAL_PRIORITY_CLASS, OpenEventW, OpenMutexW, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+            ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, TerminateProcess,
             WaitForMultipleObjects, WaitForSingleObject,
         },
         UI::WindowsAndMessaging::{
@@ -67,6 +65,34 @@ fn ready_event(pid: u32) -> HSTRING {
     HSTRING::from(format!("Local\\Muelle.GuardReady.{pid}"))
 }
 
+// Unlike a signalled event, mutex ownership ends automatically with the
+// thread doing the monitoring. The relay must never own this object.
+fn guard_owner(pid: u32) -> HSTRING {
+    HSTRING::from(format!("Local\\MAC-Flavor-Windows.GuardOwner.{pid}"))
+}
+
+fn live_guard(pid: u32) -> Option<Owned<HANDLE>> {
+    // SAFETY: A timeout means the actual supervisor thread owns this mutex.
+    unsafe {
+        let owner = Owned::new(
+            OpenMutexW(
+                SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+                false,
+                &guard_owner(pid),
+            )
+            .ok()?,
+        );
+        let state = WaitForSingleObject(*owner, 0);
+        if state == WAIT_TIMEOUT {
+            return Some(owner);
+        }
+        if state == WAIT_OBJECT_0 || state == windows::Win32::Foundation::WAIT_ABANDONED {
+            let _ = ReleaseMutex(*owner);
+        }
+        None
+    }
+}
+
 pub struct Channels {
     _restart: Owned<HANDLE>,
     _ready: Owned<HANDLE>,
@@ -77,16 +103,9 @@ pub struct Channels {
 pub fn request_restart(pid: u32) -> Result<()> {
     // SAFETY: The event name is local to this session and contains only a PID.
     unsafe {
-        let ready = Owned::new(OpenEventW(
-            SYNCHRONIZATION_SYNCHRONIZE,
-            false,
-            &ready_event(pid),
-        )?);
-        // Only recovery waits for readiness, never ordinary startup. This also
-        // covers device creation failing before the child guard has started.
         anyhow::ensure!(
-            WaitForSingleObject(*ready, 2_000) == WAIT_OBJECT_0,
-            "el guardián de Muelle no confirmó que esté preparado"
+            wait_ready_for(pid, Duration::from_secs(2)),
+            "el guardián de MAC-Flavor Windows no confirmó que esté preparado"
         );
         let event = Owned::new(OpenEventW(EVENT_MODIFY_STATE, false, &recovery_event(pid))?);
         SetEvent(*event)?;
@@ -104,7 +123,8 @@ pub fn recover_existing() -> Result<()> {
             unsafe {
                 GetWindowThreadProcessId(window, Some(&mut pid));
             }
-            request_restart(pid).context("no se pudo recuperar la instancia de Muelle")?;
+            request_restart(pid)
+                .context("no se pudo recuperar la instancia de MAC-Flavor Windows")?;
             muelle_shell::log::line(
                 "segunda apertura: se solicita recuperar la instancia existente",
             );
@@ -112,7 +132,9 @@ pub fn recover_existing() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    anyhow::bail!("Muelle aún está iniciándose o cerrándose; vuelve a abrirlo en unos segundos")
+    anyhow::bail!(
+        "MAC-Flavor Windows aún está iniciándose o cerrándose; vuelve a abrirlo en unos segundos"
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -189,7 +211,7 @@ pub fn spawn(recovered: bool) -> Result<Channels> {
             &ready_event(std::process::id()),
         )?)
     };
-    let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+    let exe = env::current_exe().context("no se pudo localizar mac-flavor-windows.exe")?;
     // Creating a process maps and scans its image synchronously; just after
     // sign-in, while antivirus is still starting, that took 1.6 s on the UI's
     // critical path. The dock does not need the guard to draw: it only hides
@@ -200,7 +222,32 @@ pub fn spawn(recovered: bool) -> Result<Channels> {
         .spawn(move || {
             if let Err(error) = spawn_detached(&exe, LAUNCH_FLAG, pid, recovered) {
                 muelle_shell::log::line(&format!("no se pudo lanzar el proceso guardián: {error}"));
+                return;
             }
+            // Reuse this helper as a zero-polling backstop. If the guard
+            // exits first, return the shell even if the UI is unresponsive.
+            // SAFETY: The local handles are valid for the duration of the waits.
+            unsafe {
+                let Ok(ready) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &ready_event(pid))
+                else {
+                    return;
+                };
+                let ready = Owned::new(ready);
+                if WaitForSingleObject(*ready, u32::MAX) != WAIT_OBJECT_0 {
+                    return;
+                }
+                if let Some(owner) = live_guard(pid) {
+                    let result = WaitForSingleObject(*owner, u32::MAX);
+                    if result == WAIT_OBJECT_0
+                        || result == windows::Win32::Foundation::WAIT_ABANDONED
+                    {
+                        let _ = ReleaseMutex(*owner);
+                    }
+                }
+            }
+            muelle_shell::log::line("guard exited before dock; restoring Windows taskbar");
+            taskbar::give_back_on_exit();
+            muelle_shell::taskband::restore_after_exit();
         })
         .context("no se pudo lanzar el proceso guardián")?;
     Ok(Channels {
@@ -213,7 +260,7 @@ pub fn spawn(recovered: bool) -> Result<Channels> {
 /// from the dock's process tree and job object, then exits immediately so the
 /// watchdog survives Task Manager's "End task" on the dock group.
 pub fn launch_detached(pid: u32, recovered: bool) -> Result<()> {
-    let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+    let exe = env::current_exe().context("no se pudo localizar mac-flavor-windows.exe")?;
     spawn_detached(&exe, FLAG, pid, recovered).context("no se pudo lanzar el guardián desacoplado")
 }
 
@@ -259,6 +306,7 @@ fn wait_ready_for(pid: u32, timeout: Duration) -> bool {
             *ready,
             u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX),
         ) == WAIT_OBJECT_0
+            && live_guard(pid).is_some()
     }
 }
 
@@ -281,7 +329,7 @@ pub fn run(pid: u32, recovered: bool) -> Result<()> {
             muelle_shell::log::line(&format!(
                 "el guardián no pudo abrir el dock (pid {pid}): {error}"
             ));
-            restore_desktop();
+            restore_desktop(pid);
             muelle_shell::log::flush();
             return Ok(());
         }
@@ -294,39 +342,42 @@ pub fn run(pid: u32, recovered: bool) -> Result<()> {
                 false,
                 &recovery_event(pid),
             )?);
+            let owner = Owned::new(CreateMutexW(None, true, &guard_owner(pid))?);
             let ready = Owned::new(OpenEventW(EVENT_MODIFY_STATE, false, &ready_event(pid))?);
             SetEvent(*ready)?;
-            Ok(recovery)
+            Ok((recovery, owner))
         }
     })();
-    let recovery = match channels {
+    let (recovery, _owner) = match channels {
         Ok(event) => event,
         Err(error) => {
-            restore_desktop();
+            restore_desktop(pid);
             return Err(error.context("no se pudo abrir el canal de recuperación"));
         }
     };
     let restart = match watch(pid, *process, *recovery, recovered) {
         Ok(restart) => restart,
         Err(error) => {
-            muelle_shell::log::line(&format!("no se pudo supervisar Muelle: {error:#}"));
+            muelle_shell::log::line(&format!(
+                "no se pudo supervisar MAC-Flavor Windows: {error:#}"
+            ));
             false
         }
     };
-    restore_desktop();
+    restore_desktop(pid);
     drop(recovery);
     drop(process);
     // Never race the previous instance's mutex or the old guard's restoration.
     // A logoff/shutdown must not start a replacement during session teardown.
     if restart && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } == 0 {
-        let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+        let exe = env::current_exe().context("no se pudo localizar mac-flavor-windows.exe")?;
         Command::new(exe)
             .arg(crate::recovery::RECOVERED_FLAG)
             // The guard runs at IDLE priority; the replacement UI must not
             // inherit it or its animations/startup would be starved under load.
             .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS.0)
             .spawn()
-            .context("no se pudo reiniciar Muelle tras recuperar el escritorio")?;
+            .context("no se pudo reiniciar MAC-Flavor Windows tras recuperar el escritorio")?;
         muelle_shell::log::line("escritorio recuperado; se inicia una interfaz gráfica nueva");
     }
     muelle_shell::log::flush();
@@ -423,7 +474,7 @@ fn stop_dock(pid: u32, process: HANDLE, timeout: u32) -> Result<bool> {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => {
                 muelle_shell::log::line(
-                    "cierre de recuperación agotó su plazo; se finaliza solo la instancia anterior de Muelle",
+                    "cierre de recuperación agotó su plazo; se finaliza solo la instancia anterior de MAC-Flavor Windows",
                 );
                 if let Err(error) = TerminateProcess(process, 1)
                     && WaitForSingleObject(process, 0) != WAIT_OBJECT_0
@@ -467,17 +518,13 @@ fn probe(pid: u32) -> Probe {
     }
 }
 
-fn restore_desktop() {
+fn restore_desktop(pid: u32) {
     // If the dock exited cleanly, repeating its restoration is harmless.
     taskbar::give_back_on_exit();
     // And the taskbar's overlay calls, if the dock still held them.
     muelle_shell::taskband::restore_after_exit();
-    // The dock turns off window transitions while it runs (genie effect); if
-    // it died without restoring them, do it here.
-    // The opt-in workspace mode can also have calmed windows on other desktops.
-    for window in WindowTracker::default().list_with_workspaces(true) {
-        set_window_transitions(window.hwnd, true);
-    }
+    // A marker survives the crashed dock, but not destruction or reuse of a HWND.
+    recover_genie_windows(pid);
 }
 
 #[cfg(test)]
@@ -509,6 +556,41 @@ mod tests {
         }
     }
 
+    struct MockGuard {
+        quit: Option<std::sync::mpsc::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockGuard {
+        fn start(pid: u32) -> Result<Self> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (quit, stop) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                // SAFETY: Test-only local synchronization object.
+                let Ok(_owner) =
+                    (unsafe { CreateMutexW(None, true, &guard_owner(pid)).map(|h| Owned::new(h)) })
+                else {
+                    return;
+                };
+                let _ = tx.send(());
+                let _ = stop.recv();
+            });
+            rx.recv().context("mock guard mutex was not created")?;
+            Ok(Self {
+                quit: Some(quit),
+                thread: Some(thread),
+            })
+        }
+    }
+    impl Drop for MockGuard {
+        fn drop(&mut self) {
+            self.quit.take();
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
     #[test]
     fn recovery_child() -> Result<()> {
         // Runs only in a dedicated child created by these tests, never the
@@ -531,6 +613,7 @@ mod tests {
             let event =
                 unsafe { Owned::new(CreateEventW(None, true, false, &recovery_event(pid))?) };
             let _ready = unsafe { Owned::new(CreateEventW(None, true, true, &ready_event(pid))?) };
+            let _live = MockGuard::start(pid)?;
             let mut message = MSG::default();
             unsafe {
                 let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
@@ -578,6 +661,7 @@ mod tests {
         let pid = std::process::id();
         let restart = unsafe { Owned::new(CreateEventW(None, true, false, &recovery_event(pid))?) };
         let _ready = unsafe { Owned::new(CreateEventW(None, true, true, &ready_event(pid))?) };
+        let _live = MockGuard::start(pid)?;
         request_restart(pid)?;
         assert_eq!(unsafe { WaitForSingleObject(*restart, 0) }, WAIT_OBJECT_0);
         Ok(())
@@ -607,6 +691,7 @@ mod tests {
         // The channel exists but the guard has not opened it: still not ready.
         assert!(!wait_ready_for(pid, Duration::from_millis(20)));
         // A guard waiting for its launch is woken as soon as it confirms.
+        let guard = MockGuard::start(pid)?;
         let waiter = std::thread::spawn(move || wait_ready_for(pid, Duration::from_secs(5)));
         std::thread::sleep(Duration::from_millis(30));
         unsafe { SetEvent(*ready)? };
@@ -614,6 +699,13 @@ mod tests {
             .join()
             .map_err(|_| anyhow::anyhow!("the waiting thread panicked"))?;
         assert!(woken);
+        let keep_dead_handle = live_guard(pid);
+        drop(guard);
+        assert!(!wait_ready_for(pid, Duration::ZERO));
+        let restart = unsafe { Owned::new(CreateEventW(None, true, false, &recovery_event(pid))?) };
+        assert!(request_restart(pid).is_err());
+        assert_eq!(unsafe { WaitForSingleObject(*restart, 0) }, WAIT_TIMEOUT);
+        drop(keep_dead_handle);
         Ok(())
     }
 

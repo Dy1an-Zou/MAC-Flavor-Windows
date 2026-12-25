@@ -39,6 +39,7 @@ use windows::{
     },
 };
 
+pub(super) const MIC_CHANGED: u32 = super::WM_APP + 76;
 pub(super) const CHANGED: u32 = super::WM_APP + 74;
 pub(super) const HOVER: usize = 16;
 pub(super) const REFRESH: usize = 17;
@@ -289,10 +290,30 @@ impl Flyout {
             self.bus.read(source, self.detail(source));
         }
     }
+    fn input_refresh_interval(&self) -> u32 {
+        if !self.page.sources().contains(&Source::Audio) {
+            return 0;
+        }
+        if self
+            .bus
+            .data
+            .audio
+            .as_ref()
+            .is_some_and(|data| data.poll_input)
+        {
+            return 750;
+        }
+        if self.page == Page::Sound && self.mixer {
+            1600
+        } else {
+            0
+        }
+    }
+
     fn arm_refresh(&self, hwnd: windows::Win32::Foundation::HWND) {
         use windows::Win32::UI::WindowsAndMessaging::SetTimer;
         let interval = match self.page {
-            Page::Sound if self.mixer => 1600,
+            Page::Sound | Page::Privacy => self.input_refresh_interval(),
             Page::Notifications
                 if matches!(self.bus.data.inbox, Some(inbox::Inbox::Allowed(_))) =>
             {
@@ -300,7 +321,8 @@ impl Flyout {
             }
             _ => 0,
         };
-        // Only an expanded mixer or a consented, visible inbox needs live reads.
+        // Inputs normally use endpoint notifications. A visible page only
+        // needs the timer if its driver declined to register a callback.
         unsafe {
             let _ = KillTimer(Some(hwnd), REFRESH);
             if interval > 0 {
@@ -355,7 +377,16 @@ impl MenuBar {
     }
     fn menu_snapshot(&self) -> Arc<AccessorySnapshot> {
         self.accessories.as_ref().map_or_else(
-            || Arc::new(AccessorySnapshot::default()),
+            || {
+                Arc::new(AccessorySnapshot {
+                    state: if self.accessories_enabled {
+                        muelle_shell::accessories::State::Unavailable
+                    } else {
+                        muelle_shell::accessories::State::Ready
+                    },
+                    ..AccessorySnapshot::default()
+                })
+            },
             crate::accessories::Monitor::snapshot,
         )
     }
@@ -601,7 +632,9 @@ impl MenuBar {
             StatusEvent::Changed => {
                 let choosing = matches!(f.pending, Some(Change::Input(..)));
                 if f.update() {
-                    if f.page == Page::Notifications && self.visible {
+                    if (f.page == Page::Notifications || f.page.sources().contains(&Source::Audio))
+                        && self.visible
+                    {
                         f.arm_refresh(self.hwnd);
                     }
                     if choosing && f.pending.is_none() && f.feedback.is_none() {
@@ -637,9 +670,20 @@ impl MenuBar {
                     }
                 }
             }
+            StatusEvent::Microphone => {
+                if self.visible && f.page.sources().contains(&Source::Audio) {
+                    // Lane coalesces bursts, including callbacks during a read.
+                    f.bus.read(Source::Audio, f.detail(Source::Audio));
+                }
+            }
             StatusEvent::Refresh => {
-                if f.page == Page::Sound && f.mixer && !f.bus.loading(Source::Audio) {
-                    f.bus.read(Source::Audio, true);
+                if self.visible
+                    && f.input_refresh_interval() != 0
+                    && f.drag.is_none()
+                    && !f.bus.loading(Source::Audio)
+                    && !f.bus.busy(Source::Audio)
+                {
+                    f.bus.read(Source::Audio, f.detail(Source::Audio));
                 }
                 if f.page == Page::Notifications && !f.bus.loading(Source::Inbox) {
                     f.bus.read(Source::Inbox, true);

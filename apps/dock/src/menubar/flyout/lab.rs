@@ -2,6 +2,7 @@
 //! list, menu commands and teardown. No input, real app bars or live actions.
 use super::super::*;
 use super::{fixture, look};
+use anyhow::Context;
 use windows::{
     UI::Color,
     Win32::{
@@ -44,7 +45,7 @@ pub(super) fn hidden(gfx: &Gfx, mut view: Look) -> Result<MenuBar> {
     view.widgets.layout.animations = false;
     let mut bar = MenuBar::create_mirror(gfx, view.screen, true, view.widgets)?;
     bar.set_visible(false)?;
-    bar.mirror.as_mut().unwrap().source = Some(view.clone());
+    bar.mirror.as_mut().context("test menu bar mirror")?.source = Some(view.clone());
     bar.status = view.status;
     bar.apply_look(gfx, view)?;
     assert!(!bar.visible && !unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
@@ -53,8 +54,10 @@ pub(super) fn hidden(gfx: &Gfx, mut view: Look) -> Result<MenuBar> {
 
 fn usage() -> Result<(u32, usize)> {
     let mut handles = 0;
-    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
-    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
     unsafe {
         let process = GetCurrentProcess();
         GetProcessHandleCount(process, &mut handles)?;
@@ -89,18 +92,21 @@ fn tray_wheel_move_and_escape_run_on_the_hidden_bar_without_injecting_input() ->
     v.scale = 1.5;
     let mut bar = hidden(&gfx, v)?;
     assert!(bar.show_status(&gfx, Action::HiddenIcons, false)?);
-    let f = bar.flyout.as_ref().unwrap();
+    let f = bar.flyout.as_ref().context("open flyout")?;
     let x = f.x + 25. * f.scale;
     let y = f.y + (f.frame.panes[0].top + 9.) * f.scale;
     let dest = f.y + (f.frame.panes[1].top + 20.) * f.scale;
     assert!(bar.status_wheel(&gfx, x, y, -120)?);
-    let f = bar.flyout.as_mut().unwrap();
+    let f = bar.flyout.as_mut().context("open flyout")?;
     assert_eq!(f.frame.panes[0].offset, 62.);
     f.begin_press(bar.look.as_ref(), x, y);
-    assert_eq!(f.pressed.as_ref().unwrap().command, Command::Tray(2));
+    assert_eq!(
+        f.pressed.as_ref().context("pressed tray entry")?.command,
+        Command::Tray(2)
+    );
     assert!(bar.status_move(&gfx, x, dest)?);
-    let f = bar.flyout.as_ref().unwrap();
-    let drag = f.ui.tray_drag.as_ref().unwrap();
+    let f = bar.flyout.as_ref().context("open flyout")?;
+    let drag = f.ui.tray_drag.as_ref().context("tray drag")?;
     assert!(matches!(
         f.frame.tray_drop(drag),
         Some(Command::Arrange(crate::tray::Arrange::Place {
@@ -110,7 +116,7 @@ fn tray_wheel_move_and_escape_run_on_the_hidden_bar_without_injecting_input() ->
         }))
     ));
     bar.status_key(&gfx, 0x1b)?;
-    let f = bar.flyout.as_ref().unwrap();
+    let f = bar.flyout.as_ref().context("open flyout")?;
     assert!(f.ui.tray_drag.is_none() && f.pressed.is_none() && f.feedback.is_none());
     assert_eq!(f.frame.panes[0].offset, 62.);
     assert!(bar.panel_exit.is_none());
@@ -143,17 +149,25 @@ fn rapid_switching_and_close_are_bound_to_one_hidden_bar() -> Result<()> {
         let expected_height = (f32::from(height) * dpi).round() as i32;
         assert_eq!(bar.bounds.bottom, y + expected_height);
         for a in CORE {
-            let (l, r, _) = bar.zones.iter().copied().find(|(_, _, k)| *k == a).unwrap();
+            let (l, r, _) = bar
+                .zones
+                .iter()
+                .copied()
+                .find(|(_, _, k)| *k == a)
+                .context("button hit box")?;
             let mid = (l + r) / 2.;
             assert_eq!(bar.status_at(mid, 9.), Some(a));
             assert!(bar.show_status(&gfx, a, true)?);
             assert_eq!(bar.panel, Some(Island::Status));
             assert_eq!(bar.held, Some(a));
             assert!(bar.panel_exit.is_none());
-            let f = bar.flyout.as_ref().unwrap();
+            let f = bar.flyout.as_ref().context("open flyout")?;
             assert_eq!(f.owner, a);
             assert!(f.group.is_some() && f.sprite.is_some());
-            assert_eq!(f.page, Page::from_button(a).unwrap());
+            assert_eq!(
+                f.page,
+                Page::from_button(a).context("page for this button")?
+            );
             assert!(
                 (f.y - (expected_height as f32 + (super::super::super::PANEL_GAP * dpi).round()))
                     .abs()
@@ -172,9 +186,12 @@ fn rapid_switching_and_close_are_bound_to_one_hidden_bar() -> Result<()> {
         assert_eq!(bar.visual_height, expected_height);
         bar.show_status(&gfx, Action::QuickSettings, true)?;
         bar.status_command(&gfx, Command::Push(Page::Sound))?;
-        assert_eq!(bar.flyout.as_ref().unwrap().stack.len(), 1);
+        assert_eq!(bar.flyout.as_ref().context("open flyout")?.stack.len(), 1);
         bar.status_event(&gfx, super::super::super::StatusEvent::Key(0x1b))?;
-        assert_eq!(bar.flyout.as_ref().unwrap().page, Page::Center);
+        assert_eq!(
+            bar.flyout.as_ref().context("open flyout")?.page,
+            Page::Center
+        );
         bar.status_event(&gfx, super::super::super::StatusEvent::Key(0x1b))?;
         assert!(bar.flyout.is_none() && bar.panel_span.width() == 0.);
         assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
@@ -185,7 +202,6 @@ fn rapid_switching_and_close_are_bound_to_one_hidden_bar() -> Result<()> {
 
 #[test]
 fn verified_radio_moves_the_thumb_and_contrast_disables_glass() -> Result<()> {
-    use anyhow::Context;
     let _queue = queue().context("switch test STA")?;
     let gfx = Gfx::new()?;
     let mut bar = hidden(&gfx, look(false))?;
@@ -194,29 +210,43 @@ fn verified_radio_moves_the_thumb_and_contrast_disables_glass() -> Result<()> {
     popup.motion = Motion::Still;
     bar.flyout = Some(Box::new(popup));
     bar.status_redraw(&gfx).context("bind initial switch")?;
-    let f = bar.flyout.as_mut().unwrap();
+    let f = bar.flyout.as_mut().context("open flyout")?;
     assert!(f.thumb.is_some() && f.ui.separate_thumb.is_some());
-    assert!(f.frame.visible_switch().unwrap().1);
-    f.bus.data.wifi.as_mut().unwrap().radio = native::RadioStatus::Off;
-    let mut v = bar.look.clone().unwrap();
+    assert!(f.frame.visible_switch().context("visible radio switch")?.1);
+    f.bus.data.wifi.as_mut().context("Wi-Fi fixture")?.radio = native::RadioStatus::Off;
+    let mut v = bar.look.clone().context("bar appearance")?;
     v.widgets.layout.animations = true;
-    let sprite = f.sprite.clone().unwrap();
+    let sprite = f.sprite.clone().context("composited radio sprite")?;
     bar.apply_look(&gfx, v.clone())
         .context("update verified state")?;
-    let f = bar.flyout.as_ref().unwrap();
+    let f = bar.flyout.as_ref().context("open flyout")?;
     assert!(f.sprite.as_ref() == Some(&sprite));
-    assert!(f.thumb.is_some() && !f.frame.visible_switch().unwrap().1);
+    assert!(f.thumb.is_some() && !f.frame.visible_switch().context("visible radio switch")?.1);
     v.contrast = Some([252, 252, 252]);
     bar.apply_look(&gfx, v.clone())
         .context("enable high contrast")?;
-    let actual = bar.look.as_ref().unwrap();
+    let actual = bar.look.as_ref().context("bar appearance")?;
     assert!(actual.light && !actual.widgets.layout.animations && !actual.glass.is_translucent());
-    let f = bar.flyout.as_ref().unwrap();
+    let f = bar.flyout.as_ref().context("open flyout")?;
     assert!(f.frame.palette.strong && f.thumb.is_none() && f.ui.separate_thumb.is_none());
     v.contrast = None;
     bar.apply_look(&gfx, v).context("restore normal contrast")?;
-    assert!(!bar.flyout.as_ref().unwrap().frame.palette.strong);
-    assert!(bar.look.as_ref().unwrap().widgets.layout.animations);
+    assert!(
+        !bar.flyout
+            .as_ref()
+            .context("open flyout")?
+            .frame
+            .palette
+            .strong
+    );
+    assert!(
+        bar.look
+            .as_ref()
+            .context("bar appearance")?
+            .widgets
+            .layout
+            .animations
+    );
     settle(&gfx)
 }
 
@@ -239,7 +269,7 @@ fn the_other_monitor_retires_its_menu_and_stale_worker_events_are_ignored() -> R
     })?;
     primary.with_bar(&gfx, second, |bar| {
         bar.show_status(&gfx, Action::Clock, true)?;
-        assert_eq!(bar.flyout.as_ref().unwrap().count, 7);
+        assert_eq!(bar.flyout.as_ref().context("open flyout")?.count, 7);
         bar.status_command(&gfx, Command::Push(Page::Notifications))
     })?;
     assert_eq!(primary.notifications_seen, 42);
@@ -248,7 +278,11 @@ fn the_other_monitor_retires_its_menu_and_stale_worker_events_are_ignored() -> R
         bar.status_event(&gfx, super::super::super::StatusEvent::Changed)
     })?;
     assert_eq!(
-        primary.mirrors[0].flyout.as_ref().unwrap().page,
+        primary.mirrors[0]
+            .flyout
+            .as_ref()
+            .context("open flyout")?
+            .page,
         Page::Notifications
     );
     primary.with_bar(&gfx, first, |bar| {
@@ -367,7 +401,7 @@ fn passive_device_readback_on_hidden_hwnd() -> Result<()> {
             anyhow::ensure!(before.elapsed().as_secs() < 10, "cached radio readback");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let radio = bus.data.bluetooth.as_ref().unwrap();
+        let radio = bus.data.bluetooth.as_ref().context("Bluetooth readback")?;
         eprintln!(
             "MUELLE_PAIRED menu_ms={} devices={} connected={} audio_actions={} error={:?}",
             before.elapsed().as_millis(),
@@ -405,7 +439,7 @@ fn measure_repeated_open_switch_and_release() -> Result<()> {
                 bar.show_status(&gfx, a, true)?;
                 times[i].push(start.elapsed().as_micros());
                 crate::gfx::visual_test::pump();
-                assert_eq!(bar.flyout.as_ref().unwrap().owner, a);
+                assert_eq!(bar.flyout.as_ref().context("open flyout")?.owner, a);
             }
             bar.dismiss_island(&gfx)?;
             crate::gfx::visual_test::pump();
@@ -446,18 +480,25 @@ fn compositor_images_show_the_actual_anchor_and_selection() -> Result<()> {
         let mut bar = hidden(&gfx, v)?;
         for a in CORE {
             bar.show_status(&gfx, a, true)?;
-            let page = Page::from_button(a).unwrap();
+            let page = Page::from_button(a).context("page for this button")?;
             let mut f = fixture(page);
             f.owner = a;
             f.motion = Motion::Still;
             // Show both hardware paths. The light fixture has an adjustable
             // screen. The dark fixture represents a wired desktop.
             if page == Page::Center {
-                let d = &mut f.bus.data.displays.as_mut().unwrap()[0];
-                d.screen = bar.look.as_ref().unwrap().screen;
+                let d = f
+                    .bus
+                    .data
+                    .displays
+                    .as_mut()
+                    .and_then(|displays| displays.first_mut())
+                    .context("missing display")?;
+                d.screen = bar.look.as_ref().context("bar appearance")?.screen;
                 if !light {
                     d.brightness = None;
-                    f.bus.data.wifi.as_mut().unwrap().radio = native::RadioStatus::Missing;
+                    f.bus.data.wifi.as_mut().context("Wi-Fi fixture")?.radio =
+                        native::RadioStatus::Missing;
                 }
             }
             bar.flyout = Some(Box::new(f));
@@ -509,7 +550,7 @@ fn compositor_images_show_the_actual_anchor_and_selection() -> Result<()> {
             // This background is constant vertically. Compare against the
             // same column below the shadow, independently of desktop colour.
             if light && page == Page::Network {
-                let menu = bar.flyout.as_ref().unwrap();
+                let menu = bar.flyout.as_ref().context("open flyout")?;
                 let bottom = (menu.y + menu.frame.h * menu.scale).round() as u32;
                 let x = (menu.x + menu.frame.w * menu.scale / 2.).round() as u32;
                 let channel = |y: u32| rgba[((y * w + x) * 4) as usize];

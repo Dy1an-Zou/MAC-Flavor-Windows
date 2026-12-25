@@ -152,7 +152,7 @@ impl Transfers {
             let next = word(0)? as usize;
             let action = FILE_ACTION(word(4)?);
             let len = word(8)? as usize;
-            if len == 0 || len % 2 != 0 || (next != 0 && next < 12 + len) {
+            if len == 0 || !len.is_multiple_of(2) || (next != 0 && next < 12 + len) {
                 return None;
             }
             let wide: Vec<_> = bytes
@@ -450,7 +450,9 @@ mod tests {
         unsafe {
             SetEvent(handle(stop.as_ref()))?;
         }
-        worker.join().expect("watcher exited normally")?;
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("directory watcher panicked"))??;
         fs::remove_dir(&root)?;
         check
     }

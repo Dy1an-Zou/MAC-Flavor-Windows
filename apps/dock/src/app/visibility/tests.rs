@@ -134,7 +134,7 @@ impl Fixture {
             display_ids: Vec::new(),
             followed_display: None,
             names: HashMap::new(),
-            calmed: Vec::new(),
+            calmed: Default::default(),
             started: false,
             stage: None,
             backdrop_startup: crate::app::backdrops::StartupRecovery::default(),

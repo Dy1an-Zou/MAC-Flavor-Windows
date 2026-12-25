@@ -4,8 +4,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 pub(super) const MAX_BYTES: u64 = 32 * 1024 * 1024;
-pub(super) const ORIGIN: &str =
-    "https://raw.githubusercontent.com/crafter-station/Muelle/main/apps/settings/wallpapers";
+pub(super) const ORIGIN: &str = "https://raw.githubusercontent.com/Dy1an-Zou/MAC-Flavor-Windows/flavor-mac/apps/settings/wallpapers";
 
 #[derive(Deserialize)]
 pub(super) struct Wallpaper {

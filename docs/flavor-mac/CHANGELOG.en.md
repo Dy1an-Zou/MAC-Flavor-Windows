@@ -1,10 +1,23 @@
-[FlavorMAC home](../../README.en.md) · [简体中文](CHANGELOG.zh-CN.md) · **English**
+[MAC-Flavor Windows home](../../README.en.md) · [简体中文](CHANGELOG.zh-CN.md) · **English**
 
-# FlavorMAC release notes
+# MAC-Flavor Windows release notes
+
+<a id="unreleased"></a>
+## MAC-Flavor Windows · Unreleased
+
+The dock, Settings, minimize hook and GitHub project now use MAC-Flavor Windows. The existing preference and cache folders stay in place. Quit the old dock before switching. Keep the three matching binaries together. [Build instructions](BUILD.md)
+
+- File drops respect the requested copy or move and the operations allowed by the source. Ambiguous uninstall entries open Windows settings. Temporarily missing shortcuts no longer dissolve a pinned group.
+- Recovery checks the watchdog before hiding the taskbar. The dock renews the reserved area on each display after sleep or an Explorer restart. Genie releases windows that leave its control.
+- The wheel reads the current output and preserves mute. Microphone status follows external changes. A cancelled tray gesture cannot activate another icon. Switching libraries releases the previous track.
+- Pinned Hive panels stay open on outside clicks. Recent handoffs survive large output. The shared watcher suspends when all displays hide the capsule. Offline quota follows the event time and ignores reset windows.
+- Search drops stale results, handles IME replacement and respects calculator parentheses. Import validates before rotating the backup and waits for pending saves.
+- Pinned folder lists open beside the clicked icon on secondary screens. A failed pet window creation no longer triggers an immediate retry loop.
+- Settings loads languages on demand. Uninstall preserves shared preferences and recovery files.
 
 ## 0.1.46 Preview 2 · December 25, 2026
 
-[Download for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [Source for this build](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.2)
+[Download for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [Source for this build](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavormac-0.1.46-preview.2)
 
 ### A bed for every bee
 
@@ -47,9 +60,9 @@ This package rebuilds `muelle.exe`. The Settings executable and hook DLL match t
 
 ## 0.1.46 Preview 1 · December 22, 2026
 
-[Download for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [Source for this build](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.1)
+[Download for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.1) · [Source for this build](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavormac-0.1.46-preview.1)
 
-This first public preview of 风味MAC is based on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46). The fork lives on the [flavor-mac branch](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac). Settings displays the upstream version number, 0.1.46.
+This first public preview of 风味MAC is based on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46). The fork lives on the [flavor-mac branch](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac). Settings displays the upstream version number, 0.1.46.
 
 ### Drag files straight out of Downloads
 
@@ -93,7 +106,7 @@ Turn on **Accessory battery** in **Menu bar** settings. When a supported Logitec
 1. This is an unsigned community preview for Windows x64. Quit any running copy of Muelle and its Settings window. Back up `%APPDATA%\Muelle\config.json` if you have one.
 2. **Extract the entire ZIP into a new folder** and keep the three binaries together. Run `muelle.exe`. To open Settings directly, run `muelle-settings.exe`. Settings requires the WebView2 Runtime. Keep the original installation intact.
 3. If an item is missing, enable **Show Downloads** under **Dock** and **Show the menu bar** under **Menu bar**. The fan uses a horizontal Dock. New profiles start with Xiatiao.
-4. **Both editions share your settings.** The built-in updater points to upstream Muelle and could replace this edition. Both update switches start off in new profiles. For an existing profile, turn off **Install automatically** first, then **Check automatically** under **Updates**. Get future builds from [this fork's releases](https://github.com/Dy1an-Zou/Muelle/releases) and switch folders after quitting.
+4. **Both editions share your settings.** The built-in updater points to upstream Muelle and could replace this edition. Both update switches start off in new profiles. For an existing profile, turn off **Install automatically** first, then **Check automatically** under **Updates**. Get future builds from [this fork's releases](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases) and switch folders after quitting.
 5. To switch back, disable startup for the extracted copy if you enabled it, quit FlavorMAC, then start the original. To restore earlier preferences, restore your backup while both editions are closed.
 
 New profiles inherit Muelle's enabled AI quota and weather options. Quota checks use credentials from signed-in clients to contact their providers. Weather uses online services. You can turn both features off in Settings. The package includes no personal profiles or sign-in data.

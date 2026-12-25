@@ -105,7 +105,7 @@ impl DockMirror {
             let visual = CreateWindowExW(
                 VISUAL_EX_STYLE,
                 MIRROR_CLASS,
-                w!("Muelle"),
+                w!("MAC-Flavor Windows"),
                 WS_POPUP,
                 0,
                 0,
@@ -120,7 +120,7 @@ impl DockMirror {
             let input = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 MIRROR_CLASS,
-                w!("Muelle"),
+                w!("MAC-Flavor Windows"),
                 WS_POPUP,
                 0,
                 0,
@@ -145,13 +145,12 @@ impl DockMirror {
                 .CreateDesktopWindowTarget(visual, true)?
         };
         system::set_window_transitions(visual.0 as isize, false);
-        let appbar = AppBar::register(visual, APPBAR_CALLBACK);
         Ok(Self {
             screen,
             visual,
             input,
             target,
-            appbar,
+            appbar: None,
             stage: None,
             fullscreen: tracker::foreground_is_fullscreen(screen),
             hovering: false,
@@ -535,6 +534,9 @@ impl App {
         mirror.fullscreen = tracker::foreground_is_fullscreen(screen);
         mirror.place_windows()?;
         mirror.render(None)?;
+        if mirror.appbar.is_none() {
+            mirror.appbar = AppBar::register(mirror.visual, APPBAR_CALLBACK);
+        }
         if let Some(appbar) = &mut mirror.appbar {
             let side = match edge {
                 DockEdge::Bottom => Edge::Bottom,

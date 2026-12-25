@@ -197,7 +197,7 @@ fn show_at(
     match Popup::open(gfx, owner, items, anchor, look, placement, origin) {
         Ok(popup) => popup.run(),
         Err(error) => {
-            eprintln!("muelle: menú: {error:#}");
+            eprintln!("MAC-Flavor Windows: menú: {error:#}");
             show_native(owner, items, anchor, !look.light, placement)
         }
     }
@@ -959,7 +959,7 @@ fn create_window(class: PCWSTR, framed: bool) -> Result<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
-            w!("Muelle"),
+            w!("MAC-Flavor Windows"),
             WS_POPUP,
             0,
             0,

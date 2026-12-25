@@ -89,6 +89,10 @@ pub struct ProviderUsage {
     /// Present only for a verified, passive Desktop observation; never a token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) local_account: Option<LocalAccount>,
+    /// Non-secret cache key. Neither the account identifier nor credentials
+    /// leave the short-lived provider worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_scope: Option<u64>,
 }
 
 impl Default for ProviderUsage {
@@ -98,6 +102,7 @@ impl Default for ProviderUsage {
             windows: Vec::new(),
             fetched_at: None,
             local_account: None,
+            codex_scope: None,
         }
     }
 }
@@ -310,6 +315,7 @@ fn ready(windows: Vec<Window>) -> ProviderUsage {
         windows,
         fetched_at: Some(SystemTime::now()),
         local_account: None,
+        codex_scope: None,
     }
 }
 

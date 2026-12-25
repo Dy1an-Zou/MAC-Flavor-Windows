@@ -1,14 +1,18 @@
+# MAC-Flavor Windows
+
 [简体中文](README.md) · **English** · [Upstream README](README.upstream.md)
 
-![风味MAC · Mac-flavored Windows, with Xiatiao in sunglasses on the snack bag](docs/flavor-mac/flavor.webp)
+![MAC-Flavor Windows, with Xiatiao in sunglasses on the snack bag](docs/flavor-mac/flavor.webp)
 
 **Windows is the first ingredient. Mac is the flavor.**
 
-We call our take on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) **风味MAC**. Look up to check your remaining AI quota. Look down to pick a file from the Dock. The cat on the bag? It’s up there on your menu bar.
+We call our take on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) **MAC-Flavor Windows**. Look up to check your remaining AI quota. Look down to pick a file from the Dock. The cat on the bag? It’s up there on your menu bar.
 
-**[Download Preview 2 for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [What's new](docs/flavor-mac/CHANGELOG.en.md) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [FlavorMAC source](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
+**Unreleased source** · [Build MAC-Flavor Windows](docs/flavor-mac/BUILD.md) · [Fixes and compatibility](docs/flavor-mac/CHANGELOG.en.md#unreleased) · [Privacy](docs/flavor-mac/PRIVACY.md)
 
-> **0.1.46 Preview 2** · Quit Muelle, extract the entire ZIP to a new folder and run `muelle.exe`. This community preview is unsigned. Both editions share preferences, so check the [upgrade and rollback notes](docs/flavor-mac/CHANGELOG.en.md) first. The upstream app stays on `main`. The fork lives on `flavor-mac`.
+**[Download Preview 2 for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [What's new](docs/flavor-mac/CHANGELOG.en.md) · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [MAC-Flavor Windows source](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac)
+
+> **0.1.46 Preview 2** predates the rename. Quit the running dock, extract the entire ZIP to a new folder and run `muelle.exe`. This community preview is unsigned. Both editions share preferences, so check the [upgrade and rollback notes](docs/flavor-mac/CHANGELOG.en.md) first. The upstream app stays on `main`. The fork lives on `flavor-mac`.
 
 ## A little honey in the mix
 
@@ -49,7 +53,7 @@ We call our take on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tr
   <img src="docs/flavor-mac/hive/picker.png" width="646" alt="Task picker with the option to return to automatic selection">
 </p>
 
-Muelle rendered the panel offscreen with sample tasks. The two loops use the same sprites to illustrate the sequence. Live timing follows the task.
+The dock rendered the panel offscreen with sample tasks. The two loops use the same sprites to illustrate the sequence. Live timing follows the task.
 
 </details>
 
@@ -120,7 +124,7 @@ Watch the ring fill as you download. If the browser can't supply a reliable perc
 
 ---
 
-Muelle rendered the menus offscreen. We added captions and a pointer. The Codex balance is a real snapshot. Device names, battery and audio levels, the clock and filenames are examples. We slowed down the Downloads animation and used the Settings preview for Xiatiao’s routine.
+The dock rendered the menus offscreen. We added captions and a pointer. The Codex balance is a real snapshot. Device names, battery and audio levels, the clock and filenames are examples. We slowed down the Downloads animation and used the Settings preview for Xiatiao’s routine.
 
 The worker’s flight uses the Honey Bee sprite from Terraria by Re-Logic. The queen, sleep poses and banners were made with LibreSprite. [Art credits](docs/flavor-mac/hive/README.md)
 

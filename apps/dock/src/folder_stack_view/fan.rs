@@ -337,8 +337,9 @@ mod tests {
         }
     }
     #[test]
-    fn mac_sample_has_shared_motion_rotated_labels_and_no_late_rows() {
-        let m = Metrics::fit(&place(900, 1440, 1.), 16).unwrap();
+    fn mac_sample_has_shared_motion_rotated_labels_and_no_late_rows() -> Result<(), &'static str> {
+        let m =
+            Metrics::fit(&place(900, 1440, 1.), 16).ok_or("fan must fit the fixture display")?;
         assert_eq!(m.count, 16);
         for (i, x, y) in [(0, 2., 80.), (7, 48., 528.), (15, 188., 1040.)] {
             let last = m.pose(i, Motion::opening(), 0.25);
@@ -359,10 +360,12 @@ mod tests {
         assert!((mid.x - m.origin.0 - 49.17).abs() < 0.15);
         assert!((mid.angle.to_degrees() - 10.44).abs() < 0.2);
         assert!((m.pose(15, Motion::opening(), 0.25).angle.to_degrees() - 19.94).abs() < 0.1);
+        Ok(())
     }
     #[test]
-    fn reversal_is_continuous_over_the_entire_arc() {
-        let m = Metrics::fit(&place(900, 1440, 1.), 16).unwrap();
+    fn reversal_is_continuous_over_the_entire_arc() -> Result<(), &'static str> {
+        let m =
+            Metrics::fit(&place(900, 1440, 1.), 16).ok_or("fan must fit the fixture display")?;
         for i in 0..16 {
             for sample in 0..=50 {
                 let t = sample as f32 * 0.005;
@@ -387,15 +390,16 @@ mod tests {
                 assert!(end.label == 0.);
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn folded_origin_matches_a_magnified_stack_exactly() {
+    fn folded_origin_matches_a_magnified_stack_exactly() -> Result<(), &'static str> {
         let mut p = place(850, 2160, 2.);
         p.icon = 112.;
         p.anchor.right = p.anchor.left + 152;
         p.anchor.bottom = p.anchor.top + 152;
-        let m = Metrics::fit(&p, 15).unwrap();
+        let m = Metrics::fit(&p, 15).ok_or("fan must fit the fixture display")?;
         for index in 0..3 {
             let (side, center) = super::super::sources::pile_geometry(index);
             let first = m.pose(index, Motion::opening(), 0.);
@@ -405,9 +409,10 @@ mod tests {
                     < 0.001
             );
         }
+        Ok(())
     }
     #[test]
-    fn anchors_at_both_edges_keep_tilted_names_and_targets_on_screen() {
+    fn anchors_at_both_edges_keep_tilted_names_and_targets_on_screen() -> Result<(), &'static str> {
         for (x, height, s) in [
             (-900, 1080, 1.),
             (1500, 2160, 2.),
@@ -415,7 +420,7 @@ mod tests {
             (900, 1440, 1.),
         ] {
             let p = place(x, height, s);
-            let mut m = Metrics::fit(&p, 30).unwrap();
+            let mut m = Metrics::fit(&p, 30).ok_or("fan must fit the fixture display")?;
             assert!((2..=16).contains(&m.count));
             assert!(
                 m.bounds.top >= p.screen.top
@@ -459,7 +464,7 @@ mod tests {
                     assert_eq!(m.hit(point), Some(target));
                     assert_eq!(m.hit_at(point, Motion::opening(), 0.), None);
                     let press = super::super::Pressed {
-                        target: m.hit(point).unwrap(),
+                        target: m.hit(point).ok_or("missing target under the pointer")?,
                         at: point,
                         async_observable: false,
                     };
@@ -469,5 +474,6 @@ mod tests {
             }
             assert_eq!(m.hit(POINT { x: 1, y: 1 }), None);
         }
+        Ok(())
     }
 }

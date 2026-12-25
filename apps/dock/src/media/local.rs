@@ -633,13 +633,23 @@ impl LocalPlayer {
     }
 
     pub fn apply_library(&mut self, folder: Option<PathBuf>, songs: Vec<LocalSong>) {
-        let active_id = self.current_song().map(|song| song.id);
+        let next_index = self.current_song().and_then(|active| {
+            songs
+                .iter()
+                .position(|song| song.id == active.id && song.path == active.path)
+        });
+        if next_index.is_none() && (self.current_index.is_some() || self.loaded_id.is_some()) {
+            // Persist against the old library. After replacing it, the same
+            // index could already refer to a completely different track.
+            self.stop_and_release();
+            self.saved_position_ticks = 0;
+            self.saved_duration_ticks = 0;
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
         self.folder = folder;
         self.songs = Arc::from(songs);
         self.scanning = false;
-        if let Some(id) = active_id {
-            self.current_index = self.songs.iter().position(|song| song.id == id);
-        }
+        self.current_index = next_index;
         self.try_apply_restore();
         if self.current_index.is_none() && !self.songs.is_empty() {
             self.current_index = Some(0);
@@ -647,9 +657,6 @@ impl LocalPlayer {
             self.saved_duration_ticks = 0;
             self.artwork = read_embedded_artwork(&self.songs[0].path);
             self.generation = self.generation.wrapping_add(1).max(1);
-        }
-        if self.current_index.is_none() {
-            self.stop_and_release();
         }
     }
 
@@ -1636,6 +1643,44 @@ mod tests {
             parse_id3v2_text(&tag),
             Some(("Bohemian Rhapsody".to_owned(), "Queen".to_owned()))
         );
+    }
+
+    #[test]
+    fn library_swap_releases_old_track_but_a_rescan_keeps_playing() {
+        let song = |id| LocalSong {
+            id,
+            path: PathBuf::from(format!("{id}.mp3")),
+            title: format!("Track {id}"),
+            artist: String::new(),
+            search_key: String::new(),
+        };
+        let mut player = LocalPlayer::with_state_path(None);
+        player.set_persist_enabled(true);
+        player.apply_library(None, vec![song(1)]);
+        player.playing = true;
+        player.loaded_id = Some(1);
+        player.saved_duration_ticks = 1_200_000_000;
+        player.saved_position_ticks = 500_000_000;
+        player.pending_seek_ticks = Some(500_000_000);
+        player.apply_library(None, vec![song(2), song(1)]);
+        assert_eq!(player.current_index, Some(1));
+        assert!(player.playing && player.has_loaded_song());
+        player.apply_library(None, vec![song(2)]);
+        assert!(!player.playing);
+        assert!(!player.has_loaded_song());
+        assert_eq!(player.pending_seek_ticks, None);
+        assert_eq!(player.saved_position_ticks, 0);
+        assert_eq!(player.saved_duration_ticks, 0);
+        assert_eq!(
+            player
+                .last_saved
+                .as_ref()
+                .map(|state| (state.path.as_deref(), state.position_ticks)),
+            Some((Some("1.mp3"), 500_000_000)),
+        );
+        assert_eq!(player.library_snapshot().active_id, Some(2));
+        player.apply_library(None, Vec::new());
+        assert_eq!(player.library_snapshot().active_id, None);
     }
 
     #[test]

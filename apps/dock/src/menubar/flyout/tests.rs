@@ -114,6 +114,29 @@ fn look(light: bool) -> Look {
         shelf_dropping: false,
     }
 }
+#[test]
+fn capture_notifications_cover_both_mic_pages_without_an_idle_timer()
+-> std::result::Result<(), &'static str> {
+    for page in [Page::Sound, Page::Privacy] {
+        let mut f = fixture(page);
+        assert!(f.page.sources().contains(&Source::Audio));
+        assert_eq!(f.input_refresh_interval(), 0);
+        f.bus
+            .data
+            .audio
+            .as_mut()
+            .ok_or("missing audio fixture")?
+            .poll_input = true;
+        assert_eq!(f.input_refresh_interval(), 750);
+        f.page = Page::Network;
+        assert_eq!(f.input_refresh_interval(), 0);
+    }
+    let mut mixer = fixture(Page::Sound);
+    mixer.mixer = true;
+    assert_eq!(mixer.input_refresh_interval(), 1600);
+    Ok(())
+}
+
 fn fixture(page: Page) -> Flyout {
     let mut f = Flyout::new(0, Action::Network, page, Arc::new(Default::default()));
     f.high_contrast = false;
@@ -201,6 +224,7 @@ fn fixture(page: Page) -> Flyout {
         }),
         sessions: None,
         spatial: false,
+        poll_input: false,
     });
     data.inbox = Some(inbox::Inbox::Allowed(vec![inbox::Group {
         name: "日历".into(),
@@ -314,7 +338,8 @@ fn hidden_control_center_modules_are_skipped_in_release_layout() {
     );
 }
 #[test]
-fn compact_overflow_can_be_reached_from_the_center_and_back() {
+fn compact_overflow_can_be_reached_from_the_center_and_back()
+-> std::result::Result<(), &'static str> {
     let mut view = look(false);
     view.widgets.layout = (&muelle_config::MenuBarLayout {
         hidden: vec!["overflow".into()],
@@ -323,7 +348,12 @@ fn compact_overflow_can_be_reached_from_the_center_and_back() {
         .into();
     view.status.network = Network::Ethernet;
     let mut f = fixture(Page::Center);
-    f.bus.data.wifi.as_mut().unwrap().radio = native::RadioStatus::Missing;
+    f.bus
+        .data
+        .wifi
+        .as_mut()
+        .ok_or("missing Wi-Fi fixture")?
+        .radio = native::RadioStatus::Missing;
     f.owner = Action::QuickSettings;
     f.set_collapsed(&[Action::Search, Action::Display]);
     let commands = |f: &Flyout| {
@@ -347,6 +377,7 @@ fn compact_overflow_can_be_reached_from_the_center_and_back() {
     f.stack.push((Page::Tray, 0.));
     f.page = Page::Search;
     assert!(commands(&f).contains(&Command::Back));
+    Ok(())
 }
 
 #[test]
@@ -445,7 +476,7 @@ fn draw_combined_wireless_receiver_at_desktop_scale() -> Result<()> {
 }
 
 #[test]
-fn offline_menu_actions_are_bound_to_real_controls() {
+fn offline_menu_actions_are_bound_to_real_controls() -> std::result::Result<(), &'static str> {
     assert_eq!(Page::from_button(Action::Network), Some(Page::Network));
     assert_eq!(Page::from_button(Action::Sound), Some(Page::Sound));
     assert_eq!(Page::from_button(Action::Bluetooth), Some(Page::Bluetooth));
@@ -457,11 +488,11 @@ fn offline_menu_actions_are_bound_to_real_controls() {
         .hits
         .iter()
         .find(|h| h.command == Command::Slide(Slider::Master))
-        .expect("horizontal master");
+        .ok_or("horizontal master")?;
     assert!(slider.rect.w > slider.rect.h * 5.);
     assert_eq!(slider.level(-20.), Some(0));
     assert_eq!(slider.level(440.), Some(100));
-    let r = slider.slider.expect("track").0;
+    let r = slider.slider.ok_or("track")?.0;
     assert_eq!(slider.level(r.x + r.w / 2.), Some(50));
     look.status.volume = None;
     let silent = f.layout(&look, 324., 700., 0.);
@@ -493,12 +524,13 @@ fn offline_menu_actions_are_bound_to_real_controls() {
     f.frame = wifi;
     f.step(-1);
     assert!(f.frame.scroll > 0.);
-    let index = f.ui.focus.expect("focus");
+    let index = f.ui.focus.ok_or("focus")?;
     let row = f.frame.hits[index].rect;
     assert_eq!(
         f.frame.at(row.x + 5., row.y + 8. - f.frame.scroll),
         Some(index)
     );
+    Ok(())
 }
 
 #[test]
@@ -527,7 +559,8 @@ fn default_endpoints_are_checked_and_only_alternatives_switch_devices() {
 }
 
 #[test]
-fn power_menu_respects_the_active_scheme_and_saver_policy() {
+fn power_menu_respects_the_active_scheme_and_saver_policy() -> std::result::Result<(), &'static str>
+{
     use muelle_shell::power_mode::{PowerMode, SaverState};
     let mut f = fixture(Page::Power);
     let options = |f: &Flyout| {
@@ -547,14 +580,14 @@ fn power_menu_respects_the_active_scheme_and_saver_policy() {
             devices::Energy::Mode(PowerMode::Performance)
         ]
     );
-    let p = f.bus.data.power.as_mut().unwrap();
+    let p = f.bus.data.power.as_mut().ok_or("missing power fixture")?;
     p.mode = None;
     p.saver = Some(SaverState {
         enabled: false,
         can_toggle: false,
     });
     assert_eq!(options(&f).len(), 0);
-    let p = f.bus.data.power.as_mut().unwrap();
+    let p = f.bus.data.power.as_mut().ok_or("missing power fixture")?;
     p.mode = Some(None);
     p.saver = Some(SaverState {
         enabled: true,
@@ -562,6 +595,7 @@ fn power_menu_respects_the_active_scheme_and_saver_policy() {
     });
     assert_eq!(options(&f).len(), 4);
     assert!(options(&f).contains(&devices::Energy::Saver(false)));
+    Ok(())
 }
 
 #[test]

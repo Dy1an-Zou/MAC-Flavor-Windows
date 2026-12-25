@@ -1,33 +1,27 @@
 import type { Language } from "./config";
 import en from "./i18n/en.json";
-import es from "./i18n/es.json";
-import fr from "./i18n/fr.json";
-import de from "./i18n/de.json";
-import zh from "./i18n/zh.json";
-import hi from "./i18n/hi.json";
-import ar from "./i18n/ar.json";
-import bn from "./i18n/bn.json";
-import pt from "./i18n/pt.json";
-import ru from "./i18n/ru.json";
-import ko from "./i18n/ko.json";
-import fa from "./i18n/fa.json";
 
 export type Texts = typeof en;
 export type ResolvedLanguage = Exclude<Language, "auto">;
-const TEXTS: Record<ResolvedLanguage, Texts> = {
-  en,
-  es,
-  fr,
-  de,
-  zh,
-  hi,
-  ar,
-  bn,
-  pt,
-  ru,
-  ko,
-  fa,
+
+// Keep English available if a local WebView asset fails. Other dictionaries
+// stay compressed in the app bundle until the user chooses that language.
+const LOADERS: Record<ResolvedLanguage, () => Promise<Texts>> = {
+  en: async () => en,
+  es: () => import("./i18n/es.json").then(({ default: texts }) => texts),
+  fr: () => import("./i18n/fr.json").then(({ default: texts }) => texts),
+  de: () => import("./i18n/de.json").then(({ default: texts }) => texts),
+  zh: () => import("./i18n/zh.json").then(({ default: texts }) => texts),
+  hi: () => import("./i18n/hi.json").then(({ default: texts }) => texts),
+  ar: () => import("./i18n/ar.json").then(({ default: texts }) => texts),
+  bn: () => import("./i18n/bn.json").then(({ default: texts }) => texts),
+  pt: () => import("./i18n/pt.json").then(({ default: texts }) => texts),
+  ru: () => import("./i18n/ru.json").then(({ default: texts }) => texts),
+  ko: () => import("./i18n/ko.json").then(({ default: texts }) => texts),
+  fa: () => import("./i18n/fa.json").then(({ default: texts }) => texts),
 };
+const loaded = new Map<ResolvedLanguage, Texts>([["en", en]]);
+const loading = new Map<ResolvedLanguage, Promise<Texts>>();
 
 /** Autonyms keep the language picker usable after an accidental selection. */
 export const LANGUAGE_OPTIONS: readonly {
@@ -52,11 +46,23 @@ export function resolveLanguage(
   language: Language,
   systemLanguage: string,
 ): ResolvedLanguage {
-  if (language !== "auto") return language;
+  if (language !== "auto") return Object.hasOwn(LOADERS, language) ? language : "en";
   const primary = systemLanguage.toLowerCase().split(/[-_]/)[0];
-  return Object.hasOwn(TEXTS, primary) ? primary as ResolvedLanguage : "en";
+  return Object.hasOwn(LOADERS, primary) ? primary as ResolvedLanguage : "en";
 }
 
-export function textsFor(language: ResolvedLanguage): Texts {
-  return TEXTS[language];
+export function textsFor(language: ResolvedLanguage): Texts | undefined {
+  return loaded.get(language);
+}
+
+export function loadTexts(language: ResolvedLanguage): Promise<Texts> {
+  const cached = loaded.get(language);
+  if (cached) return Promise.resolve(cached);
+  const pending = loading.get(language);
+  if (pending) return pending;
+  const result = LOADERS[language]()
+    .then((texts) => { loaded.set(language, texts); return texts; })
+    .finally(() => loading.delete(language));
+  loading.set(language, result);
+  return result;
 }

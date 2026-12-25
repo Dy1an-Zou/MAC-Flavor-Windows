@@ -422,7 +422,7 @@ impl GroupView {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
-                w!("Muelle group"),
+                w!("MAC-Flavor Windows group"),
                 WS_POPUP,
                 0,
                 0,
@@ -951,7 +951,7 @@ impl DragGhost {
                     | WS_EX_TOOLWINDOW
                     | WS_EX_NOACTIVATE,
                 class,
-                w!("Muelle"),
+                w!("MAC-Flavor Windows"),
                 WS_POPUP,
                 0,
                 0,

@@ -44,7 +44,7 @@ use windows::{
     core::{BSTR, HSTRING, Interface, Owned, PCWSTR, PWSTR, w},
 };
 
-const RUN_VALUE: PCWSTR = w!("Muelle");
+const RUN_VALUE: PCWSTR = w!("MAC-Flavor Windows");
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const MUELLE_KEY: PCWSTR = w!(r"Software\Muelle");
 const MARKER_VALUE: PCWSTR = w!("Autostart");
@@ -357,7 +357,7 @@ fn run_approved() -> bool {
 }
 
 fn task_name(sid: &str) -> BSTR {
-    BSTR::from(format!("Muelle ({sid})"))
+    BSTR::from(format!("MAC-Flavor Windows ({sid})"))
 }
 
 fn legacy_task_name() -> BSTR {
@@ -459,8 +459,8 @@ fn task_xml(user: &str, exe: &str) -> String {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Author>Muelle</Author>
-    <Description>Starts the Muelle dock when you sign in. Turn it off in Muelle Settings.</Description>
+    <Author>MAC-Flavor Windows</Author>
+    <Description>Starts MAC-Flavor Windows when you sign in. Change this in Settings.</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>

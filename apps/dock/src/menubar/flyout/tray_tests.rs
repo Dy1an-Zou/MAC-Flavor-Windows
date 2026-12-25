@@ -51,7 +51,8 @@ fn moved(id: u64, from_bar: bool, to_bar: bool, at: Slot) -> Option<Command> {
 }
 
 #[test]
-fn screenshot_size_list_is_bounded_and_hit_testing_tracks_only_visible_rows() {
+fn screenshot_size_list_is_bounded_and_hit_testing_tracks_only_visible_rows()
+-> std::result::Result<(), &'static str> {
     for dpi in [1., 1.25, 1.5, 2., 2.5] {
         let (mut f, v) = menu(17, 3, dpi, 1020.);
         // Header, two sections, nine rows, dividers, footer, bottom padding.
@@ -83,12 +84,17 @@ fn screenshot_size_list_is_bounded_and_hit_testing_tracks_only_visible_rows() {
         assert_eq!(hit(&f, 1, 0.5), Some(Command::Tray(17)));
         assert_eq!(point(&f, 1, 0.5), pinned);
         assert!(matches!(
-            f.frame.hits[f.frame.at(46., f.frame.h - 21.).unwrap()].command,
+            f.frame.hits[f
+                .frame
+                .at(46., f.frame.h - 21.)
+                .ok_or("missing taskbar settings row")?]
+            .command,
             Command::Open("ms-settings:taskbar")
         ));
         assert!(f.frame.tray_wheel(y, 2400));
         assert_eq!(hit(&f, 0, 0.5), Some(Command::Tray(0)));
     }
+    Ok(())
 }
 
 #[test]
@@ -131,12 +137,13 @@ fn drag_reorders_both_groups_crosses_in_both_directions_and_accepts_an_empty_gro
 }
 
 #[test]
-fn click_is_distinct_from_returned_drag_capture_loss_outside_release_and_removed_source() {
+fn click_is_distinct_from_returned_drag_capture_loss_outside_release_and_removed_source()
+-> std::result::Result<(), &'static str> {
     let (mut f, mut v) = menu(17, 3, 2., 600.);
     let p = press(&mut f, &v, 0, 1.5);
     assert_eq!(f.finish_press(Some(p)), Some(Command::Tray(1)));
     let p = press(&mut f, &v, 0, 1.5);
-    let row = f.ui.tray_drag.as_mut().unwrap();
+    let row = f.ui.tray_drag.as_mut().ok_or("missing tray drag")?;
     assert!(row.moved((p.0 + 100., p.1), (136., 115.)));
     assert_eq!(f.finish_press(Some(p)), None);
     press(&mut f, &v, 0, 1.5);
@@ -160,6 +167,7 @@ fn click_is_distinct_from_returned_drag_capture_loss_outside_release_and_removed
     );
     f.frame = f.layout(&v, 324., 600., 0.);
     assert_eq!(f.finish_press(Some(point(&f, 1, 0.5))), None);
+    Ok(())
 }
 
 #[test]

@@ -482,11 +482,9 @@ impl MenuBar {
             y: anchor.1,
         };
         match hit.map(|(_, _, action)| *action) {
-            Some(Action::TrayIcon(id)) => {
-                if let Some(tray) = &self.tray {
-                    tray.invoke(id, false);
-                }
-            }
+            // Left clicks are committed by release_status after validating
+            // the press and capture. Ignore any trailing button-up.
+            Some(Action::TrayIcon(_)) => {}
             Some(
                 Action::Accessory(_)
                 | Action::Power
@@ -695,7 +693,7 @@ impl MenuBar {
         let Some(monitor) = system::primary_monitor() else {
             return Ok(());
         };
-        let shown = self.visible && (!self.auto_hide || self.revealed);
+        let shown = self.any_bar_shown();
         let active_providers = self
             .usage
             .as_mut()
@@ -834,7 +832,7 @@ impl MenuBar {
             return Ok(());
         }
         let mut look = look.clone();
-        let shown = self.visible && (!self.auto_hide || self.revealed);
+        let shown = self.any_bar_shown();
         self.sync_input_timer(shown, input.is_some());
         look.input = input;
         self.apply_look(gfx, look)
@@ -1019,7 +1017,8 @@ impl MenuBar {
         {
             self.cancel_progress();
         }
-        self.hive.configure(self.hwnd, self.mirror.is_none(), look.widgets.island);
+        self.hive
+            .configure(self.hwnd, self.mirror.is_none(), look.widgets.island);
         if self.look.as_ref() == Some(&look) {
             self.sync_mirrors(gfx);
             self.sync_music_meter();

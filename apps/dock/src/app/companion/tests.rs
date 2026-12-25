@@ -4,7 +4,7 @@ use crate::{
     app::visibility::tests::{Fixture, queue},
     mascot::companion::Companion,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 fn mount(fixture: &mut Fixture) -> Result<Place> {
     let app = &mut fixture.app;
@@ -34,16 +34,31 @@ fn mount(fixture: &mut Fixture) -> Result<Place> {
 }
 
 #[test]
-#[cfg_attr(not(feature = "motion-lab"),ignore = "Offscreen companion route change")]
+#[cfg_attr(
+    not(feature = "motion-lab"),
+    ignore = "Offscreen companion route change"
+)]
 fn native_disjoint_gap_ends_the_visit_instead_of_crossing_the_module() -> Result<()> {
     let _queue = queue()?;
     let mut fixture = Fixture::new()?;
     mount(&mut fixture)?;
     let app = &mut fixture.app;
-    let now=Instant::now();
-    assert!(app.reuse_companion(Place::Bar {left:-31000,right:-30400,top:-32000,bottom:-31972},1.)?);
+    let now = Instant::now();
+    assert!(app.reuse_companion(
+        Place::Bar {
+            left: -31000,
+            right: -30400,
+            top: -32000,
+            bottom: -31972
+        },
+        1.
+    )?);
     assert!(!app.companion.on_bar);
-    assert!(app.companion.next_trip.is_some_and(|t|t>=now+TRIP_EVERY));
+    assert!(
+        app.companion
+            .next_trip
+            .is_some_and(|t| t >= now + TRIP_EVERY)
+    );
     Ok(())
 }
 
@@ -60,7 +75,7 @@ fn native_timer_cannot_finish_a_walk_and_menus_do_not_restart_it() -> Result<()>
     let now = Instant::now();
     // Exercise the real scheduler with an early timer, not an artificial
     // final pose. A menu can interrupt the wait on either side of a tick.
-    let view = app.companion.view.as_mut().unwrap();
+    let view = app.companion.view.as_mut().context("active companion")?;
     assert_eq!(
         view.advance(&app.gfx)?,
         Next::Wait(Duration::from_millis(500))
@@ -76,7 +91,12 @@ fn native_timer_cannot_finish_a_walk_and_menus_do_not_restart_it() -> Result<()>
         Some(now),
         "timer skipped the end of the walk"
     );
-    assert!(app.companion.view.as_ref().unwrap().waiting_for_animation());
+    assert!(
+        app.companion
+            .view
+            .as_ref()
+            .is_some_and(|view| view.waiting_for_animation())
+    );
     app.companion_animation_done()?;
     assert_eq!(
         app.companion.due,
@@ -94,9 +114,19 @@ fn native_timer_cannot_finish_a_walk_and_menus_do_not_restart_it() -> Result<()>
     app.advance_companion_if_due()?;
     app.menu_open = false;
     assert!(app.reuse_companion(place, 1.)?);
-    assert!(app.companion.view.as_ref().unwrap().waiting_for_animation());
+    assert!(
+        app.companion
+            .view
+            .as_ref()
+            .is_some_and(|view| view.waiting_for_animation())
+    );
     app.advance_companion_if_due()?;
-    assert!(app.companion.view.as_ref().unwrap().waiting_for_animation());
+    assert!(
+        app.companion
+            .view
+            .as_ref()
+            .is_some_and(|view| view.waiting_for_animation())
+    );
     app.suspend_companion();
     app.companion_animation_done()?;
     assert!(app.companion.view.is_none());

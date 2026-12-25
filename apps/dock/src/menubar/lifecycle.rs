@@ -105,7 +105,7 @@ impl MenuBar {
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
-                w!("Muelle"),
+                w!("MAC-Flavor Windows"),
                 WS_POPUP,
                 0,
                 0,
@@ -218,8 +218,7 @@ impl MenuBar {
             suppress_seek_release: false,
             pending_volume: None,
             volume_target: None,
-            wheel_remainder: 0.0,
-            wheel_level: None,
+            wheel: Default::default(),
             touchpad_at: None,
             volume_controls: None,
             progress_controls: None,
@@ -633,6 +632,7 @@ impl MenuBar {
         bar.audio = self.audio.take();
         bar.usage = self.usage.take();
         bar.tray = self.tray.take();
+        bar.accessories_enabled = self.accessories_enabled;
         bar.accessories = self.accessories.take();
         let result = action(bar);
         self.media = bar.media.take();
@@ -640,6 +640,7 @@ impl MenuBar {
         self.usage = bar.usage.take();
         self.tray = bar.tray.take();
         self.accessories = bar.accessories.take();
+        self.sync_shared_readers();
         self.sync_music_meter();
         result
     }
@@ -847,17 +848,21 @@ impl MenuBar {
             return Ok(());
         }
         self.accessories_enabled = enabled;
+        for bar in &mut self.mirrors {
+            bar.accessories_enabled = enabled;
+        }
         if enabled {
             self.restart_accessories(gfx)
         } else {
             self.accessories = None;
+            self.status_accessories(gfx)?;
             self.refresh(gfx)
         }
     }
 
     pub fn accessories_changed(&mut self, gfx: &Gfx) -> Result<()> {
         self.status_accessories(gfx)?;
-        if self.accessories_enabled && self.visible && (!self.auto_hide || self.revealed) {
+        if self.accessories_enabled && self.any_bar_shown() {
             self.refresh(gfx)?;
         }
         Ok(())
@@ -874,9 +879,9 @@ impl MenuBar {
         self.accessories = accessories::Monitor::new(
             self.hwnd.0 as isize,
             ACCESSORIES_CHANGED,
-            self.visible && (!self.auto_hide || self.revealed),
+            self.any_bar_shown(),
         )
-        .inspect_err(|error| eprintln!("muelle: accesorios: {error:#}"))
+        .inspect_err(|error| eprintln!("MAC-Flavor Windows: accesorios: {error:#}"))
         .ok();
         self.refresh(gfx)
     }
