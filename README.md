@@ -1,14 +1,18 @@
+# MAC-Flavor Windows
+
 **简体中文** · [English](README.en.md) · [原版说明](README.upstream.md)
 
-![风味MAC · Mac-flavored Windows，包装袋上是戴着墨镜的虾条](docs/flavor-mac/flavor.webp)
+![MAC-Flavor Windows，包装袋上是戴着墨镜的虾条](docs/flavor-mac/flavor.webp)
 
 **配料表第一位是 Windows。Mac？那是口味。**
 
-我们给 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) 加了点料，取名「风味MAC」。抬头看 AI 余量，低头从程序坞挑刚下载的文件。包装袋上那只猫也会跑到菜单栏上。
+我们给 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) 加了点料，取名「MAC-Flavor Windows」。抬头看 AI 余量，低头从程序坞挑刚下载的文件。包装袋上那只猫也会跑到菜单栏上。
 
-**[下载 Windows x64 预览版 2](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [发布页和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [风味MAC 源码](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
+**当前源码版** · [编译 MAC-Flavor Windows](docs/flavor-mac/BUILD.md) · [修复内容与兼容说明](docs/flavor-mac/CHANGELOG.zh-CN.md#unreleased) · [隐私说明](docs/flavor-mac/PRIVACY.md)
 
-> **0.1.46 预览版 2** · 退出 Muelle，完整解压到新目录，运行 `muelle.exe`。这是未签名的社区版。已有用户请先看[更新和回退说明](docs/flavor-mac/CHANGELOG.zh-CN.md)，两版共用偏好设置。`main` 保留上游程序，改版在 `flavor-mac` 分支。
+**[下载 Windows x64 预览版 2](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [发布页和校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [MAC-Flavor Windows 源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac)
+
+> **0.1.46 预览版 2** 是更名前的历史版本。退出已运行的程序坞，完整解压到新目录，运行 `muelle.exe`。这是未签名的社区版。已有用户请先看[更新和回退说明](docs/flavor-mac/CHANGELOG.zh-CN.md)，两版共用偏好设置。`main` 保留上游程序，改版在 `flavor-mac` 分支。
 
 ## 这包加了蜂蜜
 
@@ -120,7 +124,7 @@
 
 ---
 
-菜单由 Muelle 离屏绘制，字幕和指针为后期添加。Codex 余量为真实快照，设备名称、电量、音量、时间和文件名均为示例。下载动画放慢了速度，虾条的动作取自设置页。
+菜单由程序坞离屏绘制，字幕和指针为后期添加。Codex 余量为真实快照，设备名称、电量、音量、时间和文件名均为示例。下载动画放慢了速度，虾条的动作取自设置页。
 
 工蜂的飞行动画来自 Re-Logic 的《泰拉瑞亚》Honey Bee。蜂后、睡姿和三张横幅用 LibreSprite 制作。[美术来源](docs/flavor-mac/hive/README.md)
 
