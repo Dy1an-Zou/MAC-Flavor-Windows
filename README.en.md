@@ -6,9 +6,56 @@
 
 We call our take on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) **风味MAC**. Look up to check your remaining AI quota. Look down to pick a file from the Dock. The cat on the bag? It’s up there on your menu bar.
 
-**[Download for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip)** · [What's new](docs/flavor-mac/CHANGELOG.en.md) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [FlavorMAC source](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
+**[Download Preview 2 for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [What's new](docs/flavor-mac/CHANGELOG.en.md) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [FlavorMAC source](https://github.com/Dy1an-Zou/Muelle/tree/flavor-mac)
 
-> **0.1.46 Preview 1** · Quit Muelle, extract the entire ZIP to a new folder and run `muelle.exe`. This community preview is unsigned. Both editions share preferences, so check the [upgrade and rollback notes](docs/flavor-mac/CHANGELOG.en.md) first. The upstream app stays on `main`. The fork lives on `flavor-mac`.
+> **0.1.46 Preview 2** · Quit Muelle, extract the entire ZIP to a new folder and run `muelle.exe`. This community preview is unsigned. Both editions share preferences, so check the [upgrade and rollback notes](docs/flavor-mac/CHANGELOG.en.md) first. The upstream app stays on `main`. The fork lives on `flavor-mac`.
+
+## A little honey in the mix
+
+![Now with Codex Hive · A worker carries a letter to the queen above a pool of honey](docs/flavor-mac/hive/codex-hive.png)
+
+**The queen is your main Codex task. Each worker is a subtask.** Pick a bee to follow and the meadow scrolls past behind it. When it heads back to the queen, watch what it brings.
+
+<table>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <a href="docs/flavor-mac/hive/bee-mail.png"><img src="docs/flavor-mac/hive/bee-mail.png" width="560" alt="Now with Bee Mail"></a><br>
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
+        <img src="docs/flavor-mac/hive/report.gif" width="560" alt="A worker gives the queen an update and heads back out">
+      </picture><br>
+      An update, then back to the flowers.
+    </td>
+    <td width="50%" valign="top" align="center">
+      <a href="docs/flavor-mac/hive/paid-naps.png"><img src="docs/flavor-mac/hive/paid-naps.png" width="560" alt="Now with Paid Naps"></a><br>
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
+        <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="After delivery, the worker flies home and tucks into bed">
+      </picture><br>
+      One last delivery, then a paid nap.
+    </td>
+  </tr>
+</table>
+
+**Hover over the meadow** to see elapsed time, member status and recent handoffs. Switch tasks at the top left. Select a cell or a name to follow that bee. Pin the panel or replay a visit. Switching views leaves work running.
+
+<details>
+<summary>See the Hive panel and task picker</summary>
+
+<p align="center">
+  <img src="docs/flavor-mac/hive/panel.png" width="646" alt="The queen and three workers, 12 minutes and 30 seconds into the task, following Blueberry">
+</p>
+<p align="center">
+  <img src="docs/flavor-mac/hive/picker.png" width="646" alt="Task picker with the option to return to automatic selection">
+</p>
+
+Muelle rendered the panel offscreen with sample tasks. The two loops use the same sprites to illustrate the sequence. Live timing follows the task.
+
+</details>
+
+Enable the menu bar and **Show the island**. Leave a little room on the bar. The Hive reads local Codex data in read-only mode. The panel uses Chinese labels and shows task names without message bodies. [What changed and how to hide the Hive](docs/flavor-mac/CHANGELOG.en.md) · [Artwork and layered files](docs/flavor-mac/hive/README.md)
+
+**Rearrange tray icons directly.** In the menu bar icon panel, drag to reorder or move icons between hidden and pinned groups. Right-click an icon to use its app’s own menu.
 
 ## 92% left, at a glance
 
@@ -74,5 +121,7 @@ Watch the ring fill as you download. If the browser can't supply a reliable perc
 ---
 
 Muelle rendered the menus offscreen. We added captions and a pointer. The Codex balance is a real snapshot. Device names, battery and audio levels, the clock and filenames are examples. We slowed down the Downloads animation and used the Settings preview for Xiatiao’s routine.
+
+The worker’s flight uses the Honey Bee sprite from Terraria by Re-Logic. The queen, sleep poses and banners were made with LibreSprite. [Art credits](docs/flavor-mac/hive/README.md)
 
 Thanks to [Cristian Olivera](https://github.com/CristianOlivera1) and [everyone who contributes to Muelle](https://github.com/crafter-station/Muelle/graphs/contributors). [Upstream project](https://github.com/crafter-station/Muelle) · [MIT license](LICENSE)

@@ -2,6 +2,49 @@
 
 # FlavorMAC release notes
 
+## 0.1.46 Preview 2 · December 25, 2026
+
+[Download for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [Source for this build](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.2)
+
+### A bed for every bee
+
+![Now with Codex Hive](hive/codex-hive.png)
+
+Turn on the menu bar and **Show the island**, leaving space for the meadow. The queen represents the main Codex task. Each worker represents a subtask. A solo task has just the queen. The camera follows one bee while the meadow scrolls behind it. Workers visit the queen to report in, then fly back to work. After delivery, a worker returns to its room, folds its wings and pulls up the quilt.
+
+| What you want to see | How to get there |
+| --- | --- |
+| Elapsed time and who is busy | Hover over the meadow for the current run, member status and recent handoffs. |
+| A different task | Select the task name at the top left or choose 自动选任务 for automatic selection. Changing the view leaves work running. |
+| A particular worker | Select a cell or a name. 恢复自动跟拍 returns to automatic tracking. |
+| A visit you missed | Pin the panel with 固定. Open 更多记录 for more events. Select a worker to replay its report or delivery. |
+
+The Hive panel currently uses Chinese labels. [Panel](hive/panel.png) · [Task picker](hive/picker.png) · [Report](hive/report.gif) · [Bedtime](hive/dorm.gif) · [Layered LibreSprite artwork and credits](hive/README.md)
+
+### Local data and motion
+
+- The Hive reads the local Codex index and session files under `CODEX_HOME`, falling back to `%USERPROFILE%\.codex`. It uses read-only access and shows task names, member names, times and event types. It omits message bodies. Task names can be visible during screen sharing.
+- One background reader serves all displays. It starts near the end of session files and follows changes. Missing or incompatible data can leave the panel disconnected or waiting for a sync. Changes to Codex’s local format may affect detection.
+- Disabling animations in Windows or Muelle keeps a static status. Switching tasks or reconnecting avoids replaying old handoffs. The Hive yields space to other controls on a crowded bar.
+- To turn off just the Hive, quit Muelle and run the following from the extracted directory in PowerShell. Quit and launch normally from Explorer to restore it.
+
+```powershell
+$env:MUELLE_DISABLE_HIVE = '1'
+.\muelle.exe
+```
+
+### Tray menus and drag-and-drop
+
+Move icons between the hidden and pinned groups and drag to reorder within either group. Empty groups accept drops. Use the wheel or drag to the edge to scroll a long list. This release fixes context menus losing interaction and accidental clicks at the end of a drag.
+
+### Install, roll back and verify
+
+Settings still displays the upstream version, 0.1.46. Quit Muelle and Settings, back up the shared profile, extract the whole unsigned Windows x64 ZIP to a new folder and run `muelle.exe`. Turn off upstream automatic installation and update checks in existing profiles. To roll back, quit this copy and start the one in your previous folder. The setup steps below still apply.
+
+This package rebuilds `muelle.exe`. The Settings executable and hook DLL match the published Preview 1 files byte for byte. Windows native tests recorded 784 passes, 0 failures and 140 skips. Coverage included local Codex data, offscreen hover interactions, tracking, animation transitions and tray drag-and-drop. Applying the cumulative patch to upstream 0.1.46 reproduced all 184 changed files.
+
+---
+
 ## 0.1.46 Preview 1 · December 22, 2026
 
 [Download for Windows x64](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [Release and checksums](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [Source for this build](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.1)

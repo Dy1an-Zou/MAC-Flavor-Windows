@@ -2,6 +2,49 @@
 
 # 风味MAC 更新记录
 
+## 0.1.46 预览版 2 · 2026 年 12 月 25 日
+
+[下载 Windows x64 压缩包](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip) · [发布说明和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.2) · [本版源码](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.2)
+
+### 工蜂交完活，有宿舍睡了
+
+![Now with Codex Hive](hive/codex-hive.png)
+
+打开菜单栏和「显示灵动岛」，给花田留出一段空位。**蜂后代表主任务，工蜂代表子任务。** 没有子任务时，只有蜂后。工作时镜头跟着一只蜜蜂走，花田在它身后滚动。工蜂去找蜂后汇报，聊完继续飞。交付时带上蜂蜜，回到宿舍，收起翅膀，盖上被子，最后才冒出 Zzz。
+
+| 想看什么 | 怎么操作 |
+| --- | --- |
+| 这轮跑了多久，谁还在忙 | 悬停在花田上，看本轮用时、成员状态和最近协作。 |
+| 换个任务 | 点面板左上角的任务名，或选「自动选任务」。切换显示不会暂停或重启任务。 |
+| 盯住某个子任务 | 点蜂房或成员名字。选「恢复自动跟拍」交回自动选择。 |
+| 留着面板 | 点「固定」。点「更多记录」查看最近的协作，选中工蜂后可以重看汇报或交付。 |
+
+[查看面板](hive/panel.png) · [切换任务](hive/picker.png) · [汇报动画](hive/report.gif) · [回宿舍动画](hive/dorm.gif) · [LibreSprite 分层原稿和素材来源](hive/README.md)
+
+### 本机读取与动画
+
+- 蜂巢只读 `CODEX_HOME` 下的 Codex 索引与会话文件，未设置时使用 `%USERPROFILE%\.codex`。面板会展示任务名、成员、时间和事件类型，隐藏消息正文。分享屏幕时请留意任务名。
+- 多块屏幕共用一个后台读取线程。首次读取从会话文件末尾开始，后续只处理变化。没有匹配的本机数据时会显示未连接或待同步。Codex 的本地格式变化可能影响识别。
+- 关闭系统或组件动画后保留静态状态。切换任务、重新连接时不会自动重播旧的交付。空位不够时会让出位置，避免盖住其他菜单栏组件。
+- 单独关闭蜂巢时，先退出 Muelle，在解压目录的 PowerShell 里运行下面两行。要恢复，退出程序，从资源管理器正常启动即可。
+
+```powershell
+$env:MUELLE_DISABLE_HIVE = '1'
+.\muelle.exe
+```
+
+### 托盘右键和拖动
+
+在「菜单栏图标」中把应用拖到「菜单栏」可常驻，拖回「已收纳」可收起。两组内都能拖动排序，空组也能接收图标。列表较长时，可用滚轮或拖到边缘滚动。修复了右键菜单容易失去响应、拖动结束后误点图标的问题。
+
+### 下载、回退和验证
+
+本包保持上游版本号 0.1.46。先退出 Muelle 和设置窗口，备份共享配置，完整解压到新目录后运行 `muelle.exe`。这是未签名的 Windows x64 社区预览版。已有配置请关闭上游自动安装和自动检查更新。回退时退出当前版本，从保留的旧目录重新启动。下方「第一次用，或者从原版切换」的步骤仍然适用。
+
+本次重新编译了 `muelle.exe`。设置程序和窗口动画 DLL 与预览版 1 的发布包逐字节一致。Windows 原生测试通过 784 项，失败 0 项，跳过 140 项，涵盖本机任务读取、离屏悬停与跟拍、动画切换和托盘拖放。完整源码补丁从上游 0.1.46 回放后，184 个文件与发布分支一致。
+
+---
+
 ## 0.1.46 预览版 1 · 2026 年 12 月 22 日
 
 [下载 Windows x64 压缩包](https://github.com/Dy1an-Zou/Muelle/releases/download/flavormac-0.1.46-preview.1/Muelle-FlavorMAC-0.1.46-preview.1-windows-x64.zip) · [发布说明和校验值](https://github.com/Dy1an-Zou/Muelle/releases/tag/flavormac-0.1.46-preview.1) · [本版源码](https://github.com/Dy1an-Zou/Muelle/tree/flavormac-0.1.46-preview.1)
