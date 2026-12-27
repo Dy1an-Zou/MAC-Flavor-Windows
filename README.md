@@ -1,6 +1,6 @@
 # MAC-Flavor Windows
 
-**简体中文** · [English](README.en.md) · [一图看懂七项更新](docs/flavor-mac/launch/highlights.png) · [蜂巢施工日志](docs/flavor-mac/updates.md) · [角色画集](docs/flavor-mac/hive/README.md)
+**简体中文** · [English](README.en.md) · [上版七项亮点](docs/flavor-mac/launch/highlights.png) · [蜂巢施工日志](docs/flavor-mac/updates.md) · [角色画集](docs/flavor-mac/hive/README.md)
 
 ![全新包装。虾条戴上墨镜，和小蜜蜂们一起登台。](docs/flavor-mac/launch/hero.webp)
 
@@ -9,9 +9,9 @@
 
 给 Windows 加上一座程序坞、一条菜单栏，还有一群替你盯着 Codex 进度的像素蜜蜂。
 
-**[下载 Windows x64 便携版](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [发布说明与校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [安装与回退](#install) · [隐私](docs/flavor-mac/PRIVACY.md)
+**[下载 Windows x64 便携版](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.2/MAC-Flavor-Windows-0.2.0-alpha.2-windows-x64.zip)** · [发布说明与校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) · [安装与回退](#install) · [隐私](docs/flavor-mac/PRIVACY.md)
 
-0.2.0-alpha.1 · 未签名的社区预发布版。切换前请先退出旧版，备份共用设置。
+0.2.0-alpha.2 · 未签名的社区预发布版。切换前请先退出旧版，备份共用设置。
 
 > **虾条**　「我负责代言。今天的发布会，交给酿蜂蜜的各位。」
 
@@ -50,7 +50,7 @@
 
 我们还拿一台 Mac mini 对照过图标。两台机器都按 200% 缩放，在这组样本里，相邻图标中心相距 136 像素，可见图形约宽 104 像素。按这个比例调过底板以后，Windows 应用仍然用自己的图标。
 
-读读我们的[折射代码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/apps/dock/src/scene/refraction.rs)和[图标绘制代码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/crates/muelle-shell/src/tiles.rs)。设计时还比较了 [Windows 桌面合成示例](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples)、[liquid-glass](https://github.com/ziuus/liquid-glass) 和 [Dual Kawase Blur](https://github.com/alex47/Dual-Kawase-Blur)。
+读读我们的[折射代码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.2/apps/dock/src/scene/refraction.rs)和[图标绘制代码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.2/crates/muelle-shell/src/tiles.rs)。设计时还比较了 [Windows 桌面合成示例](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples)、[liquid-glass](https://github.com/ziuus/liquid-glass) 和 [Dual Kawase Blur](https://github.com/alex47/Dual-Kawase-Blur)。
 
 </details>
 
@@ -65,7 +65,7 @@
   </picture>
 </p>
 
-汇报完，接着干。交完活呢？
+汇报完，接着干。交完活呢？一头钻进被窝，掉个头，再从枕头边探出脸来。
 
 <p align="center">
   <picture>
@@ -129,13 +129,13 @@
 
 开会时，单独把浏览器拧小声。鼠标充电时，键盘旁边不会跟着亮闪电。想让常用的托盘图标留在外面，直接拖到菜单栏那一组。
 
-**[翻翻蜂巢施工日志](docs/flavor-mac/updates.md)**，看看全局菜单、Mac 快捷键和通知这次都加了什么。
+**[翻翻蜂巢施工日志](docs/flavor-mac/updates.md)**，看看蜜蜂怎么钻进被窝，也能回顾全局菜单、Mac 快捷键和通知的更新。
 
 <a id="install"></a>
 ## 拆包就能用
 
 1. 退出旧程序坞和设置窗口。旧版与本版共用 `%APPDATA%\Muelle`，先备份这个文件夹。
-2. 核对[发布页](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1)的 SHA-256，把 ZIP 完整解压到新目录，双击 `mac-flavor-windows.exe`。设置程序需 WebView2，请和主程序放在一起。
+2. 核对[发布页](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2)的 SHA-256，把 ZIP 完整解压到新目录，双击 `mac-flavor-windows.exe`。设置程序需 WebView2，请和主程序放在一起。
 3. 想看蜂群，打开菜单栏和「显示灵动岛」，给花田留点空位。要回退，退出本版后从保留的旧目录启动，必要时在两版都退出后还原备份。
 
 **分享屏幕前请留意任务名。** 蜂巢在本机读取 Codex 索引和会话事件，面板隐藏消息正文。AI 额度会使用已登录客户端的凭据向对应服务查询，天气也会联网。详见[隐私与关闭方法](docs/flavor-mac/PRIVACY.md)。
@@ -145,7 +145,7 @@
 
 程序坞演示在离屏合成树里使用透明模式。控制中心由程序用示例数据离屏绘制。蜂巢小剧场是为画集创作的动画，程序内的汇报和交付由任务进度触发。菜单动图来自早期预览版的离屏绘制，指针和字幕为后期添加。92% 来自一次实际快照。外设、文件名等使用示例数据，下载动画已放慢，虾条的动作来自设置页。
 
-下载版 0.2.0-alpha.1 的工蜂飞行动画使用 Re-Logic《泰拉瑞亚》的 Honey Bee 素材。游戏美术版权归原权利人所有。[美术来源与分层原稿](docs/flavor-mac/hive/README.md)
+下载版 0.2.0-alpha.2 沿用原来的蜂形，菜单栏里的入睡动作和画集短片一致。工蜂飞行动画使用 Re-Logic《泰拉瑞亚》的 Honey Bee 素材。游戏美术版权归原权利人所有。[美术来源与分层原稿](docs/flavor-mac/hive/README.md)
 
 </details>
 

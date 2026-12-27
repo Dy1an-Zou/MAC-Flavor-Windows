@@ -2,7 +2,18 @@
 
 # MAC-Flavor Windows 更新记录
 
-[蜂巢施工日志](updates.md) · [本版](#alpha-1) · [开发中](#unreleased) · [构建方法](BUILD.md) · [隐私说明](PRIVACY.md)
+[蜂巢施工日志](updates.md) · [本版](#alpha-2) · [Alpha 1](#alpha-1) · [开发中](#unreleased) · [构建方法](BUILD.md) · [隐私说明](PRIVACY.md)
+
+<a id="alpha-2"></a>
+## 0.2.0-alpha.2 · 一头钻进星星被
+
+[下载 Windows x64 便携包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.2/MAC-Flavor-Windows-0.2.0-alpha.2-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.2)
+
+- 菜单栏里的蜜蜂从左边或右边飞回宿舍，头朝里钻进被窝，在里面掉头，再从枕头边探出脸来。
+- 工蜂盖绿色星星被，蜂后盖莓红色。被面随蜜蜂移动而鼓起，被边固定在床沿，起床时也不会被扯走。
+- 关闭动画后直接显示安睡姿势。程序沿用原来的蜂形，入睡动作和[画集短片](hive/dorm.gif)一致。「生活」里的卧室没有改动。
+
+这是未签名的 Windows x64 便携包。切换前请退出旧版并备份 `%APPDATA%\Muelle`。[安装与回退](../../README.md#install)
 
 <a id="alpha-1"></a>
 ## 0.2.0-alpha.1 · 公开预发布版

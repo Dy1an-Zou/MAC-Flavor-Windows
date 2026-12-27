@@ -1,8 +1,8 @@
 # MAC-Flavor Windows · 隐私说明
 
-[English](#english) · [更新记录](CHANGELOG.zh-CN.md#alpha-1)
+[English](#english) · [更新记录](CHANGELOG.zh-CN.md#alpha-2)
 
-**0.2.0-alpha.1** 与原版 Muelle、早期预览版共用本机的 `%APPDATA%\Muelle`（偏好）和 `%LOCALAPPDATA%\Muelle`（缓存等）。换目录解压后，旧设置仍可能生效。分享屏幕、截图或诊断报告前，请检查任务名、通知、文件路径、设备名和账号信息。
+**0.2.0-alpha.2** 与原版 Muelle、早期预览版共用本机的 `%APPDATA%\Muelle`（偏好）和 `%LOCALAPPDATA%\Muelle`（缓存等）。换目录解压后，旧设置仍可能生效。分享屏幕、截图或诊断报告前，请检查任务名、通知、文件路径、设备名和账号信息。
 
 ### 蜂巢、额度和 Claude 通知
 
@@ -28,13 +28,13 @@
 ### 其他联网功能
 
 - **天气和城市搜索**可能向天气或地理编码服务发送近似坐标或搜索词。在线壁纸从 GitHub 下载，程序会核对文件摘要。联网时，对应服务能看到请求方 IP。
-- **更新**只查询本项目的发布渠道。新配置默认关闭自动检查和自动安装，升级用户请检查已保存的选项。本次预发布提供未签名的便携 ZIP，请到[发布页](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1)手动下载并核对 SHA-256。
+- **更新**只查询本项目的发布渠道。新配置默认关闭自动检查和自动安装，升级用户请检查已保存的选项。本次预发布提供未签名的便携 ZIP，请到[发布页](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2)手动下载并核对 SHA-256。
 
 ## English
 
-[Release notes](CHANGELOG.en.md#alpha-1)
+[Release notes](CHANGELOG.en.md#alpha-2)
 
-**0.2.0-alpha.1** shares its local preferences in `%APPDATA%\Muelle` and caches in `%LOCALAPPDATA%\Muelle` with Muelle and earlier previews. Your saved options can carry over to a fresh program directory. Check task titles, notifications, file paths, device names and account details before sharing your screen, screenshots or diagnostic reports.
+**0.2.0-alpha.2** shares its local preferences in `%APPDATA%\Muelle` and caches in `%LOCALAPPDATA%\Muelle` with Muelle and earlier previews. Your saved options can carry over to a fresh program directory. Check task titles, notifications, file paths, device names and account details before sharing your screen, screenshots or diagnostic reports.
 
 ### Hive, quota and Claude notices
 
@@ -60,4 +60,4 @@
 ### Other online features
 
 - **Weather and city lookup** may send approximate coordinates or search terms to weather and geocoding providers. GitHub serves selected online wallpapers. The app verifies their file digests. Remote services see the requesting IP address.
-- **Updates** check only this project’s release channel. Automatic checks and installation are off in new profiles. Review saved options after upgrading. For this prerelease, download the unsigned portable ZIP manually and check its SHA-256 on the [release page](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1).
+- **Updates** check only this project’s release channel. Automatic checks and installation are off in new profiles. Review saved options after upgrading. For this prerelease, download the unsigned portable ZIP manually and check its SHA-256 on the [release page](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2).
