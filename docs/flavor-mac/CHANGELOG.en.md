@@ -61,7 +61,7 @@ The file names, animation DLL, update channel and verification results below app
 
 ### A bed for every bee
 
-![Now with Codex Hive](hive/codex-hive.png)
+![Codex Hive · Gallery illustration](hive/codex-hive.png)
 
 Turn on the menu bar and **Show the island**, leaving space for the meadow. The queen represents the main Codex task. Each worker represents a subtask. A solo task has just the queen. The camera follows one bee while the meadow scrolls behind it. Workers visit the queen to report in, then fly back to work. After delivery, a worker returns to its room, folds its wings and pulls up the quilt.
 
@@ -72,7 +72,7 @@ Turn on the menu bar and **Show the island**, leaving space for the meadow. The 
 | A particular worker | Select a cell or a name. 恢复自动跟拍 returns to automatic tracking. |
 | A visit you missed | Pin the panel with 固定. Open 更多记录 for more events. Select a worker to replay its report or delivery. |
 
-The Hive panel currently uses Chinese labels. [Panel](hive/panel.png) · [Task picker](hive/picker.png) · [Report](hive/report.gif) · [Bedtime](hive/dorm.gif) · [Layered LibreSprite artwork and credits](hive/README.md)
+The Hive panel currently uses Chinese labels. [Panel](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png) · [Task picker](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/picker.png) · [Report](hive/report.gif) · [Bedtime](hive/dorm.gif) · [Layered LibreSprite artwork and credits](hive/README.md)
 
 ### Local data and motion
 

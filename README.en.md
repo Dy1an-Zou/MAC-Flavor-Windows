@@ -1,6 +1,6 @@
 # MAC-Flavor Windows
 
-[简体中文](README.md) · **English** · [Seven updates in one image](docs/flavor-mac/launch/highlights.en.svg) · [Hive log](docs/flavor-mac/updates.en.md)
+[简体中文](README.md) · **English** · [Seven updates in one image](docs/flavor-mac/launch/highlights.en.svg) · [Hive log](docs/flavor-mac/updates.en.md) · [Meet the bees](docs/flavor-mac/hive/README.md)
 
 ![A new look for the bag. Xiatiao takes the stage in sunglasses, flanked by bees.](docs/flavor-mac/launch/hero.webp)
 
@@ -58,10 +58,12 @@ Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/
 
 **The queen in the crown is your main Codex task. Each worker represents a subtask.** Hover over the meadow and click a worker’s name to follow it. What will it bring the queen this time? A progress report, or a jar of honey?
 
+**Hive shorts**　[Meet the five workers and their queen](docs/flavor-mac/hive/cast/README.md) · [See the app as shipped](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png)
+
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
-    <img src="docs/flavor-mac/hive/report.gif" width="560" alt="A worker reports to the queen and heads back out to the flowers">
+    <img src="docs/flavor-mac/hive/report.gif" width="752" alt="A worker reports to the queen and heads back out to the flowers">
   </picture>
 </p>
 
@@ -70,7 +72,7 @@ After a report, it’s back to the flowers. After delivery?
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
-    <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="A worker tucks in for a nap in the hive">
+    <img src="docs/flavor-mac/hive/dorm.gif" width="752" alt="A worker tucks in for a nap in the hive">
   </picture>
 </p>
 
@@ -83,7 +85,7 @@ Open Life (生活) to visit a neighbor, grab a bite or catch a movie with Xiaoku
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/launch/visit.png">
-    <img src="docs/flavor-mac/launch/visit.gif" width="704" alt="A visiting worker enters Xiaokui’s room with both antennae and feet visible">
+    <img src="docs/flavor-mac/launch/visit.gif" width="704" alt="Xiaokui welcomes Lizi by the moonlit window">
   </picture>
 </p>
 
@@ -143,9 +145,9 @@ Turn down just the browser during a call. Charge the mouse and only its battery 
 <details>
 <summary>Demo notes and art credits</summary>
 
-The Dock animation uses translucent mode in a private composition tree. The app renders the Chinese Control Center and Life previews offscreen with sample data. Codex events determine when bees actually fly. The hive GIFs illustrate a report and a delivery. The menu demo uses offscreen renders from an earlier preview with captions and a pointer added. The 92% reading came from a real snapshot. Other details such as devices and filenames are examples. Downloads plays in slow motion. Xiatiao’s routine comes from Settings.
+The Dock animation uses translucent mode in a private composition tree. The app renders Control Center offscreen with sample data. The hive shorts use the new gallery characters. Codex events determine when the bees report and deliver work in the app. The menu demo uses offscreen renders from an earlier preview with captions and a pointer added. The 92% reading came from a real snapshot. Other details such as devices and filenames are examples. Downloads plays in slow motion. Xiatiao’s routine comes from Settings.
 
-The worker’s flight uses the Honey Bee sprite from Terraria by Re-Logic. The original game art belongs to its respective rights holders. [Art credits and layered source files](docs/flavor-mac/hive/README.md)
+Worker flight in the 0.2.0-alpha.1 app uses the Honey Bee sprite from Terraria by Re-Logic. The original game art belongs to its respective rights holders. [Art credits and layered source files](docs/flavor-mac/hive/README.md)
 
 </details>
 

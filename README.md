@@ -1,6 +1,6 @@
 # MAC-Flavor Windows
 
-**简体中文** · [English](README.en.md) · [一图看懂七项更新](docs/flavor-mac/launch/highlights.svg) · [蜂巢施工日志](docs/flavor-mac/updates.md)
+**简体中文** · [English](README.en.md) · [一图看懂七项更新](docs/flavor-mac/launch/highlights.svg) · [蜂巢施工日志](docs/flavor-mac/updates.md) · [角色画集](docs/flavor-mac/hive/README.md)
 
 ![全新包装。虾条戴上墨镜，和小蜜蜂们一起登台。](docs/flavor-mac/launch/hero.webp)
 
@@ -58,10 +58,12 @@
 
 **戴皇冠的蜂后代表 Codex 主任务，每只工蜂代表一个子任务。** 鼠标停在花田上，点一下成员的名字，跟着它飞。它去见蜂后时，带的是一条消息，还是一罐蜂蜜？
 
+**蜂巢小剧场**　[认识五只工蜂和蜂王](docs/flavor-mac/hive/cast/README.md) · [查看下载版画面](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png)
+
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
-    <img src="docs/flavor-mac/hive/report.gif" width="560" alt="工蜂向蜂后汇报进展，转身又飞回花田">
+    <img src="docs/flavor-mac/hive/report.gif" width="752" alt="小葵送来一封信，蜂王点头回应，皇冠上的红宝石闪了一下">
   </picture>
 </p>
 
@@ -70,7 +72,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
-    <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="工蜂回到宿舍，盖好被子睡觉">
+    <img src="docs/flavor-mac/hive/dorm.gif" width="752" alt="工蜂回到宿舍，盖好被子睡觉">
   </picture>
 </p>
 
@@ -83,7 +85,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/launch/visit.png">
-    <img src="docs/flavor-mac/launch/visit.gif" width="704" alt="朋友飞进小葵的房间，工蜂露出触角和小脚">
+    <img src="docs/flavor-mac/launch/visit.gif" width="704" alt="栗子来串门，两只小蜜蜂在月亮窗前碰面">
   </picture>
 </p>
 
@@ -143,9 +145,9 @@
 <details>
 <summary>演示说明与美术来源</summary>
 
-程序坞演示在离屏合成树里使用透明模式。控制中心和蜂巢生活画面由程序用示例数据离屏绘制。蜂群动图演示汇报和交付，实际时机由任务决定。菜单动图来自早期预览版的离屏绘制，指针和字幕为后期添加。92% 来自一次实际快照。外设、文件名等使用示例数据，下载动画已放慢，虾条的动作来自设置页。
+程序坞演示在离屏合成树里使用透明模式。控制中心由程序用示例数据离屏绘制。蜂巢小剧场是为画集创作的动画，程序内的汇报和交付由任务进度触发。菜单动图来自早期预览版的离屏绘制，指针和字幕为后期添加。92% 来自一次实际快照。外设、文件名等使用示例数据，下载动画已放慢，虾条的动作来自设置页。
 
-工蜂飞行动画使用 Re-Logic《泰拉瑞亚》的 Honey Bee 素材。游戏美术版权归原权利人所有。[美术来源与分层原稿](docs/flavor-mac/hive/README.md)
+下载版 0.2.0-alpha.1 的工蜂飞行动画使用 Re-Logic《泰拉瑞亚》的 Honey Bee 素材。游戏美术版权归原权利人所有。[美术来源与分层原稿](docs/flavor-mac/hive/README.md)
 
 </details>
 

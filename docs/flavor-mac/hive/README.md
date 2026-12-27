@@ -1,26 +1,58 @@
-[MAC-Flavor Windows 首页](../../../README.md) · [English](../../../README.en.md) · [更新记录](../CHANGELOG.zh-CN.md)
+[中文首页](../../../README.md) · [English](../../../README.en.md) · [图文更新](../updates.md) · [Hive log](../updates.en.md)
 
-# Now with… · MAC-Flavor Windows 蜂巢画集
+# 花田来信 · Letters from the hive
 
-三幅横幅都用 LibreSprite 绘制。每张原稿是 392 × 112 像素、10 个图层。预览版 2 首页用的是放大四倍的 PNG。打开分层文件，可以单独修改文字、蜜蜂、场景和光点。
+[![蜂王收到一封新信 · The Queen gets a letter](codex-hive.png)](codex-hive.png)
 
-The three banners were drawn in LibreSprite. Each layered original is 392 × 112 pixels with ten layers. The Preview 2 homepage used 4× PNG exports. The lettering, bees, scenery and highlights are editable separately.
+每天清早，五只工蜂从花田出发。找一找，今天是谁给蜂王送信？
 
-[![Now with Codex Hive · 蜂巢里的来信](codex-hive.png)](codex-hive.png)
+Five workers set out across the meadow at daybreak. Who’s bringing the Queen her mail today?
 
-**01 · Codex Hive**　[LibreSprite](codex-hive.aseprite) · [PNG](codex-hive.png) · [蜂巢面板 / Panel](panel.png) · [切换任务 / Task picker](picker.png)
+[![小葵、栗子、薄荷、蓝莓、芒果和蜂王 · Meet the five workers and the Queen](cast/lineup.webp)](cast/README.md)
 
-[![Now with Bee Mail · 花田里的信使](bee-mail.png)](bee-mail.png)
+**[翻开角色设定集，看看蜂王什么时候举起权杖 →](cast/README.md)**<br>
+[Meet the cast and see the Queen raise her honeycomb sceptre →](cast/README.md)
 
-**02 · Bee Mail**　[LibreSprite](bee-mail.aseprite) · [PNG](bee-mail.png) · [汇报动画 / Report](report.gif) · [静帧 / Still](report.png)
+## 01　花田里的信使 · Bee Mail
 
-[![Now with Paid Naps · 蜂巢宿舍](paid-naps.png)](paid-naps.png)
+[![栗子和一封信 · Lizi carries the mail](bee-mail.png)](bee-mail.png)
 
-**03 · Paid Naps**　[LibreSprite](paid-naps.aseprite) · [PNG](paid-naps.png) · [回宿舍动画 / Bedtime](dorm.gif) · [静帧 / Still](dorm.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="report.png">
+    <img width="752" src="report.gif" alt="小葵汇报，蜂王点头，红宝石亮起 · Xiaokui reports in and the Queen’s ruby lights up">
+  </picture>
+</p>
 
-## 素材来源 · Art credits
+## 02　下班以后 · Paid Naps
 
-- 工蜂飞行动作使用 Re-Logic 的《泰拉瑞亚》[Honey Bee 精灵图](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3)。蜂后和睡姿基于这一形象制作。原游戏素材的权利归原权利人，本项目的 MIT 许可不对原游戏素材作出授权。
-- 花田、道具和宿舍使用组件的像素素材。两段 GIF 是 LibreSprite 动画演示，实际节奏由任务状态决定。面板和任务选择器图片由 MAC-Flavor Windows 离屏绘制，使用示例任务。
-- The worker’s flight uses the [Honey Bee sprite](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3) from Terraria by Re-Logic. The queen and sleeping poses adapt that design. The original game art belongs to its respective rights holders. This project makes no MIT license grant for that art.
-- The GIFs are LibreSprite demonstrations using the component’s meadow, props and dorm. In the app, task events determine the timing. MAC-Flavor Windows rendered the panel and picker offscreen with sample tasks.
+[![蓝莓在月光下打盹 · Blueberry takes a nap](paid-naps.png)](paid-naps.png)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="dorm.png">
+    <img width="752" src="dorm.gif" alt="工蜂收起翅膀回宿舍 · A worker settles in for the night">
+  </picture>
+</p>
+
+[小葵的夜晚](../updates.md#after-hours) · [An evening with Xiaokui](../updates.en.md#after-hours)
+
+## 分层原稿 · Layered artwork
+
+横幅原稿为 392 × 112 像素，每张保留 10 个图层。用 LibreSprite 打开后，选择第六层就能单独编辑角色。网页上的 PNG 按四倍尺寸导出。
+
+Each 392 × 112 banner has ten layers. Open layer 6 in LibreSprite to edit the characters. The PNGs are exported at 4×.
+
+| 场景 · Scene | 原稿 · Source | 导出 · Export |
+| --- | --- | --- |
+| Codex Hive | [LibreSprite](codex-hive.aseprite) | [PNG](codex-hive.png) |
+| Bee Mail | [LibreSprite](bee-mail.aseprite) | [PNG](bee-mail.png) |
+| Paid Naps | [LibreSprite](paid-naps.aseprite) | [PNG](paid-naps.png) |
+
+## 插画与程序画面 · Art and app previews
+
+这套插画和动画为 GitHub 画集创作，取材于程序里的花田、宿舍和蜂巢生活。下载版 0.2.0-alpha.1 使用早期角色，工蜂飞行动作采用 Re-Logic《泰拉瑞亚》的 [Honey Bee 精灵图](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3)，蜂后和睡姿在此基础上制作。原游戏美术归其权利人所有，不在本项目的 MIT 代码许可范围内。
+
+The illustrations and animated shorts were made for this gallery. The 0.2.0-alpha.1 app uses earlier characters. Its worker flight uses the [Honey Bee sprite](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3) from Terraria by Re-Logic. The in-app queen and sleeping poses adapt that artwork. The original game art belongs to its respective rights holders and is outside the project’s MIT code license.
+
+[存档面板 / Archived panel](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png) · [切换任务 / Task picker](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/picker.png) · [生活画面 / Life](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/launch/visit.png)
