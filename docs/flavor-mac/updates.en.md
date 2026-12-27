@@ -39,7 +39,7 @@ Back home, the lights go low. Time to tuck in.
   </picture>
 </p>
 
-These Chinese-language scenes were rendered offscreen by this release with sample tasks.
+The shorts pair [the new cast](hive/cast/README.md) with scenery from the app. [Version 0.2.0-alpha.1](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/launch/visit.png) uses the earlier sprites.
 
 ### Switching from an earlier build
 
@@ -55,7 +55,7 @@ To roll back, disable startup for this edition, quit it and launch the older cop
 - **Codex Hive arrives.** The queen represents your main task. Each worker represents a subtask. Pick a task, pin the panel, follow a worker or replay its last report.
 - **Tray organizing.** Drag icons between the menu bar and the overflow list. Reorder either group. This release also fixed unresponsive context menus.
 
-[Archived release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [Sample panel](hive/panel.png) · [Report](hive/report.gif) · [Back to the dorm](hive/dorm.gif)
+[Archived release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [Sample panel](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png) · [Report](hive/report.gif) · [Back to the dorm](hive/dorm.gif)
 
 <a id="preview-1"></a>
 ## 0.1.46 Preview 1 · December 22, 2026

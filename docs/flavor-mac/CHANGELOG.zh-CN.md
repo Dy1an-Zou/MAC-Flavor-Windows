@@ -61,7 +61,7 @@
 
 ### 工蜂交完活，有宿舍睡了
 
-![Now with Codex Hive](hive/codex-hive.png)
+![Codex Hive · 新版纪念插画](hive/codex-hive.png)
 
 打开菜单栏和「显示灵动岛」，给花田留出一段空位。**蜂后代表主任务，工蜂代表子任务。** 没有子任务时，只有蜂后。工作时镜头跟着一只蜜蜂走，花田在它身后滚动。工蜂去找蜂后汇报，聊完继续飞。交付时带上蜂蜜，回到宿舍，收起翅膀，盖上被子，最后才冒出 Zzz。
 
@@ -72,7 +72,7 @@
 | 盯住某个子任务 | 点蜂房或成员名字。选「恢复自动跟拍」交回自动选择。 |
 | 留着面板 | 点「固定」。点「更多记录」查看最近的协作，选中工蜂后可以重看汇报或交付。 |
 
-[查看面板](hive/panel.png) · [切换任务](hive/picker.png) · [汇报动画](hive/report.gif) · [回宿舍动画](hive/dorm.gif) · [LibreSprite 分层原稿和素材来源](hive/README.md)
+[查看面板](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png) · [切换任务](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/picker.png) · [汇报动画](hive/report.gif) · [回宿舍动画](hive/dorm.gif) · [LibreSprite 分层原稿和素材来源](hive/README.md)
 
 ### 本机读取与动画
 

@@ -39,7 +39,7 @@
   </picture>
 </p>
 
-以上画面由本版程序离屏绘制，使用示例任务。
+小剧场把[新版角色](hive/cast/README.md)带进了程序里的布景。[下载版 0.2.0-alpha.1 的实际画面](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/launch/visit.png)使用早期造型。
 
 ### 从旧包切过来
 
@@ -55,7 +55,7 @@
 - **Codex 蜂巢登场。** 蜂后代表主任务，工蜂代表子任务。可以切换任务、固定面板、跟拍一只工蜂，或重看刚才的汇报。
 - **托盘可整理。** 在「菜单栏」与「已收纳」之间拖动图标，两组都能单独排序。修复了右键菜单容易失去响应的问题。
 
-[历史包与校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [面板示例](hive/panel.png) · [汇报动画](hive/report.gif) · [回宿舍动画](hive/dorm.gif)
+[历史包与校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [面板示例](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png) · [汇报动画](hive/report.gif) · [回宿舍动画](hive/dorm.gif)
 
 <a id="preview-1"></a>
 ## 0.1.46 预览版 1 · 2026 年 12 月 22 日
