@@ -58,8 +58,6 @@
 
 **戴皇冠的蜂后代表 Codex 主任务，每只工蜂代表一个子任务。** 鼠标停在花田上，点一下成员的名字，跟着它飞。它去见蜂后时，带的是一条消息，还是一罐蜂蜜？
 
-**蜂巢小剧场**　[认识五只工蜂和蜂王](docs/flavor-mac/hive/cast/README.md) · [查看下载版画面](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png)
-
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
@@ -72,7 +70,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
-    <img src="docs/flavor-mac/hive/dorm.gif" width="752" alt="工蜂回到宿舍，盖好被子睡觉">
+    <img src="docs/flavor-mac/hive/dorm.gif" width="752" alt="蓝莓钻进被窝，掉头露出小脸，闭眼睡着了">
   </picture>
 </p>
 
