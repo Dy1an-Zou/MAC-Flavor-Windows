@@ -79,7 +79,7 @@ pub fn open(id: &str) -> Result<(), LaunchError> {
 }
 
 /// Whether `id` is File Explorer's own program, as the dock pins it.
-fn is_file_explorer(id: &str) -> bool {
+pub(crate) fn is_file_explorer(id: &str) -> bool {
     std::env::var("WINDIR")
         .is_ok_and(|windir| format!("{windir}\\explorer.exe").eq_ignore_ascii_case(id))
 }

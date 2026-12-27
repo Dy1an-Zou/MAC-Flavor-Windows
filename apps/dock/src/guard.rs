@@ -335,6 +335,8 @@ pub fn run(pid: u32, recovered: bool) -> Result<()> {
         }
     };
     // SAFETY: The parent creates this event before launching its guard.
+    // Optional. If unavailable the dock keeps the native Windows banner.
+    let _banner_signal = crate::app::toasts::watch(pid);
     let channels = (|| -> Result<_> {
         unsafe {
             let recovery = Owned::new(OpenEventW(
@@ -419,6 +421,7 @@ fn watch(pid: u32, process: HANDLE, recovery: HANDLE, recovered: bool) -> Result
         match health.observe(probe(pid)) {
             Verdict::Fine => {}
             Verdict::RestoreTaskbar => {
+                crate::app::toasts::recover(pid);
                 muelle_shell::log::line(
                     "la interfaz dejó de responder; se restaura la barra de Windows",
                 );
@@ -519,6 +522,7 @@ fn probe(pid: u32) -> Probe {
 }
 
 fn restore_desktop(pid: u32) {
+    crate::app::toasts::recover(pid);
     // If the dock exited cleanly, repeating its restoration is harmless.
     taskbar::give_back_on_exit();
     // And the taskbar's overlay calls, if the dock still held them.

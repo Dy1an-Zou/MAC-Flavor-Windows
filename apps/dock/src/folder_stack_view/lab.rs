@@ -97,7 +97,8 @@ fn compositor_draws_current_dpi_pile_and_fan() -> Result<()> {
     };
     let gfx = Gfx::new()?;
     let c = &gfx.compositor;
-    let data = fixture()?;
+    let mut data = fixture()?;
+    Arc::make_mut(&mut data).missing.push(0);
     let strip = c.CreateContainerVisual()?;
     strip.SetSize(v2(208., 56.))?;
     for (idx, ink) in [crate::gfx::Ink::Light, crate::gfx::Ink::Dark]
@@ -158,7 +159,7 @@ fn compositor_draws_current_dpi_pile_and_fan() -> Result<()> {
     closed.Children()?.InsertAtTop(&icon)?;
     let pile = write(&gfx, &closed, "Downloads-closed")?;
     assert!(pile.chunks_exact(4).filter(|p| p[3] > 150).count() > 1000);
-    let mut view = FolderStackView::downloads(&gfx, "fixture".into(), &p, Some(data))?;
+    let mut view = FolderStackView::downloads(&gfx, "fixture".into(), &p, Some(data.clone()))?;
     let bounds = view.layout.bounds();
     let (width, height) = (
         (bounds.right - bounds.left) as f32,
@@ -192,7 +193,43 @@ fn compositor_draws_current_dpi_pile_and_fan() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(6));
     }
     view.update(&gfx)?;
+    // A completed thumbnail may arrive while the row is pressed and the
+    // underlying folder has already reordered. Only replace the original image.
+    let mut updated = (*data).clone();
+    updated.missing.clear();
+    updated.images[0] = Some(Arc::new(muelle_shell::icons::IconImage {
+        width: 128,
+        height: 128,
+        bgra: [166, 240, 140, 255].repeat(128 * 128),
+    }));
+    updated.entries.swap(0, 1);
+    updated.images.swap(0, 1);
+    let arrow = view.loaded_cells[&(view.loaded_cells.len() - 1)]
+        .picture
+        .Brush()?;
+    let pressed = Pressed {
+        target: HitTarget::Item(0),
+        at: POINT { x: 0, y: 0 },
+        async_observable: false,
+    };
+    view.pressed = Some(pressed);
+    view.supply_downloads(&gfx, Arc::new(updated))?;
+    assert_eq!(view.entries, data.entries);
+    assert_eq!(view.pressed.take(), Some(pressed));
+    assert_eq!(
+        view.loaded_cells[&(view.loaded_cells.len() - 1)]
+            .picture
+            .Brush()?,
+        arrow
+    );
     let image = write(&gfx, &scene, "Downloads-fan")?;
+    assert!(
+        image
+            .chunks_exact(4)
+            .filter(|p| { p[1] > 210 && (130..185).contains(&p[0]) && (130..185).contains(&p[2]) })
+            .count()
+            > 2000
+    );
     assert!(
         image
             .chunks_exact(4)

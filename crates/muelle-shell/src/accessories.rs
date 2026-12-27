@@ -40,6 +40,9 @@ pub struct Device {
     pub kind: Kind,
     pub percent: Option<u8>,
     pub conflicting: bool,
+    /// The USB device has not replied since this cached observation.
+    #[serde(default)]
+    pub last_known: bool,
     pub active_audio: bool,
     /// The reading came from an enumerated USB receiver.
     #[serde(default)]
@@ -120,6 +123,7 @@ impl Snapshot {
                     && !device.name.is_empty()
                     && device.name.len() <= 512
                     && device.percent.is_none_or(|percent| percent <= 100)
+                    && (!device.last_known || (device.usb && !device.charging))
                     && !(device.conflicting && device.percent.is_some())
             })
     }
@@ -133,8 +137,8 @@ impl Snapshot {
         [Kind::Mouse, Kind::Headset, Kind::Keyboard].map(|kind| {
             self.devices
                 .iter()
-                .find(|device| device.kind == kind && device.active_audio)
-                .or_else(|| self.devices.iter().find(|device| device.kind == kind))
+                .filter(|device| device.kind == kind)
+                .min_by_key(|device| (device.last_known, !device.active_audio))
         })
     }
 }
@@ -174,6 +178,7 @@ pub fn assemble(endpoints: Vec<Endpoint>, levels: BTreeMap<String, BTreeSet<u8>>
             kind: endpoint.kind,
             percent,
             conflicting,
+            last_known: false,
             active_audio: false,
             charging: false,
             usb: false,
@@ -312,6 +317,7 @@ mod tests {
                 kind: Kind::Headset,
                 percent: Some(50),
                 conflicting: false,
+                last_known: false,
                 active_audio: id == "b",
                 charging: false,
                 usb: false,
@@ -321,6 +327,21 @@ mod tests {
             data.compact()[1].map(|device| device.id.as_str()),
             Some("b")
         );
+        data.devices[1].usb = true;
+        data.devices[1].last_known = true;
+        assert!(data.valid());
+        assert_eq!(
+            data.compact()[1].map(|device| device.id.as_str()),
+            Some("a")
+        );
+        data.devices[1].charging = true;
+        assert!(
+            !data.valid(),
+            "a stale USB reading must not claim active charging"
+        );
+        data.devices[1].charging = false;
+        data.devices[1].usb = false;
+        assert!(!data.valid(), "only a USB reading may have this marker");
         data.devices.retain(|device| device.id != "b");
         assert_eq!(
             data.compact()[1].map(|device| device.id.as_str()),

@@ -60,6 +60,9 @@ pub fn trusted_rollout(path: &Path, sessions: &Path, id: &str) -> Option<PathBuf
 pub struct Thread {
     pub id: String,
     pub parent: String,
+    /// The index does not record a spawn edge for an app-created task.
+    /// The watcher must verify its originating delivery before attaching it.
+    pub independent: bool,
     pub path: String,
     pub name: String,
     pub rollout: PathBuf,
@@ -90,8 +93,8 @@ impl Index {
         self.0.data_version()
     }
 
-    /// Explicitly exclude reviews, system tasks and other non-user roots.
-    /// Only follow edges rooted in a visible conversation.
+    /// Return visible user roots, independent task candidates and their
+    /// descendants. Reviews and unrelated system tasks are never candidates.
     pub fn directory(&self) -> Option<Vec<Thread>> {
         let mut rows = Vec::new();
         self.0.columns(
@@ -100,23 +103,28 @@ impl Index {
                  WHERE archived=0 AND thread_source='user'
                    AND (agent_path IS NULL OR agent_path='/root')
                  ORDER BY updated_at DESC LIMIT 96
+             ), delegated(id) AS (
+                 SELECT id FROM threads
+                 WHERE archived=0 AND thread_source='agent_created_thread'
+                 ORDER BY updated_at DESC LIMIT 96
              ), visible(id) AS (
-                 SELECT id FROM roots UNION
+                 SELECT id FROM roots UNION SELECT id FROM delegated UNION
                  SELECT e.child_thread_id FROM thread_spawn_edges e
                  JOIN visible v ON v.id=e.parent_thread_id LIMIT 768
              )
              SELECT t.id, e.parent_thread_id, t.agent_path,
-                    substr(CASE WHEN t.thread_source='user' THEN t.name
+                    substr(CASE WHEN t.thread_source IN ('user','agent_created_thread') THEN t.name
                                 ELSE t.agent_nickname END,1,100),
-                    t.rollout_path, t.updated_at
+                    t.rollout_path, t.updated_at, t.thread_source
              FROM visible v JOIN threads t ON t.id=v.id
              LEFT JOIN thread_spawn_edges e ON e.child_thread_id=t.id
-             WHERE t.archived=0 AND t.thread_source IN ('user','subagent')
+             WHERE t.archived=0 AND t.thread_source IN ('user','subagent','agent_created_thread')
              ORDER BY t.updated_at DESC,t.created_at DESC,t.id",
-            |[id, parent, path, name, rollout, updated]| {
+            |[id, parent, path, name, rollout, updated, source]| {
                 rows.push(Thread {
                     id,
                     parent,
+                    independent: source == "agent_created_thread",
                     path,
                     name,
                     rollout: rollout.into(),

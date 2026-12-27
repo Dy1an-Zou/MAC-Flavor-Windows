@@ -6,7 +6,6 @@ use anyhow::{Context, Result};
 use muelle_config::{Config, DockGroup, MenuBarIcon};
 use muelle_core::roster::{Group, Roster};
 use muelle_shell::{
-    pins::{app_exists, taskbar_pins, taskbar_pins_for_sync},
     system::{monitor_at, monitor_rects, primary_monitor},
     tracker::{self, normalize_id},
 };
@@ -33,9 +32,10 @@ pub(super) fn load_config() -> Config {
     match muelle_config::load(&path) {
         Ok(Some(config)) => config,
         Ok(None) => {
-            let pins = taskbar_pins();
+            // An empty *known* snapshot imports all taskbar pins on the first
+            // successful background read. Legacy None still means Store-only.
+            let pins = Vec::new();
             let config = Config {
-                pinned: pins.clone(),
                 taskbar_pins: Some(pins),
                 ..Config::default()
             };
@@ -236,6 +236,7 @@ impl App {
         let workspaces_changed = config.show_other_workspaces != self.config.show_other_workspaces;
         // The search window shares the theme and the language.
         let search_changed = config.search != self.config.search
+            || config.mac_shortcuts != self.config.mac_shortcuts
             || config.appearance != self.config.appearance
             || config.language != self.config.language;
         let follow_changed = config.menu_bar_dim_inactive != self.config.menu_bar_dim_inactive;
@@ -292,92 +293,6 @@ impl App {
         self.render()
     }
 
-    /// Adds the apps pinned to the Windows taskbar that the dock does not
-    /// have yet, in the taskbar's order, after the dock's own pins. Nothing is
-    /// removed or reordered: the dock imports them by itself only the first
-    /// time it runs, and pins the user removed since then stay removed until
-    /// they ask for this.
-    /// Brings pins and unpins made on the Windows taskbar to the dock, as if
-    /// it were the taskbar: what was pinned there is pinned here, what was
-    /// unpinned there is unpinned here. Apps pinned only in the dock stay.
-    /// Windows offers no way to do the reverse (pin to the taskbar).
-    pub(super) fn sync_taskbar_pins(&mut self) -> Result<()> {
-        let pruned = self.prune_missing_apps();
-        self.apply_taskbar_pins(pruned)
-    }
-
-    /// `sync_taskbar_pins` for a caller that has just run
-    /// `prune_missing_apps` itself (startup), so each pinned app's existence
-    /// is checked once. `pruned` says whether that prune changed anything
-    /// still unsaved.
-    pub(super) fn apply_taskbar_pins(&mut self, pruned: bool) -> Result<()> {
-        let Some(current) =
-            taskbar_pins_for_sync(self.config.taskbar_pins.as_deref().unwrap_or_default())
-        else {
-            if pruned {
-                save_settings(&self.roster, &self.config);
-                return self.refresh();
-            }
-            return Ok(());
-        };
-        let Some(previous) = self.config.taskbar_pins.replace(current.clone()) else {
-            // First look since this feature: keep the dock as the user left it,
-            // but add the Store apps pinned in Windows. Versions before 0.1.7
-            // could not import them, so their absence was never a choice; on
-            // Windows 10 most default pins (Store, Mail) are Store apps.
-            for id in current
-                .iter()
-                .filter(|id| id.starts_with("shell:AppsFolder\\"))
-            {
-                self.roster.pin(id);
-            }
-            save_settings(&self.roster, &self.config);
-            return self.refresh();
-        };
-        if previous == current {
-            if pruned {
-                save_settings(&self.roster, &self.config);
-                return self.refresh();
-            }
-            return Ok(());
-        }
-        for id in current.iter().filter(|id| !previous.contains(id)) {
-            self.roster.pin(id);
-        }
-        for id in previous.iter().filter(|id| !current.contains(id)) {
-            self.roster.unpin(id);
-        }
-        apply_explorer_pin(&mut self.roster, self.config.pin_explorer);
-        save_settings(&self.roster, &self.config);
-        self.refresh()
-    }
-
-    /// Removes apps that were uninstalled, so no broken icon stays behind, as
-    /// the Windows taskbar drops them: pinned apps (in groups too) and recent
-    /// apps (issue #25). Returns whether anything changed.
-    pub(super) fn prune_missing_apps(&mut self) -> bool {
-        let missing: Vec<String> = self
-            .roster
-            .pinned_apps()
-            .into_iter()
-            .filter(|id| !app_exists(id))
-            .collect();
-        for id in &missing {
-            self.roster.unpin(id);
-        }
-        let gone: Vec<String> = self
-            .roster
-            .recent()
-            .iter()
-            .filter(|id| !app_exists(id))
-            .cloned()
-            .collect();
-        for id in &gone {
-            self.roster.forget_recent(id);
-        }
-        !missing.is_empty() || !gone.is_empty()
-    }
-
     pub(super) fn toggle_hiding(&mut self) -> Result<()> {
         let saved = save_dock_config(
             &muelle_config::default_path(),
@@ -399,9 +314,7 @@ impl App {
     pub(super) fn apply_menu_bar_setting(&mut self) {
         // Never from tests: it writes the real settings of Claude Code.
         if !cfg!(test) {
-            crate::claude::sync_settings(
-                self.config.menu_bar && self.config.menu_bar_island_ai_notices,
-            );
+            crate::claude::sync_settings(self.config.claude_notices());
         }
         let widgets = MenuBarWidgets {
             layout: (&self.config.menu_bar_layout).into(),
@@ -445,17 +358,26 @@ impl App {
             usage_weekly: self.config.menu_bar_usage_weekly,
             usage_percent: self.config.menu_bar_usage_percent,
         };
-        // Turned off, or with no bar to drop files on, the shelf's copies go.
-        if !self.config.menu_bar || !self.config.menu_bar_shelf {
+        // With nowhere left to drop files on, the shelf's copies go.
+        if !self.config.shelf() {
             crate::shelf::clear();
         }
+        // Ensure the single shared media watcher is up to date before creating
+        // or updating the menu bar.
+        self.sync_media_watch();
+        self.sync_usage_monitor();
+        self.sync_shelf_listener();
         if !self.config.menu_bar {
             self.menubar = None;
         } else if self.menubar.is_none() {
-            self.menubar = MenuBar::create(
+            let bar_media = self
+                .config
+                .menu_bar_music
+                .then(|| self.dock_media.watch.clone())
+                .flatten();
+            self.menubar = MenuBar::create_with_media(
                 &self.gfx,
-                self.config.ai_usage,
-                self.config.menu_bar_music,
+                bar_media,
                 self.config.menu_bar_auto_hide,
                 widgets,
             )
@@ -464,14 +386,24 @@ impl App {
         }
         if let Some(bar) = &mut self.menubar {
             bar.set_tray_layout(&self.config.menu_bar_tray);
+            let bar_media = self
+                .config
+                .menu_bar_music
+                .then(|| self.dock_media.watch.clone())
+                .flatten();
+            let bar_usage = self
+                .config
+                .ai_usage
+                .then(|| self.dock_usage.monitor.clone())
+                .flatten();
             bar.set_clock_target(self.config.menu_bar_clock_target.as_deref());
             let applied = bar
                 .set_auto_hide(self.config.menu_bar_auto_hide)
                 .and_then(|()| bar.set_smart_hide(self.config.menu_bar_smart_hide))
-                .and_then(|()| bar.set_usage_enabled(&self.gfx, self.config.ai_usage))
-                .and_then(|()| bar.set_media_enabled(&self.gfx, self.config.menu_bar_music))
+                .and_then(|()| bar.set_usage_monitor(&self.gfx, bar_usage))
+                .and_then(|()| bar.set_media_watch(&self.gfx, bar_media))
                 .and_then(|()| {
-                    bar.set_local_music(
+                    bar.set_local_music_state(
                         &self.gfx,
                         self.config.menu_bar_local_music,
                         self.config.menu_bar_music_folder.as_deref(),
@@ -488,7 +420,7 @@ impl App {
                 })
                 .and_then(|()| {
                     let covered = primary_monitor()
-                        .is_some_and(|monitor| tracker::foreground_is_fullscreen(monitor.screen));
+                        .is_some_and(|monitor| tracker::display_is_fullscreen(monitor.screen));
                     bar.set_visible(!covered)
                 })
                 .and_then(|()| {
@@ -499,12 +431,23 @@ impl App {
                         .app_badges
                         .as_ref()
                         .map_or_else(Default::default, muelle_shell::app_badges::Watch::toasts);
-                    bar.set_notifications(&self.gfx, toasts)
+                    let silenced = self
+                        .quiet
+                        .as_ref()
+                        .is_some_and(muelle_shell::quiet::Watch::is_silenced);
+                    bar.set_notifications(&self.gfx, toasts, silenced)
                 });
             if let Err(error) = applied {
                 eprintln!("MAC-Flavor Windows: barra superior: {error:#}");
             }
         }
+        // Whether the bar reads them for the Dock too is known only now.
+        self.sync_dock_status_watchers();
+        self.sync_dock_accessories();
+        // Transfer the timer now, including when the bar starts after the
+        // first Dock frame and neither surface will move again.
+        self.sync_dock_monitor();
+        self.sync_dock_moments();
         self.sync_menu_bar_displays();
         self.apply_edge_settings();
     }
@@ -541,7 +484,14 @@ impl App {
             .windows
             .iter()
             .find(|window| window.hwnd == front)
-            .map_or_else(explorer_id, |window| window.app_id.clone());
+            .map(|window| window.app_id.clone())
+            .or_else(|| {
+                self.config
+                    .menu_bar_global_menus
+                    .then(|| super::global_menu::unlisted_id(front))
+                    .flatten()
+            })
+            .unwrap_or_else(explorer_id);
         if !self.names.contains_key(&id) {
             let name = self
                 .icons
@@ -549,7 +499,8 @@ impl App {
                 .map_or_else(|| fallback_name(&id), |visual| visual.name.clone());
             self.names.insert(id.clone(), name);
         }
-        let name = self.names.get(&id).map_or("", String::as_str);
+        let name = self.names.get(&id).cloned().unwrap_or_default();
+        let global = self.global_model(front, &name);
         // The display of the app in front: its name dims on the others.
         let display = self
             .windows
@@ -566,7 +517,7 @@ impl App {
             .map(|monitor| monitor.screen);
         match &mut self.menubar {
             Some(bar) => {
-                bar.set_app_name(&self.gfx, name)?;
+                bar.set_front_app(&self.gfx, &name, global)?;
                 bar.set_active_display(&self.gfx, display)
             }
             None => Ok(()),

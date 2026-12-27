@@ -14,6 +14,9 @@ import { transformWithEsbuild } from "vite";
 const source = fileURLToPath(new URL("../src/", import.meta.url));
 const wallpaperCount = JSON.parse(readFileSync(new URL("../wallpapers/catalog.json", import.meta.url), "utf8")).length;
 const require = createRequire(import.meta.url);
+const workspaceVersion = readFileSync(new URL("../../../Cargo.toml", import.meta.url), "utf8")
+  .match(/^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1];
+assert.ok(workspaceVersion, "read version from the checkout");
 const compiled = new Map();
 for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   const filename = path.join(source, file);
@@ -34,6 +37,7 @@ await Promise.all(Object.keys(texts).map(catalog.exports.loadTexts));
 
 const base = {
   language: "en", menuBar: true, smartHide: false,
+  menuBarGlobalMenus: true, macNotifications: true, macShortcuts: false,
   iconSize: 48, magnifiedSize: 77,
   magnification: true, dockPosition: "bottom", genie: true, genieSpeed: "normal",
   dockDensity: "normal", dockAutoHideSpeed: "fast", showStart: true,
@@ -94,7 +98,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
   };
   const mocks = {
     "./i18n": catalog.exports,
-    "@tauri-apps/api/app": { getVersion: async () => "0.1.26" },
+    "@tauri-apps/api/app": { getVersion: async () => workspaceVersion },
     "@tauri-apps/api/event": {
       listen: async (event, callback) => {
         nativeEvents.set(event, callback);
@@ -133,7 +137,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
           case "pick_clock_target": clockPicks.push({ ...args }); return galleryNative.clockTarget ?? null;
           case "default_config": return { ...base, autoHide: false, smartHide: true };
           case "set_config": calls.push({ ...args.patch }); mascotPreviews.push(args.previewMascot ?? false); return save(args.patch);
-          case "search_status": return { running: true, hotkey: loaded.search.hotkey, dictionary: true };
+          case "search_status": return { running: true, hotkey: galleryNative.registered ?? loaded.search.hotkey, dictionary: true };
           case "suspend_search_hotkey": galleryNative.suspends?.push(args.suspend); return;
           default: throw new Error(`Unexpected native call: ${command}`);
         }
@@ -166,7 +170,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
       : weather ? WeatherSettings({ config: loaded, texts: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } })
       : section === "searchSection" ? SearchSection({
           t: texts[loaded.language],
-          search: loaded.search,
+          search: loaded.search, macShortcuts: loaded.macShortcuts,
           onChange: (patch) => { loaded.search = { ...loaded.search, ...patch }; calls.push(patch); },
           flush: async () => true,
         })
@@ -520,7 +524,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
     const unmount = await view.mount();
     try {
       const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
-      assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow,
+      assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow, texts[language].globalAppMenus,
       texts[language].menuBarMusic, texts[language].aiUsage,
       texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
       texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
@@ -539,6 +543,26 @@ test("retired Windows status-item overrides expose no controls and create no sav
       await settle();
       assert.deepEqual(view.calls, []);
       assert.equal(await view.close(), false);
+    } finally { unmount(); }
+  }
+});
+
+test("Mac notifications, global menus and keyboard mode have independent persisted switches", async () => {
+  for (const [page, key, label, initial] of [
+    ["menubar", "menuBarGlobalMenus", "globalAppMenus", true],
+    ["system", "macNotifications", "macNotifications", true],
+    ["system", "macShortcuts", "macShortcuts", false],
+  ]) {
+    const view = fixture(page);
+    const unmount = await view.mount();
+    try {
+      const control = [...elements(view.body())].find((node) =>
+        node.props.label === texts.en[label] && "checked" in node.props);
+      assert.equal(control?.props.checked, initial);
+      view.change(texts.en[label], !initial);
+      view.fire(32);
+      await settle();
+      assert.deepEqual(view.calls.at(-1), { [key]: !initial });
     } finally { unmount(); }
   }
 });
@@ -2051,7 +2075,7 @@ test("segmented radios and outer window clip prevent focus-scrolling the sidebar
 // Optional visual check for a developer with Playwright installed. It only
 // renders local SSR markup in an isolated, offline, headless browser.
 if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
-  test("menu layout and all eight native pet previews fit the Settings pane", async () => {
+  test("menu layout, Dock cards and native pet previews fit the Settings pane", async () => {
     const { chromium } = require("playwright");
     const browser = await chromium.launch({ headless: true, executablePath: process.env.MUELLE_RENDER_SETTINGS });
     const css = readFileSync(path.join(source, "styles.css"), "utf8");
@@ -2065,11 +2089,19 @@ if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
         for (const [section, selector, name] of [
           ["menubar", ".layout-editor", "Layout"],
           ["dock", "[data-character=xiatiao]", "Xiatiao"],
+          ["dock", ".preview-clock", "Cards"],
         ]) {
-          const view = fixture(section, { mascot: true, mascotCharacter: "xiatiao", language: "zh", menuBar: true });
+          const view = fixture(section, {
+            mascot: true, mascotCharacter: "xiatiao", language: "zh", menuBar: name !== "Cards",
+            ...(name === "Cards" ? { dockClock: true, weather: true, dockMusic: true, dockUsage: true,
+              dockShelf: true, dockSystemMonitor: true, dockStatus: true } : {}),
+          });
           let body = renderToStaticMarkup(view.body());
           body = body.replace(/file:\/\/\/[^"'<>)]*?\/assets\/mascots\/([a-z-]+\.png)/gi, (_, file) => {
             return "data:image/png;base64," + readFileSync(path.join(source, "assets", "mascots", file)).toString("base64");
+          });
+          body = body.replace(/file:\/\/\/[^"'<>)]*?\/assets\/usage\/([a-z-]+\.svg)/gi, (_, file) => {
+            return "data:image/svg+xml;base64," + readFileSync(path.join(source, "assets", "usage", file)).toString("base64");
           });
           const bg = colorScheme === "light" ? "#f0f0f2" : "#222225";
           await page.setContent('<!doctype html><html lang="zh"><style>' + css +
@@ -2081,6 +2113,21 @@ if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
           if (section === "menubar") {
             assert.equal(await card.locator(".layout-order li").count(), 19);
             assert.equal(await card.locator(".layout-order").evaluate((e) => e.scrollWidth > e.clientWidth + 2), false);
+          } else if (name === "Cards") {
+            assert.equal(await anchor.locator(".clock-cards > *").count(), 7);
+            const icons = card.locator(".dock-card-icon");
+            assert.equal(await icons.count(), 7);
+            assert.equal(await icons.locator(".mini-status-lang").textContent(), "ZH");
+            assert.ok(await icons.evaluateAll((nodes) => nodes.every((n) =>
+              n.scrollWidth <= n.clientWidth + 1 && n.scrollHeight <= n.clientHeight + 1
+            )), "per-card previews must fit their frames");
+            assert.deepEqual(await anchor.locator(".mini-usage-row b").allTextContents(), ["59%", "22%"]);
+            assert.equal(await anchor.locator(".mini-usage-bar i[data-high]").count(), 1);
+            assert.ok(await anchor.evaluate((el) => {
+              const box = el.getBoundingClientRect();
+              const dock = el.querySelector(".clock-dock").getBoundingClientRect();
+              return dock.width > 0 && dock.left >= box.left && dock.right <= box.right;
+            }), "the row with all seven cards must fit without clipping");
           } else {
             assert.equal(await card.locator(".mascot-sprite").count(), 8);
             assert.ok(await anchor.locator(".mascot-sprite").evaluate((e) => e.style.backgroundImage.includes("data:image/png")));
@@ -2092,3 +2139,121 @@ if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
     } finally { await browser.close(); }
   });
 }
+
+test("dock usage card is off by default and does not touch the menu bar's own usage", async () => {
+  const view = fixture("dock", { menuBar: false, aiUsage: false });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.dockUsage, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockUsage: true }]);
+    const notices = [...elements(view.body())].find((node) => node.props.label === texts.en.menuBarIslandAiNotices && "open" in node.props);
+    assert.equal(notices.props.open, true);
+  } finally { cleanup(); }
+});
+
+test("dock media card toggle works independently of the menu bar and exposes player controls", async () => {
+  const view = fixture("dock", { menuBar: false, dockMusic: false });
+  const cleanup = await view.mount();
+  const subRow = (label) =>
+    [...elements(view.body())].find((node) => node.props.label === label && "open" in node.props);
+  try {
+    assert.equal(subRow(texts.en.menuBarPlayerStyle).props.open, false);
+    assert.equal(subRow(texts.en.menuBarLocalMusic).props.open, false);
+    view.change(texts.en.dockMusic, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockMusic: true }]);
+    assert.equal(subRow(texts.en.menuBarPlayerStyle).props.open, true);
+    assert.equal(subRow(texts.en.menuBarIslandDarkPopups).props.open, true);
+    assert.equal(subRow(texts.en.menuBarLocalMusic).props.open, true);
+    assert.equal(subRow(texts.en.menuBarMusicFolder).props.open, true);
+  } finally { cleanup(); }
+});
+
+test("dock status card toggle works independently of the menu bar and exposes notifications option", async () => {
+  const view = fixture("dock", { menuBar: false, dockStatus: false });
+  const cleanup = await view.mount();
+  const subRow = (label) =>
+    [...elements(view.body())].find((node) => node.props.label === label && "open" in node.props);
+  try {
+    assert.equal(subRow(texts.en.menuBarNotifications).props.open, false);
+    assert.equal(subRow(texts.en.accessoryBattery).props.open, false);
+    view.change(texts.en.dockStatus, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockStatus: true }]);
+    assert.equal(subRow(texts.en.menuBarNotifications).props.open, true);
+    assert.equal(subRow(texts.en.accessoryBattery).props.open, true);
+  } finally { cleanup(); }
+});
+
+test("dock system monitor card toggle works independently of the menu bar", async () => {
+  const view = fixture("dock", { menuBar: false, menuBarSystemMonitor: false, dockSystemMonitor: false });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.dockSystemMonitor, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockSystemMonitor: true }]);
+  } finally { cleanup(); }
+});
+
+test("dock shelf card is off by default and leaves the menu bar's own shelf alone", async () => {
+  const view = fixture("dock", { menuBar: false });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.dockShelf, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockShelf: true }]);
+  } finally { cleanup(); }
+});
+
+test("the Command search shortcut is not reported as claimed by another application", async () => {
+  const view = fixture("searchSection", { macShortcuts: true, search: { ...base.search, enabled: true, style: "spotlight", hotkey: "Win+S" } }, undefined, { registered: "Win+Space" });
+  const unmount = await view.mount();
+  try {
+    view.fire(700);
+    await settle();
+    const html = renderToStaticMarkup(view.render());
+    assert.match(html, /⌘ Space/);
+    assert.ok(!html.includes(texts.en.searchShortcutTaken.replace("{shortcut}", "Win+Space")));
+  } finally { unmount(); }
+});
+
+test("a custom search binding stays visible in Command mode", async () => {
+  const view = fixture("searchSection", { macShortcuts: true, search: { ...base.search, enabled: true, style: "spotlight", hotkey: "Win+Shift+F" } }, undefined, { registered: "Win+Shift+F" });
+  const unmount = await view.mount();
+  try {
+    view.fire(700);
+    await settle();
+    const html = renderToStaticMarkup(view.render());
+    assert.match(html, /Win\+Shift\+F/);
+    assert.ok(!html.includes(texts.en.searchShortcutTaken.replace("{shortcut}", "Win+Shift+F")));
+  } finally { unmount(); }
+});
+
+test("generate only synthetic desktop fixtures for the native settings preview", {
+  skip: !process.env.MAC_FLAVOR_SETTINGS_PREVIEW,
+}, async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const dir = path.resolve(process.env.MAC_FLAVOR_SETTINGS_PREVIEW);
+  mkdirSync(dir, { recursive: true });
+  const css = readFileSync(path.join(source, "styles.css"), "utf8");
+  for (const [section, lang, active, file] of [
+    ["system", "zh", false, "system"], ["system", "zh", true, "command"],
+    ["menubar", "zh", true, "menubar"], ["system", "en", true, "english"],
+  ]) {
+    const view = fixture(section, { language: lang, macShortcuts: active });
+    const unmount = await view.mount();
+    try {
+      const html = renderToStaticMarkup(view.render());
+      const body = '<!doctype html><html lang="' + lang + '"><meta charset="utf-8">' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src ' + "'none'; style-src 'unsafe-inline'; img-src data: file:" + '">' +
+        '<style>' + css + '\n*{animation-duration:0s!important;transition:none!important}</style>' +
+        '<body><div id="root">' + html + '</div></body></html>';
+      writeFileSync(path.join(dir, file + ".html"), body, "utf8");
+      // Exercise both palettes even on a permanently dark desktop.
+      const light = body.replaceAll("@media (prefers-color-scheme: dark)", "@media not all")
+        .replace("color-scheme: light dark", "color-scheme: light");
+      writeFileSync(path.join(dir, file + "-light.html"), light, "utf8");
+    } finally { unmount(); }
+  }
+});

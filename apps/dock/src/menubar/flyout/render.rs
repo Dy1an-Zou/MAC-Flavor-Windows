@@ -269,7 +269,7 @@ impl MenuBar {
             &group.Children()?,
             geometry,
             size,
-            (15. * scale).min(size / 2.).min(fit.width / 2.),
+            (popup.panel_radius() * scale).min(size / 2.).min(fit.width / 2.),
         )?;
         sprite.SetSize(Vector2::new(fit.width, size))?;
         content.InsertAtTop(&sprite)?;
@@ -282,13 +282,13 @@ impl MenuBar {
             && self.panel_exit.is_none()
         {
             if popup.motion != Motion::Still {
-                animate(gfx, &group, popup.motion, old_height, popup.frame.h)?;
+                animate(gfx, &group, popup.motion, old_height, popup)?;
             } else if old_height > 0.
                 && (old_height - popup.frame.h).abs() > 1.
                 && popup.drag.is_none()
                 && popup.ui.tray_drag.is_none()
             {
-                animate(gfx, &group, Motion::Detail, old_height, popup.frame.h)?;
+                animate(gfx, &group, Motion::Detail, old_height, popup)?;
             }
         }
         popup.motion = Motion::Still;
@@ -308,9 +308,10 @@ fn animate(
     group: &ContainerVisual,
     motion: Motion,
     old_height: f32,
-    height: f32,
+    popup: &Flyout,
 ) -> Result<()> {
     let c = &gfx.compositor;
+    let height = popup.frame.h;
     let (ms, sx, sy, alpha) = match motion {
         Motion::Open => (184, 0.93, 0.89, 0.12),
         Motion::Switch => (85, 0.987, 0.975, 0.62),
@@ -329,8 +330,15 @@ fn animate(
     };
     let scale = c.CreateVector3KeyFrameAnimation()?;
     scale.SetDuration(time)?;
-    scale.InsertKeyFrame(0., Vector3::new(sx, sy, 1.))?;
-    scale.InsertKeyFrameWithEasingFunction(1., Vector3::new(1., 1., 1.), &ease)?;
+    if popup.frame.palette.liquid {
+        let linear = c.CreateLinearEasingFunction()?;
+        for (at, size) in liquid_scale_keys(motion) {
+            scale.InsertKeyFrameWithEasingFunction(at, size, &linear)?;
+        }
+    } else {
+        scale.InsertKeyFrame(0., Vector3::new(sx, sy, 1.))?;
+        scale.InsertKeyFrameWithEasingFunction(1., Vector3::new(1., 1., 1.), &ease)?;
+    }
     group.StartAnimation(h!("Scale"), &scale)?;
     let opacity = c.CreateScalarKeyFrameAnimation()?;
     opacity.SetDuration(time)?;
@@ -338,4 +346,22 @@ fn animate(
     opacity.InsertKeyFrameWithEasingFunction(1., 1., &ease)?;
     group.StartAnimation(h!("Opacity"), &opacity)?;
     Ok(())
+}
+
+/// Sample the dock's critically damped spring once in normalized time.
+/// The compositor owns playback. Never squash rendered text to fit a
+/// different page height, or zoom when a device list changes on its own.
+pub(super) fn liquid_scale_keys(motion: Motion) -> [(f32, Vector3); 13] {
+    let start = match motion {
+        Motion::Open => 0.954,
+        Motion::Switch => 0.991,
+        Motion::Detail | Motion::Still => 1.,
+    };
+    let mut spring = muelle_core::spring::Spring::at(start, 7.5);
+    spring.target = 1.;
+    std::array::from_fn(|i| {
+        let scale = if i == 12 { 1. } else { spring.value };
+        spring.step(1. / 12.);
+        (i as f32 / 12., Vector3::new(scale, scale, 1.))
+    })
 }

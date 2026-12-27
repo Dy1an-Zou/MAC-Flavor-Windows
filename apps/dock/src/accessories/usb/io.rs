@@ -296,7 +296,22 @@ impl Drop for PendingRead<'_> {
 const HIDPP_REPLY: Duration = Duration::from_millis(600);
 const HIDPP_BUDGET: Duration = Duration::from_secs(3);
 
+// A sleeping Bolt mouse and keyboard can each take over 600 ms to answer
+// the root ping. Their subsequent feature reads are fast. Give only that
+// handshake more time, within the same three-second receiver budget.
+fn hidpp_reply_window(product: u16, request: &[u8]) -> Duration {
+    if product == protocol::BOLT_PRODUCT
+        && matches!(request, [_, 1..=6, ..])
+        && protocol::hidpp_is_ping(request)
+    {
+        Duration::from_millis(1_250)
+    } else {
+        HIDPP_REPLY
+    }
+}
+
 struct LogitechWire {
+    product: u16,
     collections: Vec<Hid>,
     until: Instant,
 }
@@ -317,7 +332,9 @@ impl Wire for LogitechWire {
         }
         let mut packet = request[..output.output].to_vec();
         packet[0] = if output.output == 7 { 0x10 } else { 0x11 };
-        let end = self.until.min(Instant::now() + HIDPP_REPLY);
+        let end = self
+            .until
+            .min(Instant::now() + hidpp_reply_window(self.product, request));
         let mut reads = self
             .collections
             .iter()
@@ -551,6 +568,7 @@ pub fn query(paths: &[String]) -> Result<Vec<Reading>> {
                 "duplicate HID++ collections"
             );
             let mut hid = LogitechWire {
+                product: profile.product,
                 collections,
                 until: Instant::now() + HIDPP_BUDGET,
             };
@@ -646,6 +664,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_matched_unknown_address_is_an_empty_slot() -> Result<()> {
+        struct Negative(u8, u8);
+        impl Wire for Negative {
+            fn exchange(&mut self, req: &[u8], matches: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>> {
+                let reply = vec![0x10, req[1], self.0, req[2], req[3], self.1, 0];
+                ensure!(matches(&reply), "unmatched reply");
+                Ok(reply)
+            }
+        }
+        assert!(query_slots(&mut Negative(0x8f, 8), 1, 12)?.is_empty());
+        for (error, code) in [(0xff, 8), (0x8f, 9), (0x8f, 4)] {
+            let e = query_slots(&mut Negative(error, code), 1, 12)
+                .err()
+                .context("non-slot transport error was suppressed")?;
+            assert!(format!("{e:#}").contains(&format!("{error:02X}/{code:02X}")));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn failed_receiver_is_not_empty_but_other_slots_can_still_succeed() -> Result<()> {
         let mut receiver = Receiver {
             fail: Some(1),
@@ -672,9 +710,52 @@ mod tests {
     }
 
     #[test]
+    fn only_the_paired_bolt_ping_gets_the_longer_window() {
+        let ping = protocol::hidpp_request(1, 0, 1, &[0, 0, 31]);
+        let wake = hidpp_reply_window(0xc548, &ping);
+        assert_eq!(wake, Duration::from_millis(1_250));
+        assert_eq!(HIDPP_BUDGET, Duration::from_secs(3));
+        assert!(wake * 2 < HIDPP_BUDGET);
+        for request in [
+            protocol::hidpp_request(1, 0, 0, &[0, 5]),
+            protocol::hidpp_request(1, 9, 1, &[]),
+            protocol::hidpp_request(0xff, 0, 1, &[]),
+        ] {
+            assert_eq!(hidpp_reply_window(0xc548, &request), HIDPP_REPLY);
+        }
+        assert_eq!(hidpp_reply_window(0xc53f, &ping), HIDPP_REPLY);
+        assert_eq!(hidpp_reply_window(0xc547, &ping), HIDPP_REPLY);
+    }
+
+    #[test]
+    fn bolt_wakes_two_sleeping_slots_without_a_second_query() -> Result<()> {
+        // Replay measured wake latencies. A normal request/response takes
+        // about 16 ms once the device is awake.
+        delayed_receiver(0xc548, 2, "bolt-wake", |request| {
+            Duration::from_millis(match (request[1], request[2], request[3] >> 4) {
+                (1, 0, 1) => 859,
+                (2, 0, 1) => 1_032,
+                _ => 16,
+            })
+        })
+    }
+
+    #[test]
     fn g305_sequence_tolerates_slow_radio_replies_with_a_bounded_budget() -> Result<()> {
-        let (server, hid) = collection(20, "g305-delayed")?;
+        // Each response fits the per-command bound, but discovery as a
+        // whole exceeds the former 1.25-second sequence budget.
+        delayed_receiver(0xc53f, 1, "g305-delayed", |_| Duration::from_millis(240))
+    }
+
+    fn delayed_receiver(
+        product: u16,
+        slots: u8,
+        name: &str,
+        delay: impl Fn(&[u8; 20]) -> Duration + Send + 'static,
+    ) -> Result<()> {
+        let (server, hid) = collection(20, name)?;
         let mut wire = LogitechWire {
+            product,
             collections: vec![hid],
             until: Instant::now() + HIDPP_BUDGET,
         };
@@ -686,33 +767,42 @@ mod tests {
                 fail: None,
                 supported: true,
             };
-            for _ in 0..6 {
+            for _ in 0..6 * slots {
                 let mut request = [0; 20];
                 unsafe {
                     let mut count = 0;
                     ReadFile(server, Some(&mut request), Some(&mut count), None)?;
                     ensure!(count == 20, "incomplete fixture request");
                 }
-                // Each response fits the per-command bound, but the full G305
-                // discovery exceeds the former 1.25-second sequence budget.
-                std::thread::sleep(Duration::from_millis(240));
+                std::thread::sleep(delay(&request));
                 let response = receiver.exchange(&request, |_| true)?;
                 unsafe {
                     let mut count = 0;
+                    if product == protocol::BOLT_PRODUCT && protocol::hidpp_is_ping(&request) {
+                        // A previous query woke the radio, but its ping has a
+                        // different token. One request still gets one reading.
+                        let mut late = response.clone();
+                        late[6] = late[6].wrapping_sub(1);
+                        WriteFile(server, Some(&late), Some(&mut count), None)?;
+                        ensure!(count == 20, "incomplete stale ping");
+                    }
                     WriteFile(server, Some(&response), Some(&mut count), None)?;
+                    ensure!(count == 20, "incomplete fixture reply");
                 }
             }
             Ok(())
         });
-        let result = query_slots(&mut wire, 1, 23);
+        let result = query_slots(&mut wire, slots, 23);
         drop(wire); // Unblock the fixture if the query failed early.
         responder
             .join()
             .map_err(|_| anyhow::anyhow!("fixture thread panicked"))??;
-        assert_eq!(
-            result?.first().and_then(|reading| reading.percent),
-            Some(90)
-        );
+        let found = result?;
+        assert_eq!(found.len(), usize::from(slots));
+        for (slot, reading) in (1..=slots).zip(&found) {
+            assert_eq!(reading.slot, slot);
+            assert_eq!(reading.percent, Some(90));
+        }
         Ok(())
     }
 
@@ -814,6 +904,7 @@ mod tests {
                 ensure!(written as usize == response.len(), "incomplete test reply");
             }
             let mut wire = LogitechWire {
+                product: 0xc53f,
                 collections: vec![short, long],
                 until: Instant::now() + Duration::from_secs(2),
             };

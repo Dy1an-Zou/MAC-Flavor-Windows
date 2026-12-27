@@ -9,11 +9,11 @@ use windows::Win32::{
         Input::KeyboardAndMouse::GetCapture,
         WindowsAndMessaging::{
             CallNextHookEx, DefWindowProcW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MSLLHOOKSTRUCT,
-            PBT_POWERSETTINGCHANGE, PostMessageW, SetCursor, WM_ACTIVATE, WM_CAPTURECHANGED,
-            WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-            WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-            WM_TIMECHANGE, WM_TIMER, WM_XBUTTONDOWN,
+            PBT_POWERSETTINGCHANGE, PostMessageW, SetCursor, WM_ACTIVATE, WM_CANCELMODE,
+            WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+            WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_XBUTTONDOWN,
         },
     },
 };
@@ -27,8 +27,8 @@ use super::{
     MEDIA_CHANGED, MONITOR_TIMER, MUSIC_FOCUS_LOST, MUSIC_LEVELS_CHANGED, MirrorEvent,
     NOTICE_TIMER, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER,
     REGISTRY_CHANGED, SECONDS_TIMER, SHELF_DRAG, SHRINK_WINDOW, SPI_SETWORKAREA, STATUS_CHANGED,
-    TICK, TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED,
-    VOLUME_CAPTURE_LOST, VOLUME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    TICK, TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, VOLUME_CAPTURE_LOST,
+    VOLUME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
 };
 
 /// Where a bar's window takes the pointer and where its popup's hook sees a
@@ -173,6 +173,10 @@ pub(super) unsafe extern "system" fn mirror_proc(
             }
             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
         }
+        WM_TIMER if w.0 == super::hive::ROOM_TIMER => {
+            app::menu_bar_hive_tick(hwnd);
+            return LRESULT(0);
+        }
         WM_TIMER if w.0 == POINTER_TIMER => MirrorEvent::CheckPointer,
         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => MirrorEvent::IslandHover,
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => MirrorEvent::FinishPanelClose(None),
@@ -255,15 +259,20 @@ pub(super) unsafe extern "system" fn bar_proc(
             app::menu_bar_music_char(w.0 as u16);
             return LRESULT(0);
         }
-        WM_ACTIVATE if w.0 & 0xffff == 0 => {
+        WM_ACTIVATE | WM_CANCELMODE if msg == WM_CANCELMODE || w.0 & 0xffff == 0 => {
             // Activation messages can arrive inside our own focus changes.
             // Defer the app borrow until SetForegroundWindow has returned.
             unsafe {
                 let _ = PostMessageW(Some(hwnd), MUSIC_FOCUS_LOST, WPARAM(0), LPARAM(0));
+                if msg == WM_CANCELMODE {
+                    // Keep the default release of any slider's mouse capture.
+                    return DefWindowProcW(hwnd, msg, w, l);
+                }
             }
         }
         MUSIC_FOCUS_LOST => app::menu_bar_music_focus_lost(),
         super::HIVE_CHANGED => app::menu_bar_hive_changed(),
+        WM_TIMER if w.0 == super::hive::ROOM_TIMER => app::menu_bar_hive_tick(hwnd),
         TRAY_CHANGED => app::menu_bar_tray_changed(false),
         TRAY_REGISTRY_CHANGED => app::menu_bar_tray_changed(true),
         WM_RBUTTONUP => {
@@ -362,8 +371,8 @@ pub(super) unsafe extern "system" fn bar_proc(
         // updating then was dropped. From the message loop the dock is never
         // busy, and a burst of them makes a single update.
         // WM_TIMECHANGE: the clock or time zone was changed.
-        WM_TIMER | WM_POWERBROADCAST | WM_TIMECHANGE | STATUS_CHANGED | USAGE_CHANGED
-        | WM_SETTINGCHANGE | WM_DPICHANGED => {
+        WM_TIMER | WM_POWERBROADCAST | WM_TIMECHANGE | STATUS_CHANGED | WM_SETTINGCHANGE
+        | WM_DPICHANGED => {
             if msg == WM_POWERBROADCAST && matches!(w.0, 7 | 18) {
                 app::menu_bar_accessories_reset();
             }

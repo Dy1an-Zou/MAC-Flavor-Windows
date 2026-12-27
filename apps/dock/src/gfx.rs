@@ -17,6 +17,8 @@ mod startup_tests;
 pub(crate) mod visual_test;
 #[path = "gfx/weather.rs"]
 mod weather;
+#[path = "gfx/liquid_symbols.rs"]
+pub(crate) mod liquid_symbols;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WeatherGlyph {
     Sun,
@@ -1336,7 +1338,44 @@ impl Gfx {
         ink: Ink,
         max_width: f32,
     ) -> Result<LabelBrush> {
-        self.draw_text_brush(text, scale, font_size, bold, ink, Some(max_width))
+        self.draw_text_brush(text, scale, font_size, bold, ink, Some((max_width, None)))
+    }
+    /// An ellipsized message. Use DirectWrite's own line breaking for CJK,
+    /// surrogate pairs and mixed scripts instead of splitting by bytes.
+    pub(crate) fn message_brush(
+        &self,
+        text: &str,
+        scale: f32,
+        ink: Ink,
+        width: f32,
+        height: f32,
+    ) -> Result<LabelBrush> {
+        // A full first line and a one-character orphan are particularly
+        // conspicuous in Chinese. Balance only short two-line messages,
+        // leaving longer text and scripts with long words all the room.
+        let font = 13.5;
+        let (_, natural, _) = self.single_line_layout(text, scale, font)?;
+        let balanced = if natural.width > width
+            && natural.width < width + font * scale * 3.
+            && height >= natural.height * 2.
+            && text
+                .chars()
+                .filter(|c| matches!(*c,'\u{3400}'..='\u{9fff}'|'\u{3040}'..='\u{30ff}'))
+                .count()
+                >= 10
+        {
+            (width - font * scale * 4.0).max(natural.width * 0.62)
+        } else {
+            width
+        };
+        self.draw_text_brush(
+            text,
+            scale,
+            font,
+            false,
+            ink,
+            Some((balanced, Some(height))),
+        )
     }
 
     fn single_line_layout(
@@ -1462,7 +1501,7 @@ impl Gfx {
         font_size: f32,
         bold: bool,
         ink: Ink,
-        fitted: Option<f32>,
+        fitted: Option<(f32, Option<f32>)>,
     ) -> Result<LabelBrush> {
         let mut utf16: Vec<u16> = text.encode_utf16().collect();
         if fitted.is_some() {
@@ -1472,7 +1511,8 @@ impl Gfx {
                 }
             }
         }
-        let max_width = fitted.map_or(4096.0, |width| width.floor().max(1.0));
+        let max_height = fitted.and_then(|(_, h)| h);
+        let max_width = fitted.map_or(4096.0, |(width, _)| width.floor().max(1.0));
         let weight = if bold {
             DWRITE_FONT_WEIGHT_SEMI_BOLD
         } else {
@@ -1490,11 +1530,16 @@ impl Gfx {
                 w!(""),
             )?;
             set_text_direction(&format, text)?;
-            let layout = self
-                .dwrite
-                .CreateTextLayout(&utf16, &format, max_width, 256.0)?;
+            let layout = self.dwrite.CreateTextLayout(
+                &utf16,
+                &format,
+                max_width,
+                max_height.unwrap_or(256.0),
+            )?;
             if fitted.is_some() {
-                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                if max_height.is_none() {
+                    layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                }
                 let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
                 layout.SetTrimming(
                     &DWRITE_TRIMMING {
@@ -1513,7 +1558,11 @@ impl Gfx {
                 || metrics.width.ceil().max(1.0),
                 |_| metrics.width.ceil().clamp(1.0, max_width),
             ),
-            metrics.height.ceil().max(1.0),
+            metrics
+                .height
+                .ceil()
+                .max(1.0)
+                .min(max_height.unwrap_or(f32::MAX)),
         );
         let brush = self.draw(width as u32, height as u32, |dc| {
             // SAFETY: The brush and layout live for the drawing call.
@@ -1995,6 +2044,16 @@ fn draw_image_in(
     dest: D2D_RECT_F,
     interpolation: D2D1_INTERPOLATION_MODE,
 ) -> Result<()> {
+    let bitmap = image_bitmap(dc, image)?;
+    // SAFETY: The bitmap belongs to the device currently drawing this surface.
+    unsafe { dc.DrawBitmap(&bitmap, Some(&dest), 1.0, interpolation, None, None) }
+    Ok(())
+}
+
+fn image_bitmap(
+    dc: &ID2D1DeviceContext,
+    image: &IconImage,
+) -> Result<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1> {
     let properties = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -2016,9 +2075,8 @@ fn draw_image_in(
             image.width * 4,
             &properties,
         )?;
-        dc.DrawBitmap(&bitmap, Some(&dest), 1.0, interpolation, None, None);
+        Ok(bitmap)
     }
-    Ok(())
 }
 
 /// The interface font: Segoe UI Variable on Windows 11, Segoe UI on

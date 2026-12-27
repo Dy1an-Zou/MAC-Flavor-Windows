@@ -1,0 +1,240 @@
+//! Apps that stay open with no window on screen: closing their window hides it
+//! and leaves the app in the notification area (WeChat, Discord, Steam).
+
+use std::path::Path;
+
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM},
+        System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetWindow, GetWindowLongW,
+            GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_CAPTION,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        },
+    },
+    core::BOOL,
+};
+
+use super::{is_program, normalize_id, process_image};
+
+/// Steam's desktop windows belong to CEF. Opening the helper directly would
+/// neither show the client nor match its Start menu pin. Only fold helpers of
+/// the registered installation, not games or other copies of CEF.
+pub(super) fn steam_client(program: &str) -> Option<String> {
+    if !Path::new(program)
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("steamwebhelper.exe")
+    {
+        return None;
+    }
+    let mut buffer = [0u16; 1024];
+    let mut bytes = size_of_val(&buffer) as u32;
+    // SAFETY: Read only a string into the bounded buffer with its byte size.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!(r"Software\Valve\Steam"),
+            windows::core::w!("SteamExe"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if read.is_err() {
+        return None;
+    }
+    let len = (bytes as usize / 2).checked_sub(1)?;
+    steam_client_for(program, &String::from_utf16(buffer.get(..len)?).ok()?)
+}
+
+fn steam_client_for(program: &str, registered: &str) -> Option<String> {
+    let client = registered.replace('/', r"\");
+    let path = Path::new(&client);
+    if !path.is_absolute()
+        || !path
+            .file_name()?
+            .to_str()?
+            .eq_ignore_ascii_case("steam.exe")
+    {
+        return None;
+    }
+    let base = path.parent()?.to_str()?;
+    let (root, relative) = program.split_at_checked(base.len())?;
+    (root.eq_ignore_ascii_case(base)
+        && [
+            r"\bin\cef\cef.win64\steamwebhelper.exe",
+            r"\bin\cef\cef.win32\steamwebhelper.exe",
+        ]
+        .iter()
+        .any(|suffix| relative.eq_ignore_ascii_case(suffix)))
+    .then(|| normalize_id(&client))
+}
+
+/// Whether a hidden window of `app_id` means that the app is open. Windows
+/// itself runs in File Explorer's program, with or without its windows.
+pub(super) fn keeps_app_open(app_id: &str) -> bool {
+    is_program(app_id) && !crate::launcher::is_file_explorer(app_id)
+}
+
+/// Whether the window still exists and its app hid it. One on another virtual
+/// desktop is cloaked, not hidden.
+pub(super) fn is_hidden(hwnd: HWND) -> bool {
+    // SAFETY: Read-only queries, harmless on a destroyed handle.
+    unsafe { IsWindow(Some(hwnd)).as_bool() && !IsWindowVisible(hwnd).as_bool() }
+}
+
+/// What tells an app's main window from the helper ones that most programs
+/// keep hidden: a title, a title bar and no owner.
+fn is_main_window(titled: bool, owned: bool, style: u32, ex_style: u32) -> bool {
+    titled
+        && !owned
+        && style & WS_CAPTION.0 == WS_CAPTION.0
+        && ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
+}
+
+fn is_hidden_main_window(hwnd: HWND) -> bool {
+    // SAFETY: Read-only queries on a top-level window handle.
+    is_hidden(hwnd)
+        && unsafe {
+            is_main_window(
+                GetWindowTextLengthW(hwnd) != 0,
+                GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()),
+                GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+            )
+        }
+}
+
+/// Whether the program `app_id` (see [`normalize_id`]) is open with its main
+/// window hidden, also when it was already so before Muelle started.
+///
+/// It looks at every window and at the program of the likely ones: for when an
+/// app is opened, never for the dock's thread.
+#[must_use]
+pub fn has_hidden_main_window(app_id: &str) -> bool {
+    struct Search<'a> {
+        app_id: &'a str,
+        found: bool,
+    }
+    unsafe extern "system" fn look(hwnd: HWND, search: LPARAM) -> BOOL {
+        // SAFETY: Points to the `Search` below, alive for the whole call.
+        let search = unsafe { &mut *(search.0 as *mut Search<'_>) };
+        if is_hidden_main_window(hwnd) {
+            let mut pid = 0u32;
+            // SAFETY: Writes the process id of the window.
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            search.found = process_image(pid).is_some_and(|image| {
+                steam_client(&image).unwrap_or_else(|| normalize_id(&image)) == search.app_id
+            });
+        }
+        (!search.found).into()
+    }
+    if !keeps_app_open(app_id) {
+        return false;
+    }
+    let mut search = Search {
+        app_id,
+        found: false,
+    };
+    // SAFETY: `search` outlives the synchronous enumeration. Stopping it early
+    // is reported as an error, which says nothing here.
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&raw mut search as isize));
+    }
+    search.found
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        },
+        core::w,
+    };
+
+    use super::*;
+
+    #[test]
+    fn steam_helper_matches_only_the_registered_clients_own_cef() {
+        let helper = r"D:\Games\Steam\bin\cef\cef.win64\steamwebhelper.exe";
+        let registered = "d:/games/steam/steam.exe";
+        assert_eq!(
+            steam_client_for(helper, registered).as_deref(),
+            Some(r"d:\games\steam\steam.exe")
+        );
+        assert_eq!(
+            steam_client_for(&helper.replace("win64", "win32"), registered).as_deref(),
+            Some(r"d:\games\steam\steam.exe")
+        );
+        for other in [
+            r"C:\Games\Steam\bin\cef\cef.win64\steamwebhelper.exe",
+            r"D:\Games\Steam2\bin\cef\cef.win64\steamwebhelper.exe",
+            r"D:\Games\Steam\steamapps\common\game\steamwebhelper.exe",
+            r"D:\Games\Steam\bin\cef\cef.win64\steamwebhelper.exe.old",
+            r"D:\Games\Steam\steam.exe",
+        ] {
+            assert!(steam_client_for(other, registered).is_none());
+        }
+        assert!(steam_client_for(helper, r"D:\Games\Steam\other.exe").is_none());
+        assert!(steam_client_for(helper, "steam.exe").is_none());
+        assert!(steam_client_for(helper, "").is_none());
+    }
+
+    #[test]
+    fn only_titled_unowned_windows_with_a_title_bar_are_main_windows() {
+        let framed = WS_OVERLAPPEDWINDOW.0;
+        assert!(is_main_window(true, false, framed, 0));
+        assert!(!is_main_window(false, false, framed, 0));
+        assert!(!is_main_window(true, true, framed, 0));
+        assert!(!is_main_window(true, false, WS_POPUP.0, 0));
+        assert!(!is_main_window(true, false, framed, WS_EX_TOOLWINDOW.0));
+        assert!(!is_main_window(true, false, framed, WS_EX_NOACTIVATE.0));
+    }
+
+    #[test]
+    fn file_explorer_and_packaged_apps_never_count_as_hidden() {
+        let explorer = format!(
+            "{}\\explorer.exe",
+            std::env::var("WINDIR").unwrap_or_default().to_lowercase()
+        );
+        assert!(!keeps_app_open(&explorer));
+        assert!(!keeps_app_open("shell:AppsFolder\\App_1!App"));
+        assert!(keeps_app_open("c:\\apps\\weixin.exe"));
+    }
+
+    #[test]
+    fn a_hidden_window_is_found_until_it_is_destroyed() -> windows::core::Result<()> {
+        let this = normalize_id(
+            &std::env::current_exe()
+                .unwrap_or_default()
+                .to_string_lossy(),
+        );
+        // SAFETY: A window of this test, never shown, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("Static"),
+                w!("Muelle hidden window test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )?
+        };
+        let (hidden, found) = (is_hidden(window), has_hidden_main_window(&this));
+        // SAFETY: The window made above, on its own thread.
+        unsafe { DestroyWindow(window)? };
+        assert!(hidden && found);
+        assert!(!is_hidden(window));
+        Ok(())
+    }
+}

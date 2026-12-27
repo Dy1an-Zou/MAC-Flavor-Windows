@@ -1,5 +1,8 @@
 //! Event-driven host recovery, plus three bounded checks after startup.
 use super::App;
+use std::sync::{Arc, OnceLock};
+use muelle_shell::{icons::IconImage, imagery::wallpaper_preview};
+use windows::{System::{DispatcherQueue, DispatcherQueueHandler}, Win32::Foundation::RECT};
 use anyhow::Result;
 use windows::Win32::{
     Graphics::Dwm::DwmFlush,
@@ -17,10 +20,76 @@ impl StartupRecovery {
     }
 }
 
+pub(super) struct GlassFilm {
+    screen: RECT,
+    plate: RECT,
+    data: Arc<OnceLock<Option<IconImage>>>,
+}
+
+impl GlassFilm {
+    fn request(window: isize, screen: RECT, plate: RECT) -> Option<Self> {
+        let queue = DispatcherQueue::GetForCurrentThread().ok()?;
+        let data = Arc::new(OnceLock::new());
+        let weak = Arc::downgrade(&data);
+        std::thread::Builder::new().name("dock-reflection".into()).spawn(move || {
+            // wallpaper_preview owns its own COM apartment. Only pixels
+            // cross threads. A replaced scene cannot receive a stale film.
+            let film = wallpaper_preview(window)
+                .and_then(|image| crate::scene::refraction::render(&image, screen, plate));
+            if let Some(slot) = weak.upgrade() {
+                let _ = slot.set(film);
+                let _ = queue.TryEnqueue(&DispatcherQueueHandler::new(move || {
+                    if weak.upgrade().is_some() {
+                        super::with_app("reflejo del dock", |app| {
+                            app.update_glass_films(false);
+                            Ok(())
+                        });
+                    }
+                    Ok(())
+                }));
+            }
+        }).ok()?;
+        Some(Self { screen, plate, data })
+    }
+}
+
 impl App {
+    /// Keep one texture per visible display geometry. No work on a frame tick.
+    pub(super) fn update_glass_films(&mut self, invalidate: bool) {
+        let stages = self.stage.iter().map(|s| (self.visual, s)).chain(
+            self.dock_mirrors.iter().filter_map(|m| Some((m.visual, m.stage.as_ref()?)))
+        );
+        self.glass_films.retain(|f| !invalidate && stages.clone().any(|(_, s)| s.key.screen == f.screen));
+        for (window, stage) in stages {
+            if !stage.scene.wants_reflection(invalidate) { continue; }
+            let screen = stage.key.screen;
+            let (x, y) = stage.frame.origin;
+            let (w, h) = if stage.frame.edge.is_vertical() {
+                (stage.layout.height, stage.layout.width)
+            } else {
+                (stage.layout.width, stage.layout.height)
+            };
+            let plate = RECT {
+                left: x.round() as i32, top: y.round() as i32,
+                right: (x + w).round() as i32, bottom: (y + h).round() as i32,
+            };
+            self.glass_films.retain(|f| f.screen != screen || f.plate == plate);
+            if let Some(film) = self.glass_films.iter().find(|f| f.screen == screen) {
+                if let Some(Some(image)) = film.data.get()
+                    && let Err(error) = stage.scene.set_reflection(&self.gfx, image)
+                {
+                    muelle_shell::log::line(&format!("Liquid Glass: reflection unavailable ({error:#})"));
+                }
+            } else if let Some(film) = GlassFilm::request(window.0 as isize, screen, plate) {
+                self.glass_films.push(film);
+            }
+        }
+    }
+
     /// A wallpaper change does not change scene keys. Refresh the host samples
     /// in place, preserving magnification, drag state and open previews/panels.
     pub(super) fn refresh_backdrops(&mut self) -> Result<()> {
+        self.update_glass_films(true);
         if let Some(stage) = &self.stage {
             self.gfx
                 .refresh_window_backdrops(self.visual, &stage.scene.root)?;
@@ -42,6 +111,14 @@ impl App {
             card.refresh_backdrops(&self.gfx)?;
         }
         self.refresh_clock_backdrops()?;
+        self.refresh_dock_media_backdrops()?;
+        self.refresh_dock_usage_backdrops()?;
+        self.refresh_dock_monitor_backdrops()?;
+        self.refresh_dock_shelf_backdrops()?;
+        if let Some(notice) = &self.dock_moments.notice {
+            notice.refresh_backdrops(&self.gfx)?;
+        }
+        self.refresh_dock_status_backdrops()?;
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
@@ -52,6 +129,7 @@ impl App {
     /// Windows 11 this toggles `DWMWA_USE_HOSTBACKDROPBRUSH` off and back on so
     /// DWM cannot treat a stale `TRUE` latch as a no-op.
     pub(super) fn reset_backdrops(&mut self) -> Result<()> {
+        self.update_glass_films(true);
         if let Some(stage) = &self.stage {
             self.gfx
                 .reset_window_backdrops(self.visual, &stage.scene.root)?;
@@ -73,6 +151,11 @@ impl App {
             card.refresh_backdrops(&self.gfx)?;
         }
         self.refresh_clock_backdrops()?;
+        self.refresh_dock_media_backdrops()?;
+        self.refresh_dock_usage_backdrops()?;
+        self.refresh_dock_monitor_backdrops()?;
+        self.refresh_dock_shelf_backdrops()?;
+        self.refresh_dock_status_backdrops()?;
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }

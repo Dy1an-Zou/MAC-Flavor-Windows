@@ -19,7 +19,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
-struct Queue(windows::System::DispatcherQueueController);
+pub(super) struct Queue(windows::System::DispatcherQueueController);
 impl Drop for Queue {
     fn drop(&mut self) {
         let _ = self.0.ShutdownQueueAsync();
@@ -28,7 +28,7 @@ impl Drop for Queue {
     }
 }
 
-fn queue() -> Result<Queue> {
+pub(super) fn queue() -> Result<Queue> {
     let controller = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {
             dwSize: size_of::<DispatcherQueueOptions>() as u32,

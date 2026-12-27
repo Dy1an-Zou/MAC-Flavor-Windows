@@ -25,6 +25,7 @@ pub(super) const TEXT: Strings = Strings {
     tile_colors: [
         "White", "Graphite", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink",
     ],
+    volume_mixer: "Volume mixer…",
     sound_output: "Output",
     sound_input: "Input",
     sound_settings: "Sound settings…",
@@ -55,6 +56,8 @@ pub(super) const TEXT: Strings = Strings {
     task_manager: "Task &Manager",
     windows_settings: "&Windows Settings",
     usage_title: "AI quota remaining",
+    usage_session: "Session",
+    usage_weekly: "Weekly",
     usage_refresh: "Refresh",
     claude_permission: "Claude needs permission",
     claude_question: "Claude has a question",

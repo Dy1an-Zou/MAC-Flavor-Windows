@@ -144,6 +144,16 @@ impl Arrange {
             Slot::Empty if !active.iter().any(|v| v.on_bar == to_bar) => order.len(),
             Slot::Empty => return,
         };
+        if from_bar == to_bar {
+            let crossed = if dest > src {
+                &active[src + 1..=dest]
+            } else {
+                &active[dest..src]
+            };
+            if !crossed.iter().any(|other| other.on_bar == to_bar) {
+                return;
+            }
+        }
         if from_bar != to_bar {
             layout.hidden.retain(|n| n != &key);
             layout.pinned.retain(|n| n != &key);
@@ -154,14 +164,16 @@ impl Arrange {
             }
         }
         order.insert(dest, key);
-        // Keep preferences for programs that are currently closed.
-        let missing = layout
-            .order
-            .iter()
-            .filter(|n| !order.contains(n))
-            .cloned()
-            .collect::<Vec<_>>();
-        order.extend(missing);
+        // Leave closed programs beside their next known neighbor. Appending
+        // every absent icon would undo the order when an app starts later.
+        let mut anchor = order.len();
+        for previous in layout.order.iter().rev() {
+            if let Some(index) = order.iter().position(|n| n == previous) {
+                anchor = index;
+            } else {
+                order.insert(anchor, previous.clone());
+            }
+        }
         layout.order = order;
         layout.normalize();
     }
@@ -193,10 +205,20 @@ enum Command {
 struct Signal {
     sender: SyncSender<Command>,
     pending: Arc<AtomicBool>,
+    hidden: Arc<AtomicBool>,
 }
 impl Signal {
+    // This gates background scans only. Already accepted clicks and edits
+    // still go to the worker, even when a game takes the screen in between.
+    fn set_visible(&self, visible: bool) {
+        if self.hidden.swap(!visible, Ordering::AcqRel) && visible {
+            self.refresh();
+        }
+    }
+
     fn refresh(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel)
+        if !self.hidden.load(Ordering::Acquire)
+            && !self.pending.swap(true, Ordering::AcqRel)
             && self.sender.try_send(Command::Refresh).is_err()
         {
             self.pending.store(false, Ordering::Release);
@@ -223,10 +245,10 @@ impl Watch {
         let signal = Signal {
             sender,
             pending: Arc::new(AtomicBool::new(false)),
+            hidden: Arc::new(AtomicBool::new(false)),
         };
         let events = signal.clone();
         let requeue = signal.clone();
-        let pending = signal.pending.clone();
         let failed = Arc::new(AtomicBool::new(false));
         let failure = failed.clone();
         std::thread::Builder::new()
@@ -285,7 +307,9 @@ impl Watch {
                                     Err(_) => break,
                                 }
                             }
-                            pending.store(false, Ordering::Release);
+                            // Pair with the producer's swap. A reveal racing
+                            // a queued refresh must get this scan or a new one.
+                            requeue.pending.swap(false, Ordering::AcqRel);
                         }
                         if stop.load(Ordering::Acquire) {
                             break;
@@ -338,6 +362,14 @@ impl Watch {
                                 layout = next.clone();
                             }
                             _ => {}
+                        }
+                        if matches!(command, Command::Refresh | Command::Preferences(_))
+                            && requeue.hidden.load(Ordering::Acquire)
+                        {
+                            // Explorer may have disappeared while the bar was
+                            // hidden. Reconnect once on reveal, not on a timer.
+                            retry = None;
+                            continue;
                         }
                         let records = registry::records();
                         let owners = registry::owners(&records);
@@ -407,6 +439,9 @@ impl Watch {
     }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+    pub fn set_visible(&self, visible: bool) {
+        self.signal.set_visible(visible);
     }
     pub fn refresh(&self) {
         self.signal.refresh();
@@ -618,6 +653,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidden_tray_coalesces_notifications_without_losing_user_actions() {
+        let (sender, rx) = mpsc::sync_channel(4);
+        let signal = Signal {
+            sender,
+            pending: Default::default(),
+            hidden: Default::default(),
+        };
+        let provider = signal.clone();
+        signal.set_visible(false);
+        for _ in 0..1000 {
+            provider.refresh();
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(signal.sender.try_send(Command::SyncOverflow).is_ok());
+        signal.set_visible(true);
+        assert!(matches!(rx.try_recv(), Ok(Command::SyncOverflow)));
+        // No provider event is guaranteed on return from fullscreen.
+        // The reveal itself must request exactly one fresh scan.
+        assert!(matches!(rx.try_recv(), Ok(Command::Refresh)));
+        signal.set_visible(true);
+        provider.refresh();
+        assert!(rx.try_recv().is_err());
+        // An outstanding scan survives a rapid hide/show pair without duplication.
+        signal.set_visible(false);
+        signal.set_visible(true);
+        assert!(rx.try_recv().is_err());
+        signal.pending.swap(false, Ordering::AcqRel);
+        provider.refresh();
+        assert!(matches!(rx.try_recv(), Ok(Command::Refresh)));
+    }
+
+    #[test]
     fn tray_preferences_keep_large_ids_and_never_promote_an_ambiguous_button() {
         let big = u64::MAX - 1;
         let mark = Arc::new(IconImage {
@@ -734,6 +801,31 @@ mod tests {
                 .map(|id| (id, "App".to_owned(), art.clone(), id % 2 == 1, true))
                 .collect(),
         );
+        // Icons 71 and 72 are not running while another icon is dragged.
+        let mut saved = muelle_config::TrayLayout {
+            order: [0, 1, 71, 72, 2, 3, 4, 5].map(|v| v.to_string()).to_vec(),
+            ..Default::default()
+        };
+        Arrange::Place {
+            id: 5,
+            from_bar: true,
+            to_bar: true,
+            at: Slot::Before(1),
+        }
+        .change(&mut saved, data.all());
+        assert_eq!(
+            saved.order,
+            [0, 5, 1, 71, 72, 2, 3, 4].map(|v| v.to_string())
+        );
+        let mut untouched = muelle_config::TrayLayout::default();
+        Arrange::Place {
+            id: 1,
+            from_bar: true,
+            to_bar: true,
+            at: Slot::Before(3),
+        }
+        .change(&mut untouched, data.all());
+        assert!(untouched.order.is_empty());
         for (id, to_bar, at, expected) in [
             (0, false, Slot::After(4), [1, 2, 3, 4, 0, 5]),
             (5, true, Slot::Before(1), [0, 5, 1, 2, 3, 4]),

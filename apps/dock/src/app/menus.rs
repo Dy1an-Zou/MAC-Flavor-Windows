@@ -75,6 +75,103 @@ pub(super) fn run_outside(outside: Outside) {
             page,
             point: (point.x, point.y),
         }),
+        Outside::InputMenu {
+            gfx,
+            anchor,
+            look,
+            placement,
+        } => {
+            use muelle_shell::keyboard;
+            let context = keyboard::Context::current();
+            let layouts = keyboard::layouts(strings::text().keyboard);
+            const SETTINGS: u32 = u32::MAX;
+            // One "language: mode" choice per IME mode, so the choice says
+            // both what is typed and in which language; other layouts list
+            // their name alone.
+            let current_mode = context.and_then(|context| context.ime_mode());
+            let mut choices = Vec::new();
+            let mut items: Vec<MenuItem> = Vec::new();
+            for layout in &layouts {
+                let name = layout.name.replace('&', "&&");
+                use keyboard::ImeMode;
+                let modes: &[Option<ImeMode>] =
+                    if keyboard::ime_glyph(layout.handle, ImeMode::Katakana) == Some("カ") {
+                        // Japanese: hiragana, katakana, direct.
+                        &[
+                            Some(ImeMode::Native),
+                            Some(ImeMode::Katakana),
+                            Some(ImeMode::Direct),
+                        ]
+                    } else if keyboard::ime_glyph(layout.handle, ImeMode::Direct).is_some() {
+                        &[Some(ImeMode::Native), Some(ImeMode::Direct)]
+                    } else {
+                        &[None]
+                    };
+                for &mode in modes {
+                    let active = context.is_some_and(|context| context.layout == layout.handle);
+                    let (label, checked) = match mode {
+                        Some(mode) => {
+                            // The checked choice shows the exact mode,
+                            // width included ("ｶ", "Ａ").
+                            let current =
+                                current_mode.filter(|current| active && current.choice() == mode);
+                            let glyph = keyboard::ime_glyph(layout.handle, current.unwrap_or(mode))
+                                .unwrap_or("");
+                            (format!("{name}: {glyph}"), current.is_some())
+                        }
+                        None => (name.clone(), active),
+                    };
+                    choices.push((layout.handle, mode));
+                    items.push(MenuItem::Action {
+                        command: choices.len() as u32,
+                        label,
+                        checked,
+                        enabled: context.is_some(),
+                        icon: None,
+                    });
+                }
+            }
+            if !items.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            items.push(MenuItem::action(
+                SETTINGS,
+                strings::text().keyboard_settings,
+            ));
+            let owner = main_window();
+            with_app("abrir selector de teclado", |app| {
+                app.menu_open = true;
+                app.suspend_companion();
+                Ok(())
+            });
+            let chosen = menu::show(&gfx, owner, &items, anchor, look, placement);
+            with_app("cerrar selector de teclado", App::after_menu);
+            if chosen == Some(SETTINGS) {
+                submit(ShellAction::Open {
+                    id: "ms-settings:regionlanguage".into(),
+                });
+            } else if let (Some(context), Some(&(layout, mode))) = (
+                context,
+                chosen
+                    .and_then(|command| command.checked_sub(1))
+                    .and_then(|index| choices.get(index as usize)),
+            ) && let Err(error) = context.choose(layout, mode)
+            {
+                muelle_shell::log::line(&format!("cambiar teclado: {error}"));
+                shell_work::notify_not_started();
+            }
+            menu_bar_refresh();
+        }
+        Outside::StatusMenu {
+            gfx,
+            anchor,
+            look,
+            kind,
+            placement,
+        } => {
+            super::status_menus::show(&gfx, anchor, look, kind, placement);
+            menu_bar_refresh();
+        }
         Outside::IslandMenu {
             gfx,
             anchor,
@@ -127,6 +224,14 @@ pub(super) fn run_outside(outside: Outside) {
                 });
             if started.is_err() {
                 shell_work::notify_end_task_failed();
+            }
+        }
+        Outside::AppMenu(request) => {
+            let (gfx, request) = *request;
+            let next = super::global_menu::show(gfx, request, main_window());
+            with_app("application menu closed", App::close_global);
+            if let Some(next) = next {
+                run_outside(next);
             }
         }
         Outside::SystemMenu(request) => {
@@ -310,11 +415,21 @@ impl App {
     /// with the pointer, while Settings asks for that. Launchpad's own claim
     /// on the key (Settings → Search) comes first; off, the key is Windows'.
     pub(super) fn watch_win_key(&mut self) {
-        if !self.config.start_on_pointer_display || self.config.search.launchpad() {
-            self.win_key = None;
-        } else if self.win_key.is_none() {
-            self.win_key = muelle_shell::winkey::WinKey::watch(self.input, super::START_FROM_KEY);
+        // When Search runs, it owns the translations alongside its existing
+        // Launchpad hotkey. Never translate the same chord in two hooks.
+        let command = self.config.mac_shortcuts && !self.config.search.enabled;
+        let tap = (self.config.start_on_pointer_display && !self.config.search.launchpad())
+            .then_some(super::START_FROM_KEY);
+        if self
+            .win_key
+            .as_ref()
+            .is_some_and(|hook| hook.watches(tap, None) && hook.command_enabled() == command)
+        {
+            return;
         }
+        self.win_key = None;
+        self.win_key =
+            muelle_shell::winkey::WinKey::watch_shortcuts(self.input, tap, None, command, None);
     }
 
     /// Where Start opens for the Windows key: beside the Start icon of the
@@ -474,6 +589,19 @@ impl App {
         })))
     }
 
+    /// Reads the jump list of the app under the pointer ahead of its menu.
+    pub(super) fn aim_jump_list(&self) {
+        let app = self
+            .hovered
+            .and_then(|index| self.entries.get(index))
+            .filter(|entry| entry.role == Role::App && self.config.jump_lists)
+            .and_then(|entry| entry.id.as_deref());
+        match app {
+            Some(id) => self.jump_lists.prepare(id, || self.windows_of(id)),
+            None => self.jump_lists.forget_wanted(),
+        }
+    }
+
     /// The menu of a dock item, the app's prepared End Task and what its jump
     /// list entries open (see `CMD_JUMP`).
     pub(super) fn entry_menu(
@@ -499,7 +627,7 @@ impl App {
             Role::App => {
                 // The app's jump list first, as on the taskbar.
                 let groups = if self.config.jump_lists {
-                    jumplist::for_dock_item(id, windows)
+                    self.jump_lists.get(id, windows)
                 } else {
                     Vec::new()
                 };
@@ -705,6 +833,24 @@ impl App {
         }
         if matches!(&target, MenuTarget::Clock) {
             return self.clock_command(command);
+        }
+        if matches!(&target, MenuTarget::Media) {
+            return self.dock_media_command(command, point);
+        }
+        if let MenuTarget::StatusActions(actions) = &target {
+            return self.dock_status_action(actions, command);
+        }
+        if matches!(&target, MenuTarget::Status) {
+            return self.dock_status_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Monitor) {
+            return self.dock_monitor_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Shelf) {
+            return self.dock_shelf_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Usage) {
+            return self.dock_usage_command(command, point);
         }
         if let MenuTarget::IconColor { id } = target {
             return self.icon_color_command(id, command);
@@ -986,6 +1132,61 @@ mod tests {
                 MenuItem::Separator => "---",
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "Hidden test-owned windows only; synthetic list, no user input or shell actions"]
+    fn native_jump_lists_menu_preserves_actions_and_respects_disable() -> Result<()> {
+        use crate::app::{
+            Entry,
+            visibility::tests::{Fixture, queue},
+        };
+        use muelle_core::layout::ItemKind;
+        use std::{sync::mpsc, time::Duration};
+
+        let _queue = queue()?;
+        let mut fixture = Fixture::new()?;
+        let app = &mut fixture.app;
+        let id = explorer_id();
+        let (read, received) = mpsc::channel();
+        let target = jumplist::Target::Item { id_list: vec![0, 0] };
+        let fake = target.clone();
+        app.jump_lists = crate::jump_lists::JumpLists::new(move |app_id, _| {
+            let _ = read.send(app_id.to_owned());
+            vec![jumplist::Group {
+                section: jumplist::Section::Recent,
+                entries: vec![jumplist::Entry::Item {
+                    label: "A & B".into(),
+                    target: fake.clone(),
+                    icon: None,
+                }],
+            }]
+        });
+        app.entries.push(Entry {
+            kind: ItemKind::Icon,
+            id: Some(id.clone()),
+            role: Role::App,
+            running: false,
+            members: Vec::new(),
+        });
+        app.hovered = Some(0);
+        app.config.jump_lists = true;
+        app.aim_jump_list();
+        assert_eq!(received.recv_timeout(Duration::from_secs(2))?, id);
+        let (items, _, jump) = app.entry_menu(&id, Role::App, &[]);
+        assert_eq!(jump, [target]);
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action { command: CMD_JUMP, label, .. } if label == "A && B"
+        )));
+        app.config.jump_lists = false;
+        let (items, _, jump) = app.entry_menu(&id, Role::App, &[]);
+        assert!(jump.is_empty());
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action { command: CMD_OPEN, .. }
+        )));
+        Ok(())
     }
 
     #[test]

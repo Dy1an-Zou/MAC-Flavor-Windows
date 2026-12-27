@@ -1,7 +1,7 @@
 //! Per-display presentation of the shared roster, never a second window tracker.
 use super::{App, Entry, Role, window_of};
 use muelle_config::DockApps;
-use muelle_core::layout::ItemKind;
+use muelle_core::{layout::ItemKind, roster::Roster};
 use muelle_shell::system;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -123,7 +123,7 @@ impl App {
             .map(|w| w.app_id.as_str())
             .collect();
         let running: HashSet<&str> = self.windows.iter().map(|w| w.app_id.as_str()).collect();
-        filter_entries(entries, self.roster.pinned(), &running, &local, |hwnd| {
+        filter_entries(entries, &self.roster, &running, &local, |hwnd| {
             self.window_on_display(hwnd, Some(screen))
         })
     }
@@ -131,26 +131,27 @@ impl App {
 
 fn filter_entries(
     entries: Vec<Entry>,
-    pinned: &[String],
+    roster: &Roster,
     running: &HashSet<&str>,
     local: &HashSet<&str>,
     window_visible: impl Fn(isize) -> bool,
 ) -> Vec<Entry> {
+    // No visible window anywhere means a tray-only app has no screen. Keep
+    // its dot on all docks until it exits or regains a screen of its own.
+    let running_here =
+        |id: &str| local.contains(id) || (!running.contains(id) && roster.is_running(id));
     let mut result: Vec<Entry> = Vec::with_capacity(entries.len());
     for mut entry in entries {
         if let Some(id) = entry.id.as_deref() {
             match entry.role {
                 Role::App => {
-                    if running.contains(id)
-                        && !local.contains(id)
-                        && !pinned.iter().any(|p| p == id)
-                    {
+                    if running.contains(id) && !local.contains(id) && !roster.is_pinned(id) {
                         continue;
                     }
-                    entry.running = local.contains(id);
+                    entry.running = running_here(id);
                 }
                 Role::Group => {
-                    entry.running = entry.members.iter().any(|id| local.contains(id.as_str()));
+                    entry.running = entry.members.iter().any(|id| running_here(id));
                 }
                 Role::Window if window_of(id).is_some_and(|hwnd| !window_visible(hwnd)) => continue,
                 _ => {}

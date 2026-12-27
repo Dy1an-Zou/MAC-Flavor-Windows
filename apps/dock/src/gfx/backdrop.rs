@@ -2,9 +2,12 @@
 
 use anyhow::Result;
 use windows::{
-    UI::Composition::{CompositionBackdropBrush, ContainerVisual, SpriteVisual},
+    UI::Composition::{
+        CompositionBackdropBrush, CompositionEffectBrush, CompositionMaskBrush, ContainerVisual,
+        SpriteVisual,
+    },
     Win32::Foundation::HWND,
-    core::Interface,
+    core::{Interface, h},
 };
 
 use super::Gfx;
@@ -46,10 +49,22 @@ impl Gfx {
         let mut refreshed = 0;
         if let Ok(sprite) = root.cast::<SpriteVisual>()
             && let Ok(brush) = sprite.Brush()
-            && brush.cast::<CompositionBackdropBrush>().is_ok()
         {
-            sprite.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
-            refreshed += 1;
+            if brush.cast::<CompositionBackdropBrush>().is_ok() {
+                sprite.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
+                refreshed += 1;
+            } else if let Ok(mask) = brush.cast::<CompositionMaskBrush>()
+                && let Ok(source) = mask.Source()
+                && let Ok(color) = source.cast::<CompositionEffectBrush>()
+                && let Ok(input) = color.GetSourceParameter(h!("LensBackdrop"))
+                && input.cast::<CompositionBackdropBrush>().is_ok()
+            {
+                color.SetSourceParameter(
+                    h!("LensBackdrop"),
+                    &self.compositor.CreateHostBackdropBrush()?,
+                )?;
+                refreshed += 1;
+            }
         }
         for child in root.Children()? {
             if let Ok(container) = child.cast::<ContainerVisual>() {

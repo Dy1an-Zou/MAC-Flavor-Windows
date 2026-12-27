@@ -89,6 +89,7 @@ fn dispatch(handle: isize) -> anyhow::Result<()> {
     let signal = Signal {
         sender,
         pending: Default::default(),
+        hidden: Default::default(),
     };
     let client = Client::new(signal.clone())?;
     let element = unsafe { client.automation.ElementFromHandle(HWND(handle as _))? };

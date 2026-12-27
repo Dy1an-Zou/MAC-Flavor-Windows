@@ -35,6 +35,34 @@ pub(super) struct Member {
     pub activity: &'static str,
 }
 impl Member {
+    pub fn independent(&self) -> bool {
+        self.path
+            .strip_prefix("/task/")
+            .is_some_and(|id| id == self.id)
+    }
+    pub fn short_name(&self) -> &str {
+        if !self.independent() {
+            return &self.name;
+        }
+        let name = self
+            .name
+            .rsplit_once('｜')
+            .map_or(self.name.as_str(), |(_, tail)| tail.trim());
+        if name.is_empty() { &self.name } else { name }
+    }
+    // Agent paths are local to their controller. Rebase nested paths on
+    // independent tasks so a second "/root/review" cannot shadow the first.
+    pub fn local_path(&self, path: &str) -> Option<String> {
+        if path.len() > 192 || !(path == "/root" || path.starts_with("/root/")) {
+            return None;
+        }
+        if let Some(t) = self.path.strip_prefix("/task/") {
+            let id = t.split('/').next()?;
+            Some(format!("/task/{id}{}", &path[5..]))
+        } else {
+            Some(path.to_owned())
+        }
+    }
     pub fn from_row(row: &Thread, queen: bool) -> Self {
         Self {
             id: row.id.clone(),
@@ -117,6 +145,8 @@ pub(super) fn label(name: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Assign,
+    Guide,
+    Report,
     Message,
     Deliver,
     Return,
@@ -126,6 +156,8 @@ impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Self::Assign => "派工",
+            Self::Guide => "指示",
+            Self::Report => "回报",
             Self::Message => "消息",
             Self::Deliver => "交付",
             Self::Return => "完成",
@@ -182,7 +214,7 @@ impl Snapshot {
         self.members
             .iter()
             .find(|m| m.path == path)
-            .map_or("工蜂", |m| m.name.as_str())
+            .map_or("工蜂", Member::short_name)
     }
     pub fn reconcile(&mut self, selection: &mut Selection) {
         let Some(root) = self.members.first().map(|m| m.id.clone()) else {

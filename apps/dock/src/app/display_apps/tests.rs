@@ -1,6 +1,5 @@
 use super::*;
 use crate::app::visibility::tests::{Fixture, queue};
-use muelle_core::roster::Roster;
 use muelle_shell::tracker::TrackedWindow;
 
 fn screen(x: i32) -> RECT {
@@ -48,7 +47,7 @@ fn per_display_filter_preserves_pins_groups_recents_and_clean_separators() {
     ];
     let result = filter_entries(
         entries,
-        &["pin".into(), "group".into()],
+        &Roster::new(vec!["pin".into(), "group".into()], vec![]),
         &HashSet::from(["pin", "local", "remote"]),
         &HashSet::from(["local"]),
         |_| false,
@@ -69,6 +68,35 @@ fn per_display_filter_preserves_pins_groups_recents_and_clean_separators() {
             .count(),
         1
     );
+}
+
+#[test]
+fn tray_only_app_and_group_keep_their_dots_until_exit_or_a_window_returns() {
+    let mut roster = Roster::new(vec!["wechat".into()], vec![]);
+    let mut group = app("group", true);
+    group.role = Role::Group;
+    group.members = vec!["steam".into(), "remote".into()];
+    let entries = vec![app("wechat", true), group, app("recent", false)];
+    let dots = |roster: &Roster, all: &[&str], local: &[&str]| {
+        filter_entries(
+            entries.clone(),
+            roster,
+            &all.iter().copied().collect(),
+            &local.iter().copied().collect(),
+            |_| false,
+        )
+        .iter()
+        .map(|entry| entry.running)
+        .collect::<Vec<_>>()
+    };
+    roster.sync_with_tray(["remote"], &["wechat", "steam"], |_| true);
+    assert_eq!(dots(&roster, &["remote"], &[]), [true, true, false]);
+    let visible = ["steam", "wechat", "remote"];
+    roster.sync(visible);
+    assert_eq!(dots(&roster, &visible, &[]), [false, false, false]);
+    assert_eq!(dots(&roster, &visible, &["wechat"]), [true, false, false]);
+    roster.sync(["remote"]);
+    assert_eq!(dots(&roster, &["remote"], &[]), [false, false, false]);
 }
 
 #[test]
@@ -102,11 +130,22 @@ fn display_scopes_use_distinct_entry_lists_and_do_not_filter_the_shared_tracker(
             minimized: false,
         },
     ];
-    app.roster
-        .sync(app.windows.iter().map(|w| w.app_id.as_str()));
+    // A minimized window still counts even when the same app has a hidden
+    // window. An app with only a tray window belongs on neither display.
+    app.roster.sync(["left", "right", "tray", "pin"]);
+    assert!(app.roster.sync_with_tray(
+        app.windows.iter().map(|w| w.app_id.as_str()),
+        &["tray", "right"],
+        |_| true,
+    ));
+    assert!(app.roster.recent().is_empty());
     app.minimized = vec![2];
     app.display_apps.screens = HashMap::from([(1, screen(-1920)), (2, screen(0)), (3, screen(0))]);
     let ids = |entries: Vec<Entry>| entries.into_iter().filter_map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(app.current_entries()),
+        ["pin", "left", "right", &super::super::window_id(2)]
+    );
     assert_eq!(ids(app.entries_on_display(screen(-1920))), ["pin", "left"]);
     assert_eq!(
         ids(app.entries_on_display(screen(0))),
@@ -145,6 +184,16 @@ fn display_scopes_use_distinct_entry_lists_and_do_not_filter_the_shared_tracker(
     app.display_apps.screens.insert(4, screen(0));
     assert_eq!(app.windows_of_on("right", Some(screen(-1920))), [2]);
     assert_eq!(app.windows_of_on("right", Some(screen(0))), [4]);
+    // Simulate the pin hiding in the tray, with its running state retained.
+    app.windows.retain(|window| window.app_id != "pin");
+    for display in [screen(-1920), screen(0)] {
+        assert!(app.entries_on_display(display)[0].running);
+    }
+    app.roster
+        .sync(app.windows.iter().map(|window| window.app_id.as_str()));
+    for display in [screen(-1920), screen(0)] {
+        assert!(!app.entries_on_display(display)[0].running);
+    }
     // Disabled mode does not even enqueue native monitor reads.
     app.config.dock_apps = DockApps::All;
     assert_eq!(app.windows_of_on("right", Some(screen(-1920))), [2, 4]);

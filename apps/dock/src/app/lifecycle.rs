@@ -67,7 +67,7 @@ use super::{
     events::{on_win_event, wndproc},
     feedback::query_bin_in_background,
     millis,
-    preferences::{load_config, roster_from, save_settings},
+    preferences::{load_config, roster_from},
     with_app, with_app_then,
 };
 
@@ -325,6 +325,9 @@ pub fn run() -> Result<()> {
             })
             .map(|monitor| monitor.screen);
         let mut app = App {
+            banner: None,
+            app_menus: None,
+            menu_probe: None,
             visual,
             owns_visual: true,
             input,
@@ -357,6 +360,7 @@ pub fn run() -> Result<()> {
             attention: Attention::default(),
             attention_enabled: status::taskbar_badges_enabled(),
             app_badges: None,
+            quiet: None,
             badge_counts: HashMap::new(),
             assets: HashMap::new(),
             assets_for: None,
@@ -400,11 +404,13 @@ pub fn run() -> Result<()> {
             started: false,
             stage: None,
             backdrop_startup: super::backdrops::StartupRecovery::default(),
+            glass_films: Vec::new(),
             recent_dedup: super::recent_dedup::RecentDedup::default(),
             hovering: false,
             hovered: None,
             preview_candidate: None,
             preview: None,
+            jump_lists: crate::jump_lists::JumpLists::default(),
             group_view: None,
             group_was_open: None,
             folder_stack: None,
@@ -417,6 +423,13 @@ pub fn run() -> Result<()> {
             companion: super::companion::State::default(),
             weather: super::weather::State::default(),
             clock: super::clock::State::default(),
+            dock_media: super::dock_media::State::default(),
+            dock_usage: super::dock_usage::State::default(),
+            dock_shelf: super::dock_shelf::State::default(),
+            dock_moments: super::dock_moments::State::default(),
+            popup_screen: None,
+            dock_monitor: super::dock_monitor::State::default(),
+            dock_status: super::dock_status::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,
@@ -437,16 +450,6 @@ pub fn run() -> Result<()> {
         let _ = SetConsoleCtrlHandler(None, false);
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
-        // Apps uninstalled while Muelle was closed leave the dock.
-        muelle_shell::log::line("inicio: aplicaciones y anclajes");
-        if app.prune_missing_apps() {
-            save_settings(&app.roster, &app.config);
-        }
-        // Pins and unpins made on the Windows taskbar while Muelle was closed.
-        // Already pruned just above: resolving every pin again is slow at sign-in.
-        if let Err(error) = app.apply_taskbar_pins(false) {
-            eprintln!("MAC-Flavor Windows: apps fijadas de la barra de Windows: {error:#}");
-        }
         muelle_shell::log::line("inicio: composición inicial del Dock");
         app.sync().context("inicio: componer el Dock")?;
         // `sync` recomposes only when the list changes; run it unconditionally at startup.
@@ -474,7 +477,8 @@ pub fn run() -> Result<()> {
         RegisterShellHookWindow(input)
             .ok()
             .context("inicio: registrar eventos del shell")?;
-        // Delivered through this thread's message loop; no code runs in other processes.
+        // The only minimize observer. Keep the callback in the dock, including
+        // with Genie enabled. Never load animation code into another process.
         let minimize_hook = SetWinEventHook(
             EVENT_SYSTEM_MINIMIZESTART,
             EVENT_SYSTEM_MINIMIZEEND,
@@ -485,6 +489,11 @@ pub fn run() -> Result<()> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         MINIMIZE_HOOK.store(minimize_hook.0 as isize, Ordering::Relaxed);
+        muelle_shell::log::line(if minimize_hook.0.is_null() {
+            "genie: observer unavailable, using Windows transitions"
+        } else {
+            "genie: out-of-context observer ready"
+        });
         // Switching virtual desktops hides (cloaks) the windows of the one
         // left and shows those of the one entered, and no shell hook says so.
         let cloak_hook = SetWinEventHook(
@@ -555,7 +564,13 @@ pub fn run() -> Result<()> {
         // The day's greeting, or a new version's celebration; and again
         // after an unlock (see `on_session_change`).
         app.arm_welcome();
+        // Pins and unpins made on the Windows taskbar, and apps uninstalled,
+        // while Muelle was closed.
+        app.read_pins();
         let _ = WTSRegisterSessionNotification(input, NOTIFY_FOR_THIS_SESSION);
+        // No changes to other windows until observer registration and
+        // fallible startup work have both completed.
+        app.calm_windows();
         APP.set(Some(app));
     }
 
@@ -583,15 +598,19 @@ pub fn run() -> Result<()> {
             &MOVESIZE_HOOK,
             &SHOW_HOOK,
         ] {
-            let _ = UnhookWinEvent(HWINEVENTHOOK(hook.load(Ordering::Relaxed) as *mut _));
+            let id = hook.swap(0, Ordering::Relaxed);
+            if id != 0 {
+                let _ = UnhookWinEvent(HWINEVENTHOOK(id as *mut _));
+            }
         }
     }
-    // Out of the other programs before the dock is gone.
-    crate::minimize_hook::set_enabled(false);
     // Start opened on another display goes back where Windows keeps it.
     muelle_shell::launcher::restore_start_menu();
     let taking_over = APP.with_borrow_mut(|app| {
         app.as_mut().and_then(|app| {
+            if let Some(mut banner) = app.banner.take() {
+                banner.restore();
+            }
             app.restore_transitions();
             if app.owns_visual {
                 let _ = app.target.SetRoot(None);
@@ -715,7 +734,7 @@ impl App {
             unsafe { SetTimer(Some(self.input), SYNC_TIMER, SYNC_DELAY_MS, None) };
         }
         let dt = now.duration_since(self.last_frame).as_secs_f32();
-        self.amount.step(dt);
+        super::advance_hover(&mut self.amount, dt);
         self.slide.step(dt);
         self.step_dock_mirrors(dt);
         self.last_frame = now;

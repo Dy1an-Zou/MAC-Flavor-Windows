@@ -205,7 +205,7 @@ fn command_line(process: HANDLE) -> Option<String> {
     None
 }
 
-fn system_directory() -> Option<String> {
+pub(crate) fn system_directory() -> Option<String> {
     let mut buffer = [0u16; 260];
     // SAFETY: Writes into the buffer, returning the length written.
     let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;

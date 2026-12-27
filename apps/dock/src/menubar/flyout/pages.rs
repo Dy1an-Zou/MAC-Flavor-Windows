@@ -18,7 +18,7 @@ impl Flyout {
         let mut f = Frame::new(
             width,
             look.language == muelle_config::Language::Zh,
-            Palette::new(look.light, self.high_contrast),
+            Palette::for_menu(look, self.high_contrast),
         );
         let back = !self.stack.is_empty();
         let tool = Some((REFRESH, Cmd::Refresh));
@@ -569,6 +569,35 @@ impl Flyout {
         }
         if let Some(a) = self.bus.data.audio.as_ref() {
             f.divider();
+            let g = if self.mixer { '\u{e70d}' } else { '\u{e76c}' };
+            f.row(
+                g,
+                f.t("应用音量", "Application mixer"),
+                if self.mixer {
+                    f.t("点图标静音", "Click to mute")
+                } else {
+                    ""
+                },
+                Some(Cmd::Mixer),
+                false,
+            );
+            if self.mixer {
+                match &a.sessions {
+                    Some(rows) if rows.is_empty() => {
+                        f.hint(f.t("暂无活动音频会话", "No active audio sessions"))
+                    }
+                    Some(rows) => {
+                        self.app_faders(f, rows);
+                    }
+                    None if self.bus.loading(Source::Audio) => self.placeholder(f, Source::Audio),
+                    None => f.more(
+                        '\u{e9e9}',
+                        f.t("打开系统音量合成器…", "Open system mixer…"),
+                        Cmd::Open("ms-settings:apps-volume"),
+                    ),
+                }
+            }
+            f.divider();
             f.section(f.t("输出", crate::strings::text().sound_output));
             for d in &a.outputs {
                 let symbol = if d.name.to_ascii_lowercase().contains("head")
@@ -595,50 +624,6 @@ impl Flyout {
             }
             f.divider();
             self.inputs(f, a);
-            f.divider();
-            let g = if self.mixer { '\u{e70d}' } else { '\u{e76c}' };
-            f.row(
-                g,
-                f.t("应用音量", "Application mixer"),
-                "",
-                Some(Cmd::Mixer),
-                false,
-            );
-            if self.mixer {
-                match &a.sessions {
-                    Some(rows) if rows.is_empty() => {
-                        f.hint(f.t("暂无活动音频会话", "No active audio sessions"))
-                    }
-                    Some(rows) => {
-                        for s in rows {
-                            let name = if s.name.is_empty() {
-                                f.t("系统声音", "System sounds")
-                            } else {
-                                &s.name
-                            };
-                            f.section(name);
-                            let key = Slider::Session(s.id.clone());
-                            let v = self.preview(&key, s.level.percent);
-                            f.slider(
-                                key,
-                                v,
-                                s.level.muted,
-                                speaker(v, s.level.muted),
-                                Some(Cmd::Change(Change::Audio(audio::Change::SessionMute(
-                                    s.id.clone(),
-                                    !s.level.muted,
-                                )))),
-                            );
-                        }
-                    }
-                    None if self.bus.loading(Source::Audio) => self.placeholder(f, Source::Audio),
-                    None => f.more(
-                        '\u{e9e9}',
-                        f.t("打开系统音量合成器…", "Open system mixer…"),
-                        Cmd::Open("ms-settings:apps-volume"),
-                    ),
-                }
-            }
         } else {
             self.placeholder(f, Source::Audio);
         }
@@ -646,6 +631,67 @@ impl Flyout {
             f.t("声音设置…", crate::strings::text().sound_settings),
             "ms-settings:sound",
         );
+    }
+    // Carry the upstream five-column mixer into the existing Sound flyout.
+    // Wrap extra apps instead of dropping them on machines with many sessions.
+    fn app_faders(&self, f: &mut Frame, sessions: &[audio::Session]) {
+        let p = f.palette;
+        let columns = (((f.w - 24.) / 58.).floor() as usize).clamp(1, 5);
+        for row in sessions.chunks(columns) {
+            let pitch = ((f.w - 24.) / row.len() as f32).min(92.);
+            let start = (f.w - pitch * row.len() as f32) / 2.;
+            f.fill(Rect::new(12., f.y, f.w - 24., 180.), 13., p.tile);
+            for (i, app) in row.iter().enumerate() {
+                let x = start + (i as f32 + 0.5) * pitch;
+                let level = self.preview(&Slider::Session(app.ids.clone()), app.level.percent);
+                let muted = app.level.muted && level == app.level.percent;
+                let name = if app.name.is_empty() {
+                    f.t("系统声音", "System")
+                } else {
+                    &app.name
+                };
+                let color = if muted || level == 0 { p.quiet } else { p.fg };
+                let button = Rect::new(x - 21., f.y + 2., 42., 32.);
+                f.hit(
+                    button,
+                    Cmd::Change(Change::Audio(audio::Change::SessionMute(
+                        app.ids.clone(),
+                        !app.level.muted,
+                    ))),
+                    8.,
+                );
+                if let Some(icon) = &app.icon {
+                    f.image(Rect::new(x - 11., f.y + 7., 22., 22.), icon.clone());
+                } else {
+                    f.icon(button, speaker(level, muted || level == 0), 17, color);
+                }
+                if app.icon.is_some() && (muted || level == 0) {
+                    let badge = Rect::new(x + 4., f.y + 17., 16., 16.);
+                    f.fill(badge, 8., p.base);
+                    f.icon(badge, speaker(0, true), 10, p.fg);
+                } else if app.active && level > 0 && !muted {
+                    f.fill(Rect::new(x + 12., f.y + 23., 5., 5.), 2.5, p.on);
+                }
+                let label = Rect::new(x - pitch / 2. + 2., f.y + 31., pitch - 4., 17.);
+                f.label(label, name, Font::regular(11).center(), color);
+                f.fader(&app.ids, x, level, muted);
+                let text = if muted {
+                    f.t("静音", "Muted").to_owned()
+                } else {
+                    format!("{level}%")
+                };
+                f.label(
+                    Rect {
+                        y: f.y + 155.,
+                        ..label
+                    },
+                    text,
+                    Font::regular(12).center(),
+                    color,
+                );
+            }
+            f.y += 185.;
+        }
     }
     fn route(&self, flow: Flow, device: &muelle_shell::audio_devices::Device) -> Option<Cmd> {
         (!device.default && !self.bus.busy(Source::Audio)).then(|| {

@@ -17,9 +17,7 @@ use windows::Win32::{
 
 use super::{
     App, DRAG_POLL_MS, DRAG_TIMER, Entry, HIDE_DELAY_MS, HIDE_TIMER, LEAVE_HALO, LEAVE_RECHECK_MS,
-    LEAVE_TIMER, Outside, Press, Role,
-    preferences::{explorer_id, save_settings},
-    window_of,
+    LEAVE_TIMER, Outside, Press, Role, preferences::explorer_id, window_of,
 };
 
 pub(crate) fn primary_button_down() -> bool {
@@ -48,6 +46,12 @@ pub(super) fn group_is_foreground(windows: &[isize], foreground: isize) -> bool 
         windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
             && !windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool()
     }
+}
+
+/// The first section is a launcher. A normal click on its already
+/// foreground app must not minimize it, cycle it or pop up a picker.
+fn keep_active_pin(pins: &[String], id: &str, foreground: bool) -> bool {
+    foreground && pins.iter().any(|pin| pin == id)
 }
 
 /// The window a click on the app in front brings forward instead of
@@ -103,8 +107,7 @@ impl App {
         let (along, across) = stage.to_dock(point);
         // The fixed cards occupy the same Dock input bounds, but must never
         // start icon magnification when Windows routes a move here.
-        let cards = [stage.weather_place, stage.clock_place];
-        let over_weather = cards.into_iter().flatten().any(|p| {
+        let over_weather = stage.places.all().any(|p| {
             let start = stage
                 .to_dock(POINT {
                     x: p.bounds.left,
@@ -144,6 +147,7 @@ impl App {
         self.track_leave()?;
         self.render()?;
         self.aim_preview();
+        self.aim_jump_list();
         Ok(())
     }
 
@@ -229,6 +233,7 @@ impl App {
         if !self.hovering || self.drag.is_some() || self.drag_over || self.menu_open {
             return Ok(());
         }
+        self.jump_lists.forget_wanted();
         self.hovering = false;
         self.cancel_preview_dwell();
         if self.preview.is_none() {
@@ -314,8 +319,8 @@ impl App {
     pub(super) fn activate_for_pointer(&self) -> bool {
         let front = tracker::foreground_window();
         // Ordinary app clicks stay non-activating so clicking the active app
-        // still minimizes it. Shell flyouts are not tracked application
-        // windows: accepting this real click deactivates them before launch.
+        // can distinguish active pinned apps from the running section.
+        // Accepting clicks on untracked shell flyouts closes them before launch.
         self.stage.is_some()
             && front != 0
             && front != self.input.0 as isize
@@ -341,8 +346,8 @@ impl App {
 
     /// On icon click, launches a closed app or brings its window to the
     /// foreground, or shows its windows to pick from when it has several.
-    /// Clicking the app that is already in front minimizes it, as the Windows
-    /// taskbar does; the next click brings it back.
+    /// A foreground pin stays put. Only running-section entries retain
+    /// the original minimize / cycle behavior.
     pub(super) fn on_click(&mut self, pressed_id: &str) -> Result<Option<Outside>> {
         let group_was_open = self.group_was_open.take();
         let folder_was_open = self.folder_stack_was_open.take();
@@ -420,14 +425,15 @@ impl App {
                 Outside::Open(id)
             });
         }
+        let foreground = group_is_foreground(&windows, tracker::foreground_window());
+        if keep_active_pin(self.roster.pinned(), &id, foreground) {
+            return None;
+        }
         if windows.is_empty() && !app_exists(&id) {
             // Uninstalled while the dock was running: it leaves the dock
             // instead of failing to open.
-            if self.prune_missing_apps() {
-                save_settings(&self.roster, &self.config);
-                if let Err(error) = self.refresh() {
-                    muelle_shell::log::line(&format!("app desinstalada: {error:#}"));
-                }
+            if let Err(error) = self.forget_missing_app(id) {
+                muelle_shell::log::line(&format!("app desinstalada: {error:#}"));
             }
             None
         } else if windows.is_empty() {
@@ -447,7 +453,7 @@ impl App {
             // Ignore rapid repeated clicks while this window's genie flight is
             // still in motion so it does not abort mid-air and flash.
             None
-        } else if group_is_foreground(&windows, tracker::foreground_window()) {
+        } else if foreground {
             match cycle_target(&windows, self.config.click_shows_windows) {
                 // Windows are ordered front to back, so raising the one at the
                 // back walks through all of them, one click at a time.
@@ -474,6 +480,16 @@ mod activation_tests {
         },
         core::w,
     };
+
+    #[test]
+    fn only_foreground_pins_ignore_an_ordinary_click() {
+        let pins = vec!["explorer".to_owned(), "browser".to_owned()];
+        assert!(super::keep_active_pin(&pins, "browser", true));
+        assert!(super::keep_active_pin(&pins, "explorer", true));
+        assert!(!super::keep_active_pin(&pins, "browser", false));
+        assert!(!super::keep_active_pin(&pins, "running-unpinned", true));
+        assert!(!super::keep_active_pin(&[], "browser", true));
+    }
 
     #[test]
     fn clicks_on_the_app_in_front_cycle_its_windows_only_without_the_picker() {

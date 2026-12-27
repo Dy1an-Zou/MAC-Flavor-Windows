@@ -2,6 +2,8 @@
 //! the tiny scene and an open board change when the worker publishes.
 mod art;
 mod director;
+mod life;
+mod links;
 mod model;
 mod panel;
 mod stage;
@@ -20,6 +22,7 @@ use crate::gfx::Gfx;
 use anyhow::Result;
 use art::Art;
 use director::Director;
+use life::Life;
 use model::Snapshot;
 use muelle_shell::system;
 use panel::{Board, Hit};
@@ -30,6 +33,7 @@ use windows::{UI::Composition::VisualCollection, Win32::Foundation::HWND};
 use windows_numerics::{Vector2, Vector3};
 
 pub(super) const HEIGHT: f32 = panel::HEIGHT;
+pub(super) const ROOM_TIMER: usize = 0x4849;
 #[derive(Default)]
 pub(super) struct Hive {
     feed: Option<Feed>,
@@ -39,12 +43,20 @@ pub(super) struct Hive {
     stage: Option<Stage>,
     director: Director,
     board: Option<Board>,
+    room: Life,
     opened: Option<Open>,
     motion: bool,
     last_wake: i64,
     logged: bool,
 }
 impl Hive {
+    fn unmount(&mut self) {
+        if let Some(mut board) = self.board.take() {
+            board.suspend();
+            self.room = std::mem::take(&mut board.life);
+        }
+        self.opened = None;
+    }
     pub(super) fn share(&mut self, primary: &Self) {
         self.feed.clone_from(&primary.feed);
     }
@@ -66,6 +78,9 @@ impl Hive {
         }
         if let Some(stage) = &self.stage {
             let _ = stage.root.SetIsVisible(shown);
+        }
+        if let Some(board) = &mut self.board {
+            board.schedule(self.visible.is_some(), self.motion);
         }
     }
     fn sync(&mut self, gfx: &Gfx, s: Arc<Snapshot>, force: bool) -> Result<()> {
@@ -94,7 +109,12 @@ impl Hive {
             feed.wake_at(deadline);
         }
         if let Some(board) = &mut self.board {
-            board.update(gfx, art, s, force, now / 1000)?
+            if let Some(feed) = &self.feed {
+                let (prefs, failed) = feed.preferences();
+                board.refresh_prefs(prefs, failed);
+            }
+            board.update(gfx, art, s, force, now / 1000)?;
+            board.schedule(self.visible.is_some(), self.motion);
         }
         Ok(())
     }
@@ -140,7 +160,12 @@ impl MenuBar {
     }
 
     pub(super) fn hive_pinned(&self) -> bool {
-        self.panel == Some(Island::Hive) && self.hive.board.as_ref().is_some_and(|p| p.pinned)
+        self.panel == Some(Island::Hive)
+            && self
+                .hive
+                .board
+                .as_ref()
+                .is_some_and(|p| p.pinned || p.life.dragging())
     }
 
     pub(super) fn draw_hive(
@@ -155,8 +180,7 @@ impl MenuBar {
         let h = &mut self.hive;
         h.span = Span::default();
         if look.panel != Some(Island::Hive) {
-            h.board = None;
-            h.opened = None
+            h.unmount();
         }
         let Some(feed) = h.feed.clone() else {
             h.visible = None;
@@ -166,6 +190,7 @@ impl MenuBar {
         let pill_height = px(23.).min(height - px(2.));
         if pill_height <= 0. {
             h.visible = None;
+            h.unmount();
             return Ok(());
         }
         let pill_width = (pill_height * 140. / 23.).round();
@@ -173,8 +198,7 @@ impl MenuBar {
         let Some(span) = placement(room, used, pill_width, px(6.)) else {
             h.stage = None;
             h.visible = None;
-            h.opened = None;
-            h.board = None;
+            h.unmount();
             return Ok(());
         };
         h.span = span;
@@ -193,7 +217,16 @@ impl MenuBar {
                 pill_height,
             )?;
         }
-        h.motion = look.widgets.layout.animations && system::animations_enabled();
+        let motion = look.widgets.layout.animations && system::animations_enabled();
+        let stopped = h.motion && !motion;
+        h.motion = motion;
+        if stopped {
+            if let Some(board) = &mut h.board {
+                board.life.settle();
+            } else {
+                h.room.settle();
+            }
+        }
         self.island_hits.push(IslandHit {
             bounds: (span.left, 0., span.right, height),
             action: IslandAction::Toggle(Island::Hive),
@@ -205,6 +238,7 @@ impl MenuBar {
         }
         let available = look.panel_height();
         if available < 140. {
+            h.unmount();
             return Ok(());
         }
         let scale = look
@@ -238,7 +272,17 @@ impl MenuBar {
             h.opened = Some(feed.open())
         }
         if h.board.is_none() {
-            h.board = Some(Board::new(gfx)?)
+            let (prefs, failed) = feed.preferences();
+            h.room.prefs = prefs;
+            h.board = Some(Board::new(
+                gfx,
+                h.art
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing hive art"))?,
+                self.hwnd,
+                std::mem::take(&mut h.room),
+                failed,
+            )?)
         }
         let mut changed = false;
         if let Some(board) = &mut h.board {
@@ -257,6 +301,7 @@ impl MenuBar {
             gfx,
             state,
             changed
+                || stopped
                 || h.board
                     .as_ref()
                     .is_some_and(|b| b.snapshot.members.is_empty()),
@@ -323,9 +368,68 @@ impl MenuBar {
                 .hive
                 .director
                 .replay(chrono::Utc::now().timestamp_millis(), done),
-            Hit::Tasks | Hit::Log | Hit::Back | Hit::Page(_) | Hit::Pin => {}
+            Hit::Tasks
+            | Hit::Log
+            | Hit::Back
+            | Hit::Page(_)
+            | Hit::Pin
+            | Hit::Living
+            | Hit::Bees
+            | Hit::Room(_)
+            | Hit::History(_)
+            | Hit::Scrub(_)
+            | Hit::Play
+            | Hit::Speed => {}
         }
-        board.navigate(hit);
+        let previous = board.life.prefs;
+        board.navigate(hit, self.hive.motion);
+        if board.life.prefs != previous || matches!(hit, Hit::Room(life::Act::Finish(true))) {
+            feed.save_room(board.life.prefs);
+        }
         self.hive.sync(gfx, s, true)
+    }
+
+    pub fn hive_tick(&mut self, gfx: &Gfx, hwnd: HWND) -> Result<()> {
+        let bar = if self.hwnd == hwnd {
+            self
+        } else if let Some(mirror) = self.mirrors.iter_mut().find(|b| b.hwnd == hwnd) {
+            mirror
+        } else {
+            return Ok(());
+        };
+        if bar.panel != Some(Island::Hive) {
+            return Ok(());
+        }
+        let h = &mut bar.hive;
+        if let (Some(board), Some(art)) = (&mut h.board, &h.art) {
+            board.tick(gfx, art)?;
+            board.schedule(h.visible.is_some(), h.motion);
+        }
+        Ok(())
+    }
+
+    pub fn press_hive(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        if self.panel != Some(Island::Hive) {
+            return Ok(false);
+        }
+        let h = &mut self.hive;
+        let (Some(board), Some(art)) = (&mut h.board, &h.art) else {
+            return Ok(false);
+        };
+        board.press(gfx, art, x, y)
+    }
+    pub(super) fn drag_hive(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        let h = &mut self.hive;
+        let (Some(board), Some(art)) = (&mut h.board, &h.art) else {
+            return Ok(false);
+        };
+        board.drag(gfx, art, x, y)
+    }
+    pub fn release_hive(&mut self, gfx: &Gfx, p: Option<(f32, f32)>) -> Result<bool> {
+        let h = &mut self.hive;
+        let (Some(board), Some(art)) = (&mut h.board, &h.art) else {
+            return Ok(false);
+        };
+        board.release(gfx, art, p)
     }
 }

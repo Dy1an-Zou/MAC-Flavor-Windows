@@ -13,9 +13,6 @@
     "externalBin": [
       "binaries/mac-flavor-windows"
     ],
-    "resources": {
-      "binaries/mac_flavor_windows_hook.dll": "mac_flavor_windows_hook.dll"
-    },
     "windows": {
       "nsis": {
         "template": "installer/installer.nsi",

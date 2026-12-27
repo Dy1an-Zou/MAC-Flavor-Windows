@@ -10,6 +10,9 @@ mod material_tests;
 #[path = "scene/download.rs"]
 mod download;
 
+mod lens;
+pub(crate) mod refraction;
+
 use std::{cell::Cell, rc::Rc};
 
 use anyhow::Result;
@@ -232,8 +235,8 @@ impl Theme {
         }
     }
 
-    /// The menu bar: the same material, a little denser so that the clock
-    /// and the status items stay readable over any wallpaper.
+    /// A liquid bar lies flush against the desktop. Its labels get local
+    /// contrast protection in the renderer instead of a full-width lens.
     pub(crate) fn for_bar(look: Look) -> Self {
         let pick = |clear: Color, solid: Color| {
             if look.glass.is_translucent() {
@@ -249,12 +252,13 @@ impl Theme {
             (Material::Frosted, false) => pick(rgba(28, 32, 40, 184), rgba(38, 42, 50, 255)),
             (Material::Clear, _) => pick(rgba(0, 0, 0, 38), rgba(30, 32, 38, 255)),
             (Material::LiquidGlass, true) => {
-                pick(rgba(246, 250, 255, 102), rgba(236, 240, 246, 255))
+                pick(rgba(248, 250, 255, 16), rgba(236, 240, 246, 255))
             }
-            (Material::LiquidGlass, false) => pick(rgba(20, 26, 36, 122), rgba(30, 36, 46, 255)),
+            (Material::LiquidGlass, false) => pick(rgba(16, 21, 28, 16), rgba(30, 36, 46, 255)),
         };
         Self {
             tint,
+            lens: false,
             ..Self::new(look)
         }
     }
@@ -540,11 +544,21 @@ impl GlassSurface {
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
+            // Always retain the ordinary host below the optional rim. The
+            // tint, static coating and app icons go above both samples.
+            if index == 0 && shimmer && theme.lens && theme.has_backdrop() {
+                match lens::edges(c, stroke) {
+                    Ok(edges) => glass.Children()?.InsertAtTop(&edges)?,
+                    Err(error) => muelle_shell::log::line(&format!(
+                        "Liquid Glass: native blur only ({error:#})"
+                    )),
+                }
+            }
         }
 
         // Subtle continuous shimmer that sweeps along the dock's long axis.
         // Kept very soft so it reads as living glass rather than a busy highlight.
-        let shimmer = if shimmer && theme.sheen > 0 {
+        let shimmer = if shimmer && !theme.lens && theme.sheen > 0 {
             let sweep = c.CreateSpriteVisual()?;
             sweep.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             let brush = c.CreateLinearGradientBrush()?;
@@ -1110,6 +1124,7 @@ mod attention_tests {
         );
         scene.apply(&Frame {
             state: &state,
+            light: (0., 0.),
             hovered: None,
             lifts: &[0.0, 0.0],
             drag: None,
@@ -1198,6 +1213,7 @@ mod attention_tests {
         );
         scene.apply(&Frame {
             state: &state,
+            light: (0., 0.),
             hovered: None,
             lifts: &[0.0, 0.0],
             drag: None,
@@ -1431,6 +1447,7 @@ mod attention_tests {
         );
         scene.apply(&Frame {
             state: &state,
+            light: (0., 0.),
             hovered: None,
             lifts: &[0.0, 0.0],
             drag: None,
@@ -1520,6 +1537,7 @@ mod attention_tests {
                 );
                 scene.apply(&Frame {
                     state: &state,
+                    light: (0., 0.),
                     hovered: None,
                     lifts: &[8.0 * scale, 0.0],
                     drag: Some(Drag {
@@ -1561,6 +1579,8 @@ pub struct Drag {
 /// Everything that changes from one frame to the next.
 pub struct Frame<'a> {
     pub state: &'a Magnified,
+    /// Along the resting dock, plus the current entry/exit spring value.
+    pub light: (f32, f32),
     pub hovered: Option<usize>,
     pub lifts: &'a [f32],
     pub drag: Option<Drag>,
@@ -1604,7 +1624,9 @@ pub struct Scene {
     label_gap: f32,
     indicator_size: f32,
     indicator_y: f32,
-    frames: [Visual; 3],
+    frames: Vec<Visual>,
+    reflection: Option<SpriteVisual>,
+    glint: Option<lens::Glint>,
     outline: CompositionRoundedRectangleGeometry,
     rim_geometry: CompositionRoundedRectangleGeometry,
     bevel: Option<(CompositionRoundedRectangleGeometry, f32)>,
@@ -1642,6 +1664,9 @@ impl Scene {
     /// Turns the dock shimmer on or off (the Dock Shimmer Effect setting). It takes effect on
     /// the next `apply` or `set_shimmer_visible`.
     pub fn set_shimmer_enabled(&self, enabled: bool) {
+        if let Some(glint) = &self.glint {
+            glint.enabled.set(enabled);
+        }
         if let Some(glass) = &self.shimmer {
             glass.enabled.set(enabled);
         }
@@ -1650,6 +1675,11 @@ impl Scene {
     /// Starts or stops the dock shimmer right away, for transitions that only move windows
     /// (fullscreen hide and reveal) and may not draw another frame on an idle dock.
     pub fn set_shimmer_visible(&self, visible: bool) -> Result<()> {
+        if let Some(glint) = &self.glint
+            && (!visible || !glint.enabled.get() || !animations_enabled())
+        {
+            glint.hide()?;
+        }
         apply_shimmer(self.shimmer.as_ref(), visible)
     }
 
@@ -1684,7 +1714,7 @@ impl Scene {
             shimmer_enabled,
             ..
         } = *input;
-        let radius = layout.height * 0.36;
+        let radius = layout.height * if theme.lens { 0.32 } else { 0.36 };
 
         let root = c.CreateContainerVisual()?;
         root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -1692,15 +1722,33 @@ impl Scene {
 
         let shadow = c.CreateDropShadow()?;
         let mask = c.CreateNineGridBrush()?;
-        mask.SetSource(&gfx.rounded_mask(radius)?)?;
+        let silhouette = gfx.rounded_mask(radius)?;
+        silhouette.SetStretch(CompositionStretch::Fill)?;
+        mask.SetSource(&silhouette)?;
         mask.SetInsets(radius.ceil() + 1.0)?;
         shadow.SetMask(&mask)?;
-        shadow.SetBlurRadius(22.0 * scale)?;
-        shadow.SetOffset(v3(0.0, 8.0 * scale))?;
-        shadow.SetColor(theme.shadow)?;
+        shadow.SetBlurRadius(if theme.lens { 17.0 } else { 22.0 } * scale)?;
+        shadow.SetOffset(v3(0.0, if theme.lens { 5.0 } else { 8.0 } * scale))?;
+        let mut shade = theme.shadow;
+        if theme.lens {
+            shade.A /= 2;
+        }
+        shadow.SetColor(shade)?;
         let shadow_host = c.CreateSpriteVisual()?;
         shadow_host.SetShadow(&shadow)?;
         layers.InsertAtTop(&shadow_host)?;
+        let mut frames = vec![shadow_host.cast()?];
+        if theme.lens {
+            let contact = c.CreateDropShadow()?;
+            contact.SetMask(&mask)?;
+            contact.SetBlurRadius(3.5 * scale)?;
+            contact.SetOffset(v3(0., 1.25 * scale))?;
+            contact.SetColor(rgba(0, 0, 0, if theme.light { 37 } else { 57 }))?;
+            let near = c.CreateSpriteVisual()?;
+            near.SetShadow(&contact)?;
+            layers.InsertAtTop(&near)?;
+            frames.push(near.cast()?);
+        }
 
         let stroke = scale.max(1.0);
         let GlassSurface {
@@ -1711,6 +1759,28 @@ impl Scene {
             bevel,
             shimmer,
         } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge, true)?;
+        let reflection = if theme.lens && theme.has_backdrop() {
+            let layer = c.CreateSpriteVisual()?;
+            layer.SetIsVisible(false)?;
+            layer.SetRelativeSizeAdjustment(v2(1., 1.))?;
+            glass.Children()?.InsertAtTop(&layer)?;
+            Some(layer)
+        } else {
+            None
+        };
+        let glint = if theme.lens {
+            // Radial brushes are optional on older Windows builds.
+            lens::Glint::new(gfx, frame.edge, scale, shimmer_enabled)
+                .and_then(|g| {
+                    g.attach(&glass)?;
+                    Ok(g)
+                })
+                .ok()
+        } else {
+            None
+        };
+        frames.push(glass.cast()?);
+        frames.push(rim.cast()?);
         if let Some(glass) = &shimmer {
             glass.enabled.set(shimmer_enabled);
         }
@@ -1796,7 +1866,9 @@ impl Scene {
             label_gap: 8.0 * scale,
             indicator_size,
             indicator_y: indicator_y(layout.height, scale),
-            frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
+            frames,
+            reflection,
+            glint,
             outline,
             rim_geometry,
             bevel,
@@ -1993,6 +2065,7 @@ impl Scene {
     pub fn apply(&self, frame: &Frame<'_>) -> Result<()> {
         let Frame {
             state,
+            light,
             hovered,
             lifts,
             drag,
@@ -2022,6 +2095,14 @@ impl Scene {
         });
         let size = v2(plate.width, plate.height);
         let offset = v3(plate.x, plate.y);
+        if let Some(glint) = &self.glint {
+            glint.apply(
+                light.0 - state.left,
+                light.1,
+                size,
+                visible && light.1 > 0. && animations_enabled(),
+            )?;
+        }
         for frame in &self.frames {
             frame.SetSize(size)?;
             frame.SetOffset(offset)?;

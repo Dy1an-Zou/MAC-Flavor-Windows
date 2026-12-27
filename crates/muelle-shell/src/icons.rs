@@ -327,10 +327,77 @@ pub fn thumbnail(path: &str, size: u32) -> Option<IconImage> {
     shell_image(path, size, SIIGBF_RESIZETOFIT)
 }
 
-/// A dock preview should not decode an entire file or hydrate a cloud item.
+/// Fast first pass for a dock preview. Never ask a handler to extract an image.
 pub fn cached_thumbnail(path: &str, size: u32) -> Option<IconImage> {
     use windows::Win32::UI::Shell::{SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY};
     shell_image(path, size, SIIGBF_INCACHEONLY | SIIGBF_THUMBNAILONLY)
+}
+
+/// Extension check only. Safe to use when scheduling work on the UI thread.
+#[must_use]
+pub fn is_picture_path(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    [
+        "jpg", "jpeg", "jfif", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif",
+    ]
+    .iter()
+    .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+}
+
+/// Extract a real thumbnail on a COM worker, without accepting an app icon.
+#[must_use]
+pub fn local_picture_thumbnail(path: &str, size: u32) -> Option<IconImage> {
+    use std::path::{Component, PathBuf};
+    use windows::Win32::{
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW,
+            GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+        },
+        UI::Shell::SIIGBF_THUMBNAILONLY,
+    };
+
+    let root = path.get(..3)?;
+    if !is_picture_path(path)
+        || !root.as_bytes()[0].is_ascii_alphabetic()
+        || !root.ends_with(":\\")
+        || path[3..].contains([':', '\0'])
+    {
+        return None;
+    }
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_REMOVABLE: u32 = 2;
+    // SAFETY: The root is a drive letter followed by a colon and a backslash.
+    let drive = unsafe { GetDriveTypeW(&HSTRING::from(root)) };
+    if !matches!(drive, DRIVE_FIXED | DRIVE_REMOVABLE) {
+        return None;
+    }
+
+    // Check from the root down, before touching anything below a junction,
+    // symlink or cloud placeholder. Query attributes without opening the file.
+    const SKIP: u32 = FILE_ATTRIBUTE_REPARSE_POINT.0
+        | FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    let mut current = PathBuf::from(root);
+    let mut attrs = INVALID_FILE_ATTRIBUTES;
+    for component in Path::new(&path[3..]).components() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        current.push(name);
+        // SAFETY: The complete path is NUL-terminated for this call.
+        attrs = unsafe { GetFileAttributesW(&HSTRING::from(current.as_os_str())) };
+        if attrs == INVALID_FILE_ATTRIBUTES || attrs & SKIP != 0 {
+            return None;
+        }
+    }
+    if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+        return None;
+    }
+    shell_image(path, size, SIIGBF_THUMBNAILONLY)
 }
 
 fn shell_image(
@@ -515,6 +582,16 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_candidates_use_the_final_extension_only() {
+        for name in ["IMG_9681.JPG", "Honey_Bee.gif", "图像.JpEg"] {
+            assert!(is_picture_path(name));
+        }
+        for name in ["a.jpg.lnk", "photo.gif.part", "a.zip", "png", ""] {
+            assert!(!is_picture_path(name));
+        }
+    }
 
     #[test]
     fn a_wide_thumbnail_is_centred_on_a_transparent_square() {

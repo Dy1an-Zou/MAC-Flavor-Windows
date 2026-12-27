@@ -5,6 +5,9 @@
 //! Windows does not let a program claim these through `RegisterHotKey`, so a
 //! low-level keyboard hook watches for them on its own thread.
 
+mod command;
+pub use command::Shortcut;
+
 use std::cell::RefCell;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -111,6 +114,9 @@ struct HookState {
     tap_message: Option<u32>,
     search_message: Option<u32>,
     tap: Tap,
+    command: bool,
+    reserved: Option<muelle_config::Hotkey>,
+    held: command::Held,
 }
 
 thread_local! {
@@ -188,7 +194,40 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             if pressed {
                 STATE.with_borrow_mut(|state| state.tap.mark_masked());
             }
-        } else if !(sent && is_windows(key)) {
+        } else if !sent {
+            let (mac, search, owned, reserved) = STATE.with_borrow_mut(|s| {
+                let owned = s.command && s.held.set(key, false);
+                (
+                    s.command,
+                    s.search_message.map(|msg| (s.window, msg)),
+                    owned,
+                    s.reserved,
+                )
+            });
+            if mac && !owned && !is_windows(key) && !(pressed && (down(VK_LWIN) || down(VK_RWIN))) {
+                // No command chord. Ordinary typing never needs a foreground query or
+                // a second scan of the modifiers. Owned key-ups still reach Held.
+                if pressed {
+                    STATE.with_borrow_mut(|s| s.tap.mark_masked());
+                }
+                // SAFETY: Forward the untouched event to the rest of the chain.
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+            if mac && (owned || (pressed && !is_windows(key) && !down(VIRTUAL_KEY(key)))) {
+                // The Win key can be released before the shortcut key. Pair
+                // the release with its consumed press even in that order.
+                if !pressed && owned {
+                    return LRESULT(1);
+                }
+                let handled = command::press(key, search, owned, reserved);
+                if handled || owned {
+                    STATE.with_borrow_mut(|s| {
+                        s.held.set(key, true);
+                        s.tap.mark_masked();
+                    });
+                    return LRESULT(1);
+                }
+            }
             let (action, window, target_msg) = STATE.with_borrow_mut(|state| {
                 if pressed {
                     let others = [VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(down);
@@ -198,7 +237,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                         down(VIRTUAL_KEY(key)),
                         others,
                         windows_down,
-                        state.search_message.is_some(),
+                        !state.command && state.search_message.is_some(),
                     );
                     (action, state.window, state.search_message)
                 } else {
@@ -251,6 +290,8 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 pub struct WinKey {
     thread: u32,
     join: Option<JoinHandle<()>>,
+    command: bool,
+    reserved: Option<muelle_config::Hotkey>,
     tap_message: Option<u32>,
     search_message: Option<u32>,
 }
@@ -268,7 +309,17 @@ impl WinKey {
         tap_message: Option<u32>,
         search_message: Option<u32>,
     ) -> Option<Self> {
-        if tap_message.is_none() && search_message.is_none() {
+        Self::watch_shortcuts(window, tap_message, search_message, false, None)
+    }
+
+    pub fn watch_shortcuts(
+        window: HWND,
+        tap_message: Option<u32>,
+        search_message: Option<u32>,
+        command: bool,
+        reserved: Option<muelle_config::Hotkey>,
+    ) -> Option<Self> {
+        if !command && tap_message.is_none() && search_message.is_none() {
             return None;
         }
         let window = window.0 as isize;
@@ -277,6 +328,8 @@ impl WinKey {
             let mut message = MSG::default();
             STATE.with_borrow_mut(|state| {
                 state.window = window;
+                state.command = command;
+                state.reserved = reserved;
                 state.tap_message = tap_message;
                 state.search_message = search_message;
             });
@@ -295,9 +348,20 @@ impl WinKey {
         Some(Self {
             thread: started.recv().ok()?,
             join: Some(join),
+            command,
+            reserved,
             tap_message,
             search_message,
         })
+    }
+
+    #[must_use]
+    pub fn reserved(&self) -> Option<muelle_config::Hotkey> {
+        self.reserved
+    }
+    #[must_use]
+    pub fn command_enabled(&self) -> bool {
+        self.command
     }
 
     #[must_use]

@@ -40,16 +40,19 @@ fn look(light: bool) -> Look {
         ),
         accessories: [
             Some(AccessoryReading {
+                last_known: false,
                 charging: false,
                 kind: Kind::Mouse,
                 percent: Some(30),
             }),
             Some(AccessoryReading {
+                last_known: false,
                 charging: false,
                 kind: Kind::Headset,
                 percent: None,
             }),
             Some(AccessoryReading {
+                last_known: false,
                 charging: false,
                 kind: Kind::Keyboard,
                 percent: Some(40),
@@ -68,6 +71,8 @@ fn look(light: bool) -> Look {
         light,
         glass: muelle_config::Glass::Blurred,
         app_name: "Muelle".into(),
+        global: None,
+        global_marked: None,
         tint: None,
         contrast: None,
         dim_app: false,
@@ -110,6 +115,7 @@ fn look(light: bool) -> Look {
         held: Some(Action::Network),
         picture: None,
         unread_notifications: false,
+        notifications_silenced: false,
         shelf: Default::default(),
         shelf_dropping: false,
     }
@@ -280,6 +286,7 @@ fn fixture(page: Page) -> Flyout {
                 active_audio: false,
                 percent: Some(30),
                 conflicting: false,
+                last_known: false,
             },
             muelle_shell::accessories::Device {
                 id: "Studio Headphones".into(),
@@ -290,6 +297,7 @@ fn fixture(page: Page) -> Flyout {
                 active_audio: true,
                 percent: None,
                 conflicting: false,
+                last_known: false,
             },
             muelle_shell::accessories::Device {
                 id: "机械键盘".into(),
@@ -300,6 +308,7 @@ fn fixture(page: Page) -> Flyout {
                 active_audio: false,
                 percent: Some(40),
                 conflicting: false,
+                last_known: false,
             },
         ],
     });
@@ -314,6 +323,107 @@ fn fixture(page: Page) -> Flyout {
         can_hdr: true,
     }]);
     f
+}
+
+#[test]
+fn liquid_center_keeps_targets_and_accessibility_fallbacks() {
+    let mut v = look(false);
+    let mut menu = fixture(Page::Center);
+    let original = menu.layout(&v, 338., 760., 0.);
+    v.material = muelle_config::Material::LiquidGlass;
+    for glass in muelle_config::Glass::ALL.into_iter().rev() {
+        v.glass = glass;
+        for strong in [true, false] {
+            menu.high_contrast = strong;
+            menu.frame = menu.layout(&v, 338., 760., 0.);
+            assert_eq!(menu.frame.hits, original.hits);
+            let active = !strong && glass != muelle_config::Glass::Solid;
+            assert_eq!(menu.frame.palette.liquid, active);
+            assert_eq!(menu.panel_radius(), if active { 27. } else { 15. });
+            if active {
+                assert!(menu.frame.palette.rim >> 24 < original.palette.rim >> 24);
+            }
+        }
+    }
+    let mut sliders = 0;
+    for (i, hit) in menu.frame.hits.iter().enumerate() {
+        let Some((rail, _)) = hit.slider else {
+            continue;
+        };
+        sliders += 1;
+        for level in [0u8, 1, 50, 99, 100] {
+            let x = rail.x + rail.w * f32::from(level) / 100.;
+            assert_eq!(hit.level(x, rail.y), Some(level));
+            assert_eq!(menu.frame.at(x, rail.y), Some(i));
+        }
+    }
+    assert_eq!(sliders, 2);
+}
+
+#[test]
+fn liquid_motion_lands_without_stretch_or_overshoot() {
+    for motion in [Motion::Open, Motion::Switch, Motion::Detail] {
+        let keys = render::liquid_scale_keys(motion);
+        assert_eq!(keys[0].0, 0.);
+        assert_eq!(keys[12], (1., windows_numerics::Vector3::new(1., 1., 1.)));
+        assert_eq!(keys[0].1.X == 1., motion == Motion::Detail);
+        for (start, end) in keys.iter().zip(&keys[1..]) {
+            assert!(start.0 < end.0 && start.1.X <= end.1.X && end.1.X <= 1.);
+            assert_eq!(start.1.X, start.1.Y);
+        }
+    }
+}
+
+#[test]
+fn liquid_center_native_preview() -> Result<()> {
+    let _queue = lab::queue()?;
+    let gfx = Gfx::new()?;
+    let out = std::env::var_os("MUELLE_MENU_PREVIEW").map(std::path::PathBuf::from);
+    for light in [false, true] {
+        let mut view = look(light);
+        view.material = muelle_config::Material::LiquidGlass;
+        let mut menu = fixture(Page::Center);
+        menu.frame = menu.layout(&view, 338., 760., 0.);
+        let f = &menu.frame;
+        let (track, _) = f
+            .hits
+            .iter()
+            .find(|h| h.command == Command::Slide(Slider::Master))
+            .and_then(|h| h.slider)
+            .ok_or_else(|| anyhow::anyhow!("missing volume capsule"))?;
+        for scale in [1., 1.25, 1.5, 2.] {
+            let w = (f.w * scale).round() as u32;
+            let h = (f.h * scale).round() as u32;
+            let pixels = preview(&gfx, (w, h), scale, |c| {
+                c.round(
+                    Rect::new(0., 0., f.w, f.h),
+                    menu.panel_radius(),
+                    f.palette.base,
+                );
+                f.paint(c, &menu.ui)
+            })?;
+            // Five DIPs off center is beyond the old hairline rail. Both
+            // samples must be inside the capsule, on opposite sides of 62%.
+            let sample = |t: f32| {
+                let x = ((track.x + track.w * t) * scale).round() as u32;
+                let y = ((track.y + 5.) * scale).round() as u32;
+                pixels[((y * w + x) * 4) as usize]
+            };
+            assert!(sample(0.25) > 240 && sample(0.85) < 225);
+            if let Some(dir) = &out
+                && scale == 2.
+            {
+                std::fs::create_dir_all(dir)?;
+                let tone = if light { "light" } else { "dark" };
+                let file = std::fs::File::create(dir.join(format!("Center-liquid-{tone}.png")))?;
+                let mut png = png::Encoder::new(file, w, h);
+                png.set_color(png::ColorType::Rgba);
+                png.set_depth(png::BitDepth::Eight);
+                png.write_header()?.write_image_data(&pixels)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -490,10 +600,10 @@ fn offline_menu_actions_are_bound_to_real_controls() -> std::result::Result<(), 
         .find(|h| h.command == Command::Slide(Slider::Master))
         .ok_or("horizontal master")?;
     assert!(slider.rect.w > slider.rect.h * 5.);
-    assert_eq!(slider.level(-20.), Some(0));
-    assert_eq!(slider.level(440.), Some(100));
+    assert_eq!(slider.level(-20., 0.), Some(0));
+    assert_eq!(slider.level(440., 0.), Some(100));
     let r = slider.slider.ok_or("track")?.0;
-    assert_eq!(slider.level(r.x + r.w / 2.), Some(50));
+    assert_eq!(slider.level(r.x + r.w / 2., 0.), Some(50));
     look.status.volume = None;
     let silent = f.layout(&look, 324., 700., 0.);
     assert!(
@@ -625,6 +735,111 @@ fn restricted_inbox_does_not_offer_actions_for_hidden_content() {
     }
 }
 
+fn mixer_sample(n: usize) -> Vec<audio::Session> {
+    ["音乐", "浏览器", "会议", "游戏", "系统声音", "播放器"]
+        .iter()
+        .take(n)
+        .enumerate()
+        .map(|(i, name)| audio::Session {
+            ids: vec![format!("test-{i}")],
+            name: (*name).to_owned(),
+            active: i < 3,
+            icon: None,
+            level: audio::Level {
+                percent: [73, 46, 30, 0, 20, 100][i],
+                muted: i == 2,
+            },
+        })
+        .collect()
+}
+
+#[test]
+fn mixer_faders_wrap_and_bind_icons_to_their_own_session() -> Result<()> {
+    let view = look(false);
+    let mut f = fixture(Page::Sound);
+    f.bus.data.audio.as_mut().unwrap().sessions = Some(mixer_sample(6));
+    assert!(
+        !f.layout(&view, 324., 700., 0.)
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.command, Command::Slide(Slider::Session(_))))
+    );
+    f.mixer = true;
+    let frame = f.layout(&view, 324., 320., 0.);
+    let mut top = 0.;
+    for i in 0..6 {
+        let ids = vec![format!("test-{i}")];
+        let slide = frame
+            .hits
+            .iter()
+            .find(|h| h.command == Command::Slide(Slider::Session(ids.clone())))
+            .unwrap();
+        let (r, _) = slide.slider.unwrap();
+        if i == 0 {
+            top = r.y;
+        }
+        if i < 5 {
+            assert_eq!(r.y, top);
+        } else {
+            assert!(r.y > top);
+        }
+        assert_eq!(slide.level(-100., r.y - 30.), Some(100));
+        assert_eq!(slide.level(400., r.y + r.h), Some(0));
+        assert_eq!(slide.level(r.x, r.y + r.h * 0.5), Some(50));
+        let cmd = Command::Change(Change::Audio(audio::Change::SessionMute(ids, i != 2)));
+        let button = frame.hits.iter().find(|h| h.command == cmd).unwrap();
+        assert!(button.rect.y + button.rect.h < slide.rect.y);
+        if i < 5 {
+            assert_eq!(
+                frame.hits[frame.at(r.x, r.y + 4.).unwrap()].command,
+                slide.command
+            );
+            assert_eq!(
+                frame.hits[frame.at(r.x, button.rect.y + 8.).unwrap()].command,
+                cmd
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Read only the audio lane. No system volume change, activation or input.
+#[test]
+fn mixer_passive_audio_worker() -> Result<()> {
+    if std::env::var_os("MUELLE_MIXER_READBACK").is_none() {
+        return Ok(());
+    }
+    let _queue = lab::queue()?;
+    let gfx = Gfx::new()?;
+    let bar = lab::hidden(&gfx, look(false))?;
+    let mut bus = Bus::new(bar.hwnd.0 as isize);
+    bus.read(Source::Audio, true);
+    let start = std::time::Instant::now();
+    while bus.loading(Source::Audio) {
+        crate::gfx::visual_test::pump();
+        for (_, change, error) in bus.drain() {
+            assert!(change.is_none() && error.is_none());
+        }
+        anyhow::ensure!(start.elapsed().as_secs() < 30, "audio worker timeout");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let a = bus.data.audio.as_ref().unwrap();
+    let rows = a.sessions.as_deref().unwrap();
+    let mut unique = std::collections::HashSet::new();
+    for row in rows {
+        assert!(row.level.percent <= 100 && !row.ids.is_empty());
+        assert!(row.ids.iter().all(|id| unique.insert(id)));
+    }
+    eprintln!(
+        "AUDIO_READBACK apps={} sessions={} icons={} playing={}",
+        rows.len(),
+        unique.len(),
+        rows.iter().filter(|s| s.icon.is_some()).count(),
+        rows.iter().filter(|s| s.active).count()
+    );
+    Ok(())
+}
+
 #[test]
 fn render_native_status_menus_in_both_themes() -> Result<()> {
     let _queue = unsafe {
@@ -658,6 +873,10 @@ fn render_native_status_menus_in_both_themes() -> Result<()> {
             Page::Search,
         ] {
             let mut f = fixture(page);
+            if page == Page::Sound {
+                f.mixer = true;
+                f.bus.data.audio.as_mut().unwrap().sessions = Some(mixer_sample(5));
+            }
             let width = if page == Page::Search {
                 400.
             } else if page == Page::Center {
@@ -708,6 +927,97 @@ fn render_native_status_menus_in_both_themes() -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden mirror with synthetic contents. No AppBar, keyboard or screen capture."]
+fn global_menu_geometry_and_pixels() -> Result<()> {
+    use crate::app::global_menu::{Model, OVERFLOW};
+    use crate::gfx::visual_test;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let _queue = lab::queue()?;
+    let gfx = Gfx::new()?;
+    for light in [false, true] {
+        let mut plan = look(light);
+        plan.app_name = "文件资源管理器".into();
+        plan.global = Some(Model::test_fixture(&plan.app_name));
+        plan.widgets.circle = true;
+        plan.widgets.circle_menu = true;
+        plan.widgets.icon = muelle_config::MenuBarIcon::Windows;
+        plan.material = muelle_config::Material::Frosted;
+        plan.glass = muelle_config::Glass::Solid;
+        plan.panel = None;
+        plan.widgets.layout.animations = false;
+        let mut bar = MenuBar::create_mirror(&gfx, plan.screen, true, plan.widgets)?;
+        assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        for (logical, dpi) in [(760, 1.25), (1280, 1.5), (1920, 2.), (1440, 1.)] {
+            let width = (logical as f32 * dpi) as i32;
+            plan.scale = dpi;
+            plan.screen = RECT {
+                left: -width,
+                top: -210,
+                right: 0,
+                bottom: 1000,
+            };
+            plan.global_marked = Some(1);
+            bar.build(&gfx, &plan)?;
+            bar.look = Some(plan.clone());
+            let mut prev = 0.;
+            assert!(bar.heading_hits.len() >= 2, "missing headings on {logical}");
+            for &(index, start, end) in &bar.heading_hits {
+                assert!(start >= prev && end > start);
+                prev = end;
+                let center = (start + end) * 0.5;
+                let req = bar
+                    .global_at(center, 0.)
+                    .ok_or_else(|| anyhow::anyhow!("heading is not clickable"))?;
+                assert_eq!(req.hits[req.selected].index, index);
+                assert_eq!(
+                    req.hits[req.selected].rect.left,
+                    -width + start.round() as i32
+                );
+                assert!(
+                    !bar.zones
+                        .iter()
+                        .any(|(l, r, _)| center >= *l && center < *r)
+                );
+                assert!(bar.global_at(center, -1.).is_none());
+            }
+            if logical == 760 {
+                assert!(bar.heading_hits.iter().any(|h| h.0 == OVERFLOW));
+            }
+            if logical >= 1440 {
+                assert_eq!(bar.heading_hits.len(), 6);
+            }
+            if logical == 1920 {
+                bar.surface.SetOpacity(1.)?;
+                let (w, h, rgba) = visual_test::pixels(&gfx, &bar.surface)?;
+                assert_eq!(w, width as u32);
+                let shown = (prev.ceil() as u32 + 32).min(w);
+                let clipped: Vec<u8> = rgba
+                    .chunks_exact((w * 4) as usize)
+                    .flat_map(|row| row[..(shown * 4) as usize].iter().copied())
+                    .collect();
+                assert!(clipped.chunks_exact(4).filter(|p| p[3] > 200).count() > 3000);
+                if let Some(dir) = std::env::var_os("MAC_FLAVOR_FIXTURES") {
+                    let output = std::path::Path::new(&dir).join(if light {
+                        "menu-light.png"
+                    } else {
+                        "menu-dark.png"
+                    });
+                    let mut png = png::Encoder::new(std::fs::File::create(output)?, shown, h);
+                    png.set_color(png::ColorType::Rgba);
+                    png.set_depth(png::BitDepth::Eight);
+                    png.write_header()?.write_image_data(&clipped)?;
+                }
+            }
+            assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        }
+        plan.global = None;
+        bar.build(&gfx, &plan)?;
+        assert!(bar.heading_hits.is_empty());
     }
     Ok(())
 }

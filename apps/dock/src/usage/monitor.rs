@@ -1,8 +1,9 @@
-//! The menu bar's quota monitor and the short-lived worker process that
-//! queries the providers.
+//! The quota monitor, one for the menu bar and the Dock's card, and the
+//! short-lived worker process that queries the providers.
 
 use reqwest::blocking::Client;
 use std::{
+    cell::Cell,
     env,
     io::Read,
     os::windows::{io::AsRawHandle, process::CommandExt},
@@ -92,8 +93,8 @@ pub struct Monitor {
     pub(super) current: Arc<Mutex<Snapshot>>,
     pub(super) running: Arc<AtomicBool>,
     pub(super) alive: Arc<AtomicBool>,
-    pub(super) last_started: Option<Instant>,
-    pub(super) last_active: ActiveClients,
+    pub(super) last_started: Cell<Option<Instant>>,
+    pub(super) last_active: Cell<ActiveClients>,
     /// The last scan of the running clients, and when it was made.
     pub(super) clients: Arc<Mutex<(ActiveClients, Option<Instant>)>>,
     pub(super) scanning: Arc<AtomicBool>,
@@ -109,8 +110,8 @@ impl Monitor {
             )),
             running: Arc::new(AtomicBool::new(false)),
             alive: Arc::new(AtomicBool::new(true)),
-            last_started: None,
-            last_active: ActiveClients::default(),
+            last_started: Cell::new(None),
+            last_active: Cell::new(ActiveClients::default()),
             clients: Arc::new(Mutex::new((ActiveClients::default(), None))),
             scanning: Arc::new(AtomicBool::new(false)),
             hwnd,
@@ -139,7 +140,7 @@ impl Monitor {
 
     /// Hidden bars keep their last layout without waking a process scanner.
     /// When shown, one scan result drives both visibility and refresh.
-    pub fn poll(&mut self, shown: bool) -> super::ActiveProviders {
+    pub fn poll(&self, shown: bool) -> super::ActiveProviders {
         if !shown {
             return self
                 .clients
@@ -155,7 +156,7 @@ impl Monitor {
 
     /// The AI clients running, from the last scan. A stale scan is redone on
     /// a worker, never on the caller's (UI) thread; when the answer changes,
-    /// the bar gets `changed_message` and refreshes with it.
+    /// the Dock gets `changed_message` and refreshes with it.
     pub(super) fn active(&self) -> ActiveClients {
         let (active, scanned) = *self
             .clients
@@ -181,7 +182,7 @@ impl Monitor {
                     };
                     scanning.store(false, Ordering::Release);
                     if changed && alive.load(Ordering::Acquire) {
-                        // SAFETY: The window is owned by the live menu bar; posting is asynchronous.
+                        // SAFETY: The window is the live Dock's; posting is asynchronous.
                         unsafe {
                             let _ = PostMessageW(
                                 Some(HWND(hwnd as *mut _)),
@@ -199,12 +200,13 @@ impl Monitor {
         active
     }
 
-    pub fn mark_inactive(&mut self) {
-        self.last_active = ActiveClients::default();
+    pub fn mark_inactive(&self) {
+        self.last_active.set(ActiveClients::default());
     }
 
-    pub(super) fn record_active(&mut self, active: ActiveClients) {
-        if !active.claude_desktop || !self.last_active.claude_desktop {
+    pub(super) fn record_active(&self, active: ActiveClients) {
+        let last = self.last_active.replace(active);
+        if !active.claude_desktop || !last.claude_desktop {
             let mut stored = self
                 .current
                 .lock()
@@ -215,8 +217,7 @@ impl Monitor {
             }
         }
         if active.providers.has(Provider::Gemini)
-            && (!self.last_active.providers.has(Provider::Gemini)
-                || active.antigravity != self.last_active.antigravity)
+            && (!last.providers.has(Provider::Gemini) || active.antigravity != last.antigravity)
         {
             // A stale quota from Gemini CLI cannot stand in for Antigravity
             // (or vice versa) while the newly active client is unavailable.
@@ -225,14 +226,13 @@ impl Monitor {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .providers[Provider::Gemini as usize] = ProviderUsage::default();
         }
-        self.last_active = active;
     }
 
-    pub fn refresh_now(&mut self) {
-        self.refresh_for(self.active(), true);
+    pub fn refresh(&self, force: bool) {
+        self.refresh_for(self.active(), force);
     }
 
-    fn refresh_for(&mut self, active: ActiveClients, force: bool) {
+    fn refresh_for(&self, active: ActiveClients, force: bool) {
         if self.is_refreshing() {
             return;
         }
@@ -241,9 +241,10 @@ impl Monitor {
             return;
         }
         if !force
-            && active == self.last_active
+            && active == self.last_active.get()
             && self
                 .last_started
+                .get()
                 .is_some_and(|then| then.elapsed() < REFRESH_INTERVAL)
         {
             // Consume each reset once. The response may still describe the old
@@ -264,7 +265,7 @@ impl Monitor {
             }
         }
         self.running.store(true, Ordering::Release);
-        self.last_started = Some(Instant::now());
+        self.last_started.set(Some(Instant::now()));
         self.record_active(active);
         let current = Arc::clone(&self.current);
         let running = Arc::clone(&self.running);
@@ -506,7 +507,7 @@ mod cache_tests {
 
     #[test]
     fn hidden_refreshes_neither_scan_nor_query() {
-        let mut monitor = Monitor::new(0, 0);
+        let monitor = Monitor::new(0, 0);
         let mut active = ActiveClients::default();
         active.providers.0[Provider::Codex as usize] = true;
         *monitor
@@ -518,6 +519,6 @@ mod cache_tests {
             assert!(!monitor.scanning.load(Ordering::Acquire));
             assert!(!monitor.is_refreshing());
         }
-        assert!(monitor.last_started.is_none());
+        assert!(monitor.last_started.get().is_none());
     }
 }

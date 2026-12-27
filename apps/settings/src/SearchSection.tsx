@@ -78,6 +78,7 @@ export function keywordFrom(word: string, url: string): SearchKeyword | null {
 }
 
 interface SearchSectionProps {
+  macShortcuts?: boolean;
   t: Texts;
   search: SearchConfig;
   onChange: (patch: Partial<SearchConfig>) => void;
@@ -92,7 +93,9 @@ type RecordedShortcutEvent =
 
 const MODIFIER_KEYS = new Set(["Alt", "Control", "Shift", "Meta"]);
 
-export function SearchSection({ t, search, onChange, flush }: SearchSectionProps) {
+export function SearchSection({ t, search, macShortcuts, onChange, flush }: SearchSectionProps) {
+  const defaultLabel = macShortcuts ? "⌘ " + t.macSpace : DEFAULT_HOTKEY;
+  const hotkeyLabel = search.hotkey === DEFAULT_HOTKEY ? defaultLabel : search.hotkey;
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [recording, setRecording] = useState(false);
   const [rejected, setRejected] = useState(false);
@@ -117,7 +120,7 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
       window.clearTimeout(timer);
       window.removeEventListener("focus", read);
     };
-  }, [search.enabled, search.hotkey]);
+  }, [search.enabled, search.hotkey, macShortcuts]);
 
   // WebView2 intercepts OS/browser accelerators such as Alt+Space before DOM
   // keydown; the native controller forwards them here while recording.
@@ -183,7 +186,7 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
     : !status ? t.searchShortcutHint
     : !status.running ? t.searchNotRunning
     : !status.hotkey ? t.searchShortcutNone
-    : status.hotkey !== search.hotkey ? t.searchShortcutTaken.replace("{shortcut}", status.hotkey)
+    : status.hotkey !== (macShortcuts && search.hotkey === DEFAULT_HOTKEY ? "Win+Space" : search.hotkey) ? t.searchShortcutTaken.replace("{shortcut}", status.hotkey)
     : t.searchShortcutHint;
 
   const toggle = (
@@ -258,13 +261,13 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
             {/* Windows keeps Win+S to itself, so it cannot be recorded back. */}
             {search.hotkey !== DEFAULT_HOTKEY && !recording ? (
               <button type="button" className="push" onClick={() => onChange({ hotkey: DEFAULT_HOTKEY })}>
-                {t.searchShortcutReset.replace("{shortcut}", DEFAULT_HOTKEY)}
+                {t.searchShortcutReset.replace("{shortcut}", defaultLabel)}
               </button>
             ) : null}
             <button
               type="button"
               className={recording ? "push push-primary" : "push"}
-              aria-label={`${t.searchShortcut}: ${search.hotkey}`}
+              aria-label={`${t.searchShortcut}: ${hotkeyLabel}`}
               onClick={() => { if (!recording) record(); }}
               onBlur={() => stopRecording()}
               onKeyDown={(event) => {
@@ -289,7 +292,7 @@ export function SearchSection({ t, search, onChange, flush }: SearchSectionProps
                 }
               }}
             >
-              <span dir="ltr">{recording ? "…" : search.hotkey}</span>
+              <span dir="ltr">{recording ? "…" : hotkeyLabel}</span>
             </button>
           </div>
         </SubRow>

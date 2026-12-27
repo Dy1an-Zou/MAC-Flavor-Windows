@@ -28,11 +28,13 @@ fn fixture() -> StatusKey {
         std::sync::LazyLock::new(Default::default);
     StatusKey {
         layout: *LAYOUT,
+        liquid: false,
         size: 1.0,
         clock_scale: 1.0,
         ink: Ink::Light,
         notifications: true,
         unread: false,
+        silenced: false,
         status: Status {
             bluetooth_on: true,
             network: Network::Ethernet,
@@ -56,6 +58,7 @@ fn fixture() -> StatusKey {
         battery: None,
         accessories: [
             Some(AccessoryReading {
+                last_known: false,
                 charging: false,
                 kind: AccessoryKind::Mouse,
                 percent: Some(66),
@@ -66,6 +69,68 @@ fn fixture() -> StatusKey {
         input: Some("中".to_owned()),
         tray: Default::default(),
     }
+}
+
+#[test]
+fn liquid_symbols_keep_volume_states_and_status_hit_geometry() -> Result<()> {
+    // The preceding menu preview can be shutting down its own dispatcher.
+    // Give this native graphics fixture a private STA and drain it before exit.
+    std::thread::Builder::new()
+        .name("liquid-symbols".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(check_liquid_symbols)?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+fn check_liquid_symbols() -> Result<()> {
+    eprintln!("liquid symbols: creating private dispatcher");
+    // SAFETY: This is a new thread, used only for offscreen brushes.
+    let queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let result = check_liquid_geometry(&gfx);
+    eprintln!("liquid symbols: releasing compositor");
+    drop(gfx);
+    crate::gfx::visual_test::pump();
+    let _shutdown = queue.ShutdownQueueAsync()?;
+    crate::gfx::visual_test::pump();
+    result
+}
+
+fn check_liquid_geometry(gfx: &Gfx) -> Result<()> {
+    let geometry = |strip: StatusStrip| {
+        strip
+            .items
+            .into_iter()
+            .map(|(b, a)| (a, b.width, b.height))
+            .collect::<Vec<_>>()
+    };
+    for size in [1., 1.5, 2.4] {
+        let mut key = fixture();
+        key.size = size;
+        key.status.privacy.camera = true;
+        eprintln!("liquid symbols: reference at {size}");
+        let original = geometry(StatusStrip::draw(gfx, key.clone(), "12:30")?);
+        key.liquid = true;
+        for level in 0..=5 {
+            key.status.volume = (level < 5).then_some(Volume {
+                muted: level == 4,
+                level: level.min(3),
+                percent: 50,
+            });
+            eprintln!("liquid symbols: size={size}, volume={level}");
+            assert_eq!(geometry(StatusStrip::draw(gfx, key.clone(), "12:30")?), original);
+        }
+        gfx.flush_released_drawings()?;
+        crate::gfx::visual_test::pump();
+    }
+    gfx.check_device()
 }
 
 #[test]
@@ -111,7 +176,8 @@ fn status_strip_reuses_only_matching_artwork_and_clock() -> Result<()> {
     }
     assert_eq!(next.items.len(), original.len());
     assert_eq!(next.labels.len(), 1);
-    let mutations: [fn(&mut StatusKey); 11] = [
+    let mutations: [fn(&mut StatusKey); 12] = [
+        |k| k.liquid = true,
         |k| k.size = 1.25,
         |k| k.ink = Ink::Dark,
         |k| k.unread = true,

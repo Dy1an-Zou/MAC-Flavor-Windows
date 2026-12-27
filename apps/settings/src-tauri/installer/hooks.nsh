@@ -38,7 +38,9 @@
   ${If} $MuelleDockStopped = 1
     !insertmacro MUELLE_RESTORE_TASKBAR
   ${EndIf}
-  !insertmacro MUELLE_FREE_HOOK
+  ${If} $MuelleDockStopped = 1
+    !insertmacro MUELLE_FREE_HOOK
+  ${EndIf}
   !insertmacro MUELLE_STOP_SETTINGS
 !macroend
 
@@ -64,11 +66,9 @@
   ${Loop}
 !macroend
 
-; The genie's hook DLL is loaded into other programs while the dock runs.
-; They let go of it once the dock has quit and they handle a message, which
-; it prompts, but an idle one may still hold it. A file in use can be renamed,
-; though not replaced or deleted: move it aside, so the new copy can be
-; written, and delete it (and any left from earlier runs) where possible.
+; An earlier build may have left an animation DLL mapped until a program
+; handles its next message. Only clean up that legacy file after shutdown.
+; Current builds do not ship it or wait for other applications to release it.
 !macro MUELLE_FREE_HOOK
   Push $9
   Delete "$INSTDIR\mac_flavor_windows_hook.*.old"

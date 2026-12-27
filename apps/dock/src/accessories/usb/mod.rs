@@ -31,6 +31,10 @@ use windows::{
 pub const FLAG: &str = "--accessory-usb-query";
 const INTERVAL: Duration = Duration::from_secs(60);
 const LIMIT: usize = 8;
+const USER_REFRESH_GAP: Duration = Duration::from_secs(4);
+const RETRY_MISSING: Duration = Duration::from_secs(8);
+const KNOWN_RECEIVER_LIMIT: Duration = Duration::from_secs(120);
+const EMPTY_RECEIVER_INTERVAL: Duration = Duration::from_secs(300);
 /// A device behind a receiver stops answering while it sleeps: a G305 does
 /// after a few seconds without movement, which is most of the time someone
 /// types. Its last reading stays this long, as the reference monitor does
@@ -194,6 +198,7 @@ struct Entry {
     generation: u64,
     next: Instant,
     failures: u8,
+    last_completed: Option<Instant>,
     devices: Vec<Held>,
 }
 /// One device's last reading and when its receiver last reported it.
@@ -242,6 +247,7 @@ impl Sources {
                 generation: self.generation,
                 next: Instant::now(),
                 failures: 0,
+                last_completed: None,
                 devices: Vec::new(),
             },
         );
@@ -318,12 +324,14 @@ impl Sources {
         Ok(())
     }
     /// An explicit look at the panel can request a fresh power report. Keep
-    /// the single probe queue and never bypass backoff or poll in a loop.
+    /// single in-flight probe; an explicit look may interrupt backoff once
+    /// the last query has cooled down. Repeated requests coalesce.
     pub fn refresh_power(&mut self, now: Instant) {
         for (path, entry) in &mut self.entries {
-            if entry.failures == 0
-                && self.in_flight.as_ref().is_none_or(|(busy, _)| busy != path)
-                && entry.next.saturating_duration_since(now) <= INTERVAL - Duration::from_secs(4)
+            if self.in_flight.as_ref().is_none_or(|(busy, _)| busy != path)
+                && entry
+                    .last_completed
+                    .is_none_or(|at| now.saturating_duration_since(at) >= USER_REFRESH_GAP)
                 && protocol::profile_path(path).is_some_and(|profile| {
                     matches!(profile.model, Model::Logitech | Model::LogitechHeadset)
                 })
@@ -393,7 +401,11 @@ impl Sources {
             .get_mut(&response.path)
             .filter(|entry| entry.generation == response.generation)?;
         let now = Instant::now();
+        entry.last_completed = Some(now);
         let previous = std::mem::take(&mut entry.devices);
+        let receiver =
+            protocol::profile_path(&response.path).is_some_and(|p| p.model == Model::Logitech);
+        let mut first_miss = false;
         let failed = response.result.is_err();
         let mut diagnostic = None;
         match response.result {
@@ -425,6 +437,7 @@ impl Sources {
                             kind: reading.kind,
                             percent: reading.percent,
                             conflicting: false,
+                            last_known: false,
                             active_audio: false,
                             charging: reading.charging,
                             usb: true,
@@ -459,11 +472,28 @@ impl Sources {
                 && !entry.devices.iter().any(|fresh| fresh.slot == held.slot)
             {
                 // Sleeping devices keep their last level, never a live charge indicator.
+                first_miss |= !held.device.last_known;
+                held.device.last_known = true;
                 held.device.charging = false;
                 entry.devices.push(held);
             }
         }
-        entry.next = now + retry_delay(entry.failures);
+        // Give an initial transport failure and each newly missing slot one
+        // quick retry. An empty but responsive receiver is not a failure.
+        // The worker never polls while the monitor is suspended.
+        let normal = retry_delay(entry.failures);
+        let delay = if !receiver {
+            normal
+        } else if first_miss || (entry.failures == 1 && entry.devices.is_empty()) {
+            RETRY_MISSING
+        } else if !entry.devices.is_empty() {
+            normal.min(KNOWN_RECEIVER_LIMIT)
+        } else if !failed {
+            EMPTY_RECEIVER_INTERVAL
+        } else {
+            normal
+        };
+        entry.next = now + delay;
         diagnostic
     }
     pub fn devices(&self) -> impl Iterator<Item = &Device> {
@@ -615,6 +645,118 @@ mod tests {
         assert_eq!(sources.devices().count(), 1);
         sources.remove(long);
         assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    fn bolt_handles_partial_readings_sleep_and_a_panel_refresh_per_device() {
+        let path = r"\\?\hid#vid_046d&pid_c548&mi_02#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "bolt".into());
+        let generation = sources.entries[path].generation;
+        let done = |result| Completed {
+            path: path.into(),
+            generation,
+            result,
+        };
+        let mouse = Reading {
+            slot: 1,
+            kind: Kind::Mouse,
+            percent: Some(90),
+            charging: false,
+        };
+        let keys = Reading {
+            slot: 2,
+            kind: Kind::Keyboard,
+            percent: Some(30),
+            charging: true,
+        };
+        sources.complete(done(Ok(vec![mouse.clone(), keys.clone()])));
+        sources.complete(done(Ok(vec![mouse.clone()])));
+        let delay = |src: &Sources| {
+            let entry = &src.entries[path];
+            let Some(completed) = entry.last_completed else {
+                panic!("receiver has not completed its query");
+            };
+            entry.next.saturating_duration_since(completed)
+        };
+        assert_eq!(delay(&sources), RETRY_MISSING);
+        let Some(keyboard) = sources.devices().find(|v| v.kind == Kind::Keyboard) else {
+            panic!("a partial response removed the cached keyboard");
+        };
+        assert!(keyboard.last_known && !keyboard.charging);
+        assert_eq!(keyboard.percent, Some(30));
+        assert!(
+            sources
+                .devices()
+                .any(|v| v.kind == Kind::Mouse && !v.last_known)
+        );
+        sources.complete(done(Ok(vec![mouse.clone()])));
+        assert_eq!(delay(&sources), INTERVAL);
+        for _ in 0..6 {
+            sources.complete(done(Err(anyhow::anyhow!("timeout"))));
+        }
+        assert_eq!(delay(&sources), KNOWN_RECEIVER_LIMIT);
+        let Some(at) = sources.entries[path].last_completed else {
+            panic!("missing completion time")
+        };
+        sources.refresh_power(at + USER_REFRESH_GAP - Duration::from_millis(1));
+        assert_eq!(delay(&sources), KNOWN_RECEIVER_LIMIT);
+        sources.in_flight = Some((path.into(), generation));
+        sources.refresh_power(at + USER_REFRESH_GAP);
+        assert_eq!(delay(&sources), KNOWN_RECEIVER_LIMIT);
+        sources.in_flight = None;
+        sources.refresh_power(at + USER_REFRESH_GAP);
+        assert_eq!(delay(&sources), USER_REFRESH_GAP);
+        sources.complete(done(Ok(vec![keys, mouse])));
+        assert_eq!(delay(&sources), INTERVAL);
+        assert_eq!(sources.devices().count(), 2);
+        assert!(sources.devices().all(|v| !v.last_known));
+        assert!(
+            sources
+                .devices()
+                .any(|v| v.kind == Kind::Keyboard && v.charging)
+        );
+        sources.remove(path);
+        assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    fn a_receiver_timeout_at_startup_earns_one_short_retry() {
+        let path = r"\\?\hid#vid_046d&pid_c548&mi_02#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "bolt".into());
+        let generation = sources.entries[path].generation;
+        for delay in [RETRY_MISSING, retry_delay(2), retry_delay(3)] {
+            sources.complete(Completed {
+                path: path.into(),
+                generation,
+                result: Err(anyhow::anyhow!("timeout")),
+            });
+            let Some(at) = sources.entries[path].last_completed else {
+                panic!("missing completion time")
+            };
+            assert_eq!(sources.deadline(), Some(at + delay));
+            assert_eq!(sources.devices().count(), 0);
+        }
+    }
+
+    #[test]
+    fn an_empty_receiver_backs_off_but_can_be_checked_explicitly() {
+        let path = r"\\?\hid#vid_046d&pid_c547&mi_02#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "lightspeed".into());
+        let generation = sources.entries[path].generation;
+        sources.complete(Completed {
+            path: path.into(),
+            generation,
+            result: Ok(vec![]),
+        });
+        let Some(at) = sources.entries[path].last_completed else {
+            panic!("missing completion time")
+        };
+        assert_eq!(sources.deadline(), Some(at + EMPTY_RECEIVER_INTERVAL));
+        sources.refresh_power(at + USER_REFRESH_GAP);
+        assert_eq!(sources.deadline(), Some(at + USER_REFRESH_GAP));
     }
 
     #[test]

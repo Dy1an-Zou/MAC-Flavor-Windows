@@ -41,24 +41,25 @@ const BEND_END: f32 = 0.5;
 /// The image starts sliding at this fraction.
 const SLIDE_START: f32 = 0.15;
 
-fn smoothstep(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
-}
-
 impl Genie {
     /// How far the side edges have bent toward the slot at time `t` (0..=1).
     #[must_use]
     pub fn bend(t: f32) -> f32 {
-        smoothstep(t / BEND_END)
+        // Integrate a 30 x² (1-x)² speed profile. Both velocity and
+        // acceleration meet the stationary sides smoothly at the handoff.
+        // Sample in f64 so rounding near the ends doesn't reverse a strip.
+        let x = f64::from((t / BEND_END).clamp(0.0, 1.0));
+        (x.powi(3) * (10.0 + x * (-15.0 + 6.0 * x))) as f32
     }
 
     /// How far the image has slid into the slot at time `t` (0..=1).
     #[must_use]
     pub fn slide(t: f32) -> f32 {
-        let x = ((t - SLIDE_START) / (1.0 - SLIDE_START)).clamp(0.0, 1.0);
-        // Accelerating, like something being pulled in.
-        x * x
+        // 60 x³ (1-x)² peaks later than the bend, keeping the pull into the
+        // slot while braking smoothly. Restore plays this same track backwards
+        // and now starts at rest instead of at the maximum incoming speed.
+        let x = f64::from(((t - SLIDE_START) / (1.0 - SLIDE_START)).clamp(0.0, 1.0));
+        (x.powi(4) * (15.0 + x * (-24.0 + 10.0 * x))) as f32
     }
 
     /// Left and right edges of the image at screen height `y`.
@@ -194,6 +195,39 @@ mod tests {
     #[test]
     fn top_edge_should_not_move_before_the_slide_starts() {
         assert_eq!(targets(SLIDE_START)[0].top, 100.0);
+    }
+
+    #[test]
+    fn motion_is_bounded_monotone_and_still_at_the_phase_joins() {
+        for curve in [Genie::bend, Genie::slide] {
+            assert_eq!(curve(-0.1), 0.0);
+            assert_eq!(curve(1.1), 1.0);
+            let mut previous = 0.0;
+            for i in 0..=4096 {
+                let value = curve(i as f32 / 4096.0);
+                assert!((previous..=1.0).contains(&value));
+                previous = value;
+            }
+        }
+        assert_eq!(Genie::bend(BEND_END), 1.0);
+        assert!(Genie::bend(0.01) < 0.0001);
+        assert!(1.0 - Genie::bend(BEND_END - 0.01) < 0.0001);
+        assert!(Genie::slide(SLIDE_START + 0.01) < 0.0001);
+        assert!((0.15..0.25).contains(&Genie::slide(BEND_END)));
+    }
+
+    #[test]
+    fn restore_emerges_inside_the_slot_before_unfolding() {
+        // launch() samples the reverse path in 30 equal intervals. Previously
+        // the first interval alone jumped 74 px for this 960 px flight.
+        let first = targets(1.0 - 1.0 / 30.0);
+        assert_eq!(first.len(), 1);
+        let tip = first[0];
+        assert!((0.0..2.0).contains(&(GENIE.slot.bottom - tip.top)));
+        assert_eq!((tip.left, tip.right), (GENIE.slot.left, GENIE.slot.right));
+        let unfolding = targets(1.0 - 6.0 / 30.0);
+        assert!(unfolding[0].top < GENIE.slot.top);
+        assert!(unfolding[0].right - unfolding[0].left > tip.right - tip.left);
     }
 
     #[test]

@@ -48,6 +48,9 @@ const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 /// The window class of a UWP or shell surface outside an app frame.
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 
+mod hidden;
+mod topmost;
+pub use hidden::has_hidden_main_window;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackedWindow {
     pub hwnd: isize,
@@ -74,9 +77,14 @@ pub fn normalize_id(id: &str) -> String {
 #[derive(Debug, Default)]
 pub struct WindowTracker {
     app_ids: HashMap<isize, String>,
-    /// Native dialogs owned by disposable child copies of our own executable
-    /// (such as `--shell-worker` for emptying the Recycle Bin, issue #170).
+    /// Dialogs belonging to our own shell workers or Windows' file picker.
     ignored_helpers: HashSet<isize>,
+    /// Ordinary windows at minimize start, by handle and owning process.
+    ordinary: HashMap<isize, u32>,
+    /// Windows that were on screen and that their app hid without closing
+    /// them, as WeChat, Discord or Steam do when they go to the notification
+    /// area. They keep their entry in `app_ids`.
+    hidden: HashSet<isize>,
 }
 
 impl WindowTracker {
@@ -142,7 +150,7 @@ impl WindowTracker {
                             self.app_ids.insert(key, id.clone());
                             id
                         }
-                        ResolvedApp::OwnHelper => {
+                        ResolvedApp::Helper => {
                             self.ignored_helpers.insert(key);
                             return None;
                         }
@@ -157,15 +165,46 @@ impl WindowTracker {
             })
             .collect();
 
-        // Remove closed windows because Windows reuses their handles.
-        self.app_ids
-            .retain(|hwnd, _| windows.iter().any(|window| window.hwnd == *hwnd));
+        // Retain previously visible tray windows in the same pass that
+        // evicts closed handles. Reuse the set across refreshes.
+        self.hidden.clear();
+        let hidden = &mut self.hidden;
+        self.app_ids.retain(|hwnd, id| {
+            if windows.iter().any(|window| window.hwnd == *hwnd) {
+                return true;
+            }
+            if hidden::keeps_app_open(id) && hidden::is_hidden(HWND(*hwnd as *mut _)) {
+                hidden.insert(*hwnd);
+                return true;
+            }
+            false
+        });
         self.ignored_helpers.retain(|hwnd| {
             candidates
                 .iter()
                 .any(|candidate| candidate.0 as isize == *hwnd)
         });
         windows
+    }
+
+    /// Apps with a window hidden since it was last seen on screen, as of the
+    /// last `list`: still open, in the notification area.
+    #[must_use]
+    pub fn hidden_apps(&self) -> Vec<&str> {
+        let mut apps: Vec<&str> = self
+            .hidden
+            .iter()
+            .filter_map(|hwnd| self.app_ids.get(hwnd).map(String::as_str))
+            .collect();
+        apps.sort_unstable();
+        apps.dedup();
+        apps
+    }
+
+    /// Whether `hwnd` is one of the windows behind `hidden_apps`.
+    #[must_use]
+    pub fn is_hidden_window(&self, hwnd: isize) -> bool {
+        self.hidden.contains(&hwnd)
     }
 }
 
@@ -678,6 +717,14 @@ fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
     false
 }
 
+/// The window itself, not the monitor's foreground or an unrelated overlay.
+/// Used to leave fullscreen windows out of the dock's animation policy.
+#[must_use]
+pub fn window_is_fullscreen(hwnd: isize) -> bool {
+    crate::system::window_screen(hwnd)
+        .is_some_and(|screen| fills_screen(HWND(hwnd as *mut _), screen))
+}
+
 fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
     // SAFETY: Read-only queries with stack outputs; none sends a synchronous
     // message to the app, so a hung player cannot block the dock here.
@@ -926,7 +973,7 @@ fn is_app_window(hwnd: HWND, show_other_workspaces: bool) -> bool {
 
 enum ResolvedApp {
     Id(String),
-    OwnHelper,
+    Helper,
     Pending,
 }
 
@@ -939,6 +986,18 @@ fn own_executable() -> Option<&'static str> {
 
 fn is_own_executable(image: &str, own: Option<&str>) -> bool {
     own.is_some_and(|own| image.eq_ignore_ascii_case(own))
+}
+
+/// Only the system copy hosting other applications' Open and Save dialogs.
+#[must_use]
+pub fn is_file_picker(image: &str) -> bool {
+    static PICKER: OnceLock<Option<String>> = OnceLock::new();
+    PICKER
+        .get_or_init(|| {
+            crate::control_panel::system_directory().map(|dir| format!(r"{dir}\PickerHost.exe"))
+        })
+        .as_deref()
+        .is_some_and(|picker| image.eq_ignore_ascii_case(picker))
 }
 
 fn resolve_app_id(hwnd: HWND) -> ResolvedApp {
@@ -969,15 +1028,13 @@ fn resolve_app_id(hwnd: HWND) -> ResolvedApp {
         .ok()
         .map(|()| String::from_utf16_lossy(&buffer[..len as usize]));
 
-        // Disposable helper instances of the dock itself (e.g. `--shell-worker`
-        // running native Recycle Bin / file operation dialogs, issue #170) must
-        // not spawn a "Muelle" app icon in the Dock.
+        // Skip helper dialogs before they can supply a packaged identity.
         if image
             .as_deref()
-            .is_some_and(|path| is_own_executable(path, own_executable()))
+            .is_some_and(|path| is_own_executable(path, own_executable()) || is_file_picker(path))
         {
             let _ = CloseHandle(process);
-            return ResolvedApp::OwnHelper;
+            return ResolvedApp::Helper;
         }
 
         len = buffer.len() as u32;
@@ -1004,6 +1061,9 @@ fn resolve_app_id(hwnd: HWND) -> ResolvedApp {
 }
 
 fn desktop_window_identity(hwnd: HWND, program: &str) -> Option<String> {
+    if let Some(client) = hidden::steam_client(program) {
+        return Some(client);
+    }
     if let Some(id) = crate::browser_profiles::window_id(hwnd, program) {
         return Some(id);
     }
@@ -1626,6 +1686,18 @@ mod tests {
     fn normalize_id_should_keep_packaged_app_ids_untouched() {
         let id = "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
         assert_eq!(normalize_id(id), id);
+    }
+
+    #[test]
+    fn only_the_system_dialog_host_is_a_file_picker() {
+        let Some(dir) = crate::control_panel::system_directory() else {
+            panic!("Windows system directory unavailable");
+        };
+        assert!(is_file_picker(&format!(r"{dir}\PICKERHOST.EXE")));
+        assert!(!is_file_picker(&format!(r"{dir}\notepad.exe")));
+        assert!(!is_file_picker(r"C:\Tools\PickerHost.exe"));
+        assert!(!is_file_picker(r"C:\Tools\Windows\System32\PickerHost.exe"));
+        assert!(!is_file_picker("PickerHost.exe"));
     }
 
     #[test]

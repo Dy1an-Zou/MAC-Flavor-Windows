@@ -19,16 +19,13 @@ const sidecars = join(output, "sidecars");
 mkdirSync(sidecars, { recursive: true });
 const main = "mac-flavor-windows-settings.exe";
 const dock = "mac-flavor-windows";
-const hook = "mac_flavor_windows_hook.dll";
 if (input.toLowerCase() !== realpathSync(output).toLowerCase()) {
   copyFileSync(join(input, main), join(output, main));
 }
 copyFileSync(join(input, dock + ".exe"), join(sidecars, dock + "-x86_64-pc-windows-msvc.exe"));
-copyFileSync(join(input, hook), join(sidecars, hook));
 
 const config = JSON.parse(readFileSync(join(settings, "src-tauri", "tauri.bundle.conf.json"), "utf8"));
 config.bundle.externalBin = [join(sidecars, dock)];
-config.bundle.resources = { [join(sidecars, hook)]: hook };
 config.bundle.createUpdaterArtifacts = false;
 const cli = join(settings, "node_modules", "@tauri-apps", "cli", "tauri.js");
 const result = spawnSync(process.execPath, [

@@ -14,16 +14,13 @@ try {
     $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
     $triple = 'x86_64-pc-windows-msvc'
 
-    cargo build --release -p mac-flavor-windows -p mac-flavor-windows-hook
+    cargo build --release --locked -p mac-flavor-windows
     if ($LASTEXITCODE) { throw 'cargo build muelle failed' }
 
     # Tauri bundles sidecars from src-tauri/binaries/<name>-<target triple>.exe.
     $binaries = Join-Path $root 'apps/settings/src-tauri/binaries'
     New-Item -ItemType Directory -Force $binaries -ErrorAction Stop | Out-Null
     Copy-Item (Join-Path $target 'release/mac-flavor-windows.exe') (Join-Path $binaries "mac-flavor-windows-$triple.exe") -Force -ErrorAction Stop
-    # The genie's minimize hook, installed next to mac-flavor-windows.exe (a bundle resource).
-    Copy-Item (Join-Path $target 'release/mac_flavor_windows_hook.dll') (Join-Path $binaries 'mac_flavor_windows_hook.dll') -Force -ErrorAction Stop
-
     $configs = @('--config', 'src-tauri/tauri.bundle.conf.json')
     if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
         Write-Warning 'TAURI_SIGNING_PRIVATE_KEY is not set: building without the updater signature.'

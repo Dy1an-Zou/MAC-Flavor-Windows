@@ -6,10 +6,41 @@
 mod status_strip_tests;
 
 use anyhow::{Context, Result};
+use crate::gfx::liquid_symbols::Symbol;
 use muelle_config::{IslandPosition, IslandStyle, MenuBarIcon, PlayerStyle, UsageGauge};
 use muelle_shell::{accessories::Kind as AccessoryKind, status::Network, system};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Right-side status refreshes must not shape every menu title again.
+pub(super) struct Headings {
+    names: Vec<String>,
+    scale: f32,
+    ink: Ink,
+    brushes: Vec<LabelBrush>,
+    more: LabelBrush,
+}
+impl Headings {
+    fn new(
+        gfx: &Gfx,
+        model: &crate::app::global_menu::Model,
+        scale: f32,
+        ink: Ink,
+    ) -> Result<Self> {
+        let names: Vec<_> = model.headings().skip(1).map(str::to_owned).collect();
+        let brushes = names
+            .iter()
+            .map(|s| gfx.text_brush_fitted(s, scale, 13., false, ink, 140. * scale))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            names,
+            scale,
+            ink,
+            brushes,
+            more: gfx.text_brush_sized("»", scale, 15., true, ink)?,
+        })
+    }
+}
 use windows::{
     Foundation::TimeSpan,
     UI::Composition::{
@@ -100,11 +131,13 @@ fn walk_gap<const N: usize>(
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct StatusKey {
     layout: super::layout::Layout,
+    liquid: bool,
     size: f32,
     clock_scale: f32,
     ink: Ink,
     notifications: bool,
     unread: bool,
+    silenced: bool,
     status: super::Status,
     battery: Option<system::Battery>,
     accessories: [Option<super::AccessoryReading>; 3],
@@ -117,10 +150,12 @@ impl StatusKey {
         Self {
             size,
             layout: look.widgets.layout,
+            liquid: look.material == muelle_config::Material::LiquidGlass && look.contrast.is_none(),
             clock_scale: look.scale * f32::from(look.widgets.clock_size) / 13.0,
             ink,
             notifications: look.widgets.notifications,
             unread: look.widgets.notifications && look.unread_notifications,
+            silenced: look.widgets.notifications && look.notifications_silenced,
             status: look.status,
             battery: look.battery,
             accessories: look.accessories,
@@ -242,7 +277,12 @@ impl StatusStrip {
         // The notification bell, when chosen, takes the very end of the bar.
         if key.notifications {
             items.push((
-                gfx.notification_bell_brush(glyph::NOTIFICATIONS, size * 0.87, ink, key.unread)?,
+                gfx.notification_bell_brush(
+                    glyph::bell(key.silenced),
+                    size * 0.87,
+                    ink,
+                    key.unread,
+                )?,
                 Action::Notifications,
             ));
         }
@@ -253,7 +293,11 @@ impl StatusStrip {
             ));
         }
         items.push((
-            gfx.control_center_brush(size * 0.82, ink)?,
+            if key.liquid {
+                gfx.liquid_symbol(Symbol::Controls, size, ink)?
+            } else {
+                gfx.control_center_brush(size * 0.82, ink)?
+            },
             Action::QuickSettings,
         ));
         // Privacy indicators, as the Windows tray shows them: something is
@@ -273,7 +317,12 @@ impl StatusStrip {
             }
         }
         if key.layout.visible(Action::Search) {
-            items.push((symbol(&[(glyph::SEARCH, 1.0)])?, Action::Search));
+            let search = if key.liquid {
+                gfx.liquid_symbol(Symbol::Search, size, ink)?
+            } else {
+                symbol(&[(glyph::SEARCH, 1.0)])?
+            };
+            items.push((search, Action::Search));
         }
         // A disabled radio and an absent output still need an accessible
         // way back in. A hidden icon can also be reached in Control Center.
@@ -295,7 +344,10 @@ impl StatusStrip {
                 items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
             }
         }
-        if let Some(volume) = status.volume {
+        if key.liquid {
+            let level = status.volume.filter(|v| !v.muted).map(|v| v.level.min(3));
+            items.push((gfx.liquid_symbol(Symbol::Speaker(level), size, ink)?, Action::Sound));
+        } else if let Some(volume) = status.volume {
             let speaker = if volume.muted {
                 glyph::MUTE
             } else {
@@ -337,9 +389,7 @@ impl StatusStrip {
                 !key.layout.combined && key.layout.visible(Action::Accessory(Some(d.kind)))
             })
         {
-            let value = device
-                .percent
-                .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
+            let value = device.figure();
             if key.layout.percent {
                 labels.push((
                     Action::Accessory(Some(device.kind)),
@@ -424,7 +474,8 @@ impl MenuBar {
     ) -> Result<ContainerVisual> {
         let c = &gfx.compositor;
         let scale = look.scale;
-        let ink = if look.light {
+        let left = self.wallpaper.ends(look).left;
+        let ink = if left.light {
             rgba(0, 0, 0, 220)
         } else {
             rgba(255, 255, 255, 240)
@@ -463,8 +514,7 @@ impl MenuBar {
                 }
             }
             MenuBarIcon::Macos => {
-                let brush =
-                    gfx.macos_icon_brush(side, if look.light { Ink::Dark } else { Ink::Light })?;
+                let brush = gfx.macos_icon_brush(side, left.ink())?;
                 add_visual(c, &parts, &brush.cast()?, 0.0, 0.0, side, side)?;
             }
             MenuBarIcon::Custom => {
@@ -527,7 +577,12 @@ impl MenuBar {
         } else {
             height
         };
-        let ink = if look.light { Ink::Dark } else { Ink::Light };
+        let ends = self.wallpaper.ends(look);
+        let ink = ends.left.ink();
+        let protect = look.material == muelle_config::Material::LiquidGlass
+            && look.glass.has_backdrop()
+            && look.tint.is_none()
+            && look.contrast.is_none();
 
         let root = c.CreateContainerVisual()?;
         root.SetSize(Vector2 {
@@ -555,12 +610,14 @@ impl MenuBar {
             theme.apply_backdrop_strength(&fill, index)?;
             layers.InsertAtTop(&fill)?;
         }
+        ends.draw(c, &layers, Vector2::new(width, height))?;
 
         // `lift` raises an item above the middle of the bar.
         let place = |layers: &windows::UI::Composition::VisualCollection,
                      item: &LabelBrush,
                      left: f32,
-                     lift: f32|
+                     lift: f32,
+                     side: super::wallpaper::Side|
          -> Result<SpriteVisual> {
             let visual = c.CreateSpriteVisual()?;
             visual.SetSize(Vector2 {
@@ -573,11 +630,15 @@ impl MenuBar {
                 Z: 0.0,
             })?;
             visual.SetBrush(&item.brush)?;
+            if protect {
+                side.shadow(c, &visual, item, scale)?;
+            }
             layers.InsertAtTop(&visual)?;
             Ok(visual)
         };
 
         self.zones.clear();
+        self.heading_hits.clear();
         let mut left_end = px(if look.widgets.circle {
             ICON_MARGIN
         } else {
@@ -604,7 +665,7 @@ impl MenuBar {
                     side + inset * 2.0,
                     height - px(6.0),
                     (height - px(6.0)) / 2.0,
-                    pressed_fill(look.light),
+                    pressed_fill(ends.left.light),
                     None,
                 )?;
             }
@@ -637,7 +698,26 @@ impl MenuBar {
             )?;
             // Centring the line box leaves the letters low, under the tall
             // ascent of Segoe UI: this centres the capitals on the icon.
-            let visual = place(&layers, &name, left_end, px(NAME_LIFT))?;
+            if look.global.is_some() {
+                let x = (left_end - px(6.))
+                    .max(icon_end.map_or(0., |end| end + px(ICON_PRESSED_INSET).max(slop)));
+                let edge = left_end + name.width + px(8.);
+                if look.global_marked == Some(0) {
+                    add_rounded_box(
+                        c,
+                        &layers,
+                        x,
+                        px(2.),
+                        edge - x,
+                        height - px(4.),
+                        px(6.),
+                        pressed_fill(ends.left.light),
+                        None,
+                    )?;
+                }
+                self.heading_hits.push((0, x, edge));
+            }
+            let visual = place(&layers, &name, left_end, px(NAME_LIFT), ends.left)?;
             if look.dim_app {
                 visual.SetOpacity(0.45)?;
             }
@@ -677,6 +757,9 @@ impl MenuBar {
                         Z: 0.0,
                     })?;
                     visual.SetBrush(&brush.brush)?;
+                    if protect {
+                        ends.left.shadow(c, &visual, brush, scale)?;
+                    }
                     layers.InsertAtTop(&visual)?;
                 }
                 left += widths[column];
@@ -698,7 +781,7 @@ impl MenuBar {
         let strip = StatusStrip::prepare(
             &mut self.status_strip,
             gfx,
-            StatusKey::new(look, size, ink),
+            StatusKey::new(look, size, ends.right.ink()),
             &look.clock,
         )?;
         let reserve = if look.widgets.island && (look.track.is_some() || look.usage_enabled) {
@@ -706,7 +789,10 @@ impl MenuBar {
         } else {
             0.
         };
-        let space = (right - left_end - px(10.) - reserve).max(0.);
+        // Under pressure reserve room for one overflow button. Keep the
+        // central island and the right-hand indicators independently usable.
+        let minimum = if look.global.is_some() { px(46.) } else { 0. };
+        let space = (right - left_end - px(10.) - reserve - minimum).max(0.);
         let fit = strip.fit(space, px(spacing), px(5.), (5. * size).round());
         let gap = fit.gap;
         let reach = slop.min((gap / 2.).floor());
@@ -725,7 +811,7 @@ impl MenuBar {
                 && let Some((_, label)) = strip.labels.iter().find(|(a, _)| a == action)
             {
                 right -= label.width;
-                place(&layers, label, right, 0.)?;
+                place(&layers, label, right, 0., ends.right)?;
                 right -= (5. * size).round();
             }
             let left = right - item.width;
@@ -734,10 +820,10 @@ impl MenuBar {
                     .tray
                     .icons()
                     .iter()
-                    .any(|i| i.id == id && i.plate[usize::from(look.light)])
+                    .any(|i| i.id == id && i.plate[usize::from(ends.right.light)])
             {
                 let pad = px(1.6);
-                let fill = if look.light {
+                let fill = if ends.right.light {
                     rgba(37, 41, 49, 241)
                 } else {
                     rgba(246, 247, 251, 242)
@@ -754,11 +840,39 @@ impl MenuBar {
                     None,
                 )?;
             }
-            place(&layers, item, left, 0.0)?;
+            place(&layers, item, left, 0.0, ends.right)?;
             push_status_zone(&mut self.zones, left - reach, zone_right + reach, *action);
             right = left - gap;
         }
         for &(left, end, action) in &self.zones[first_status..] {
+            if let Action::TrayIcon(id) = action
+                && let Some(target) = self.bar_tray_drag.as_ref().and_then(|d| d.target)
+            {
+                use crate::tray::Slot;
+                let edge = match target {
+                    Slot::Before(n) if n == id => Some(left),
+                    Slot::After(n) if n == id => Some(end),
+                    _ => None,
+                };
+                if let Some(edge) = edge {
+                    let ink = if ends.right.light {
+                        rgba(0, 83, 188, 255)
+                    } else {
+                        rgba(128, 206, 255, 255)
+                    };
+                    add_rounded_box(
+                        c,
+                        &highlight.Children()?,
+                        edge - px(1.),
+                        px(4.),
+                        px(2.),
+                        height - px(8.),
+                        px(1.),
+                        ink,
+                        None,
+                    )?;
+                }
+            }
             if self.status_pressed.or(look.held) == Some(action) {
                 let inset = reach - px(6.).min(reach);
                 add_rounded_box(
@@ -769,7 +883,7 @@ impl MenuBar {
                     end - left - inset * 2.,
                     height - px(4.),
                     px(7.),
-                    pressed_fill(look.light),
+                    pressed_fill(ends.right.light),
                     None,
                 )?;
             }
@@ -785,6 +899,71 @@ impl MenuBar {
             ));
         }
 
+        if let Some(model) = look.global.as_ref() {
+            if self.heading_labels.as_ref().is_none_or(|cached| {
+                cached.scale != scale
+                    || cached.ink != ink
+                    || !cached
+                        .names
+                        .iter()
+                        .map(String::as_str)
+                        .eq(model.headings().skip(1))
+            }) {
+                self.heading_labels = Some(Headings::new(gfx, model, scale, ink)?);
+            }
+            if let Some(cached) = &self.heading_labels {
+                let limit = (right - px(8.)).min(if look.widgets.island {
+                    width * 0.5 - px(108.)
+                } else {
+                    width
+                });
+                let mut x = (left_end + px(8.)).max(self.heading_hits.last().map_or(0., |h| h.2));
+                let padding = px(8.);
+                let more_width = cached.more.width + padding * 2.;
+                for (idx, label) in cached.brushes.iter().enumerate() {
+                    let step = label.width + padding * 2.;
+                    let rest = if idx + 1 < cached.brushes.len() {
+                        more_width
+                    } else {
+                        0.
+                    };
+                    let folded = x + step + rest > limit;
+                    let (index, label, span) = if folded {
+                        (crate::app::global_menu::OVERFLOW, &cached.more, more_width)
+                    } else {
+                        (idx + 1, label, step)
+                    };
+                    if x + span > limit {
+                        break;
+                    }
+                    if look.global_marked == Some(index) {
+                        add_rounded_box(
+                            c,
+                            &layers,
+                            x,
+                            px(2.),
+                            span,
+                            height - px(4.),
+                            px(6.),
+                            pressed_fill(ends.left.light),
+                            None,
+                        )?;
+                    }
+                    let item = place(&layers, label, x + padding, px(NAME_LIFT), ends.left)?;
+                    if look.dim_app {
+                        item.SetOpacity(0.55)?;
+                    }
+                    self.heading_hits.push((index, x, x + span));
+                    x += span;
+                    left_end = x;
+                    if folded {
+                        break;
+                    }
+                }
+            }
+        } else {
+            self.heading_labels = None;
+        }
         self.island_hits.clear();
         self.volume_controls = None;
         self.progress_controls = None;

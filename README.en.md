@@ -1,131 +1,154 @@
 # MAC-Flavor Windows
 
-[简体中文](README.md) · **English** · [Upstream README](README.upstream.md)
+[简体中文](README.md) · **English** · [Seven updates in one image](docs/flavor-mac/launch/highlights.en.svg) · [Hive log](docs/flavor-mac/updates.en.md)
 
-![MAC-Flavor Windows, with Xiatiao in sunglasses on the snack bag](docs/flavor-mac/flavor.webp)
+![A new look for the bag. Xiatiao takes the stage in sunglasses, flanked by bees.](docs/flavor-mac/launch/hero.webp)
 
-**Windows is the first ingredient. Mac is the flavor.**
+**Windows is the first ingredient. Mac is the flavor.**<br>
+Now with honey for a smoother finish.
 
-We call our take on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) **MAC-Flavor Windows**. Look up to check your remaining AI quota. Look down to pick a file from the Dock. The cat on the bag? It’s up there on your menu bar.
+A Dock, a menu bar and a crew of pixel bees to keep an eye on your Codex tasks, all on Windows.
 
-**Unreleased source** · [Build MAC-Flavor Windows](docs/flavor-mac/BUILD.md) · [Fixes and compatibility](docs/flavor-mac/CHANGELOG.en.md#unreleased) · [Privacy](docs/flavor-mac/PRIVACY.md)
+**[Download the portable ZIP for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [Setup and rollback](#install) · [Privacy](docs/flavor-mac/PRIVACY.md#english)
 
-**[Download Preview 2 for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [What's new](docs/flavor-mac/CHANGELOG.en.md) · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [MAC-Flavor Windows source](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac)
+0.2.0-alpha.1 · Unsigned community prerelease. Quit the old Dock and back up your shared settings before switching.
 
-> **0.1.46 Preview 2** predates the rename. Quit the running dock, extract the entire ZIP to a new folder and run `muelle.exe`. This community preview is unsigned. Both editions share preferences, so check the [upgrade and rollback notes](docs/flavor-mac/CHANGELOG.en.md) first. The upstream app stays on `main`. The fork lives on `flavor-mac`.
+> **Xiatiao**　“I’m the face on the bag. Today I’ll hand the mic to the bees who made the honey.”
 
-## A little honey in the mix
+![02　A little more Mac in every bite](docs/flavor-mac/launch/02-glass.en.svg)
 
-![Now with Codex Hive · A worker carries a letter to the queen above a pool of honey](docs/flavor-mac/hive/codex-hive.png)
-
-**The queen is your main Codex task. Each worker is a subtask.** Pick a bee to follow and the meadow scrolls past behind it. When it heads back to the queen, watch what it brings.
-
-<table>
-  <tr>
-    <td width="50%" valign="top" align="center">
-      <a href="docs/flavor-mac/hive/bee-mail.png"><img src="docs/flavor-mac/hive/bee-mail.png" width="560" alt="Now with Bee Mail"></a><br>
-      <picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
-        <img src="docs/flavor-mac/hive/report.gif" width="560" alt="A worker gives the queen an update and heads back out">
-      </picture><br>
-      An update, then back to the flowers.
-    </td>
-    <td width="50%" valign="top" align="center">
-      <a href="docs/flavor-mac/hive/paid-naps.png"><img src="docs/flavor-mac/hive/paid-naps.png" width="560" alt="Now with Paid Naps"></a><br>
-      <picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
-        <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="After delivery, the worker flies home and tucks into bed">
-      </picture><br>
-      One last delivery, then a paid nap.
-    </td>
-  </tr>
-</table>
-
-**Hover over the meadow** to see elapsed time, member status and recent handoffs. Switch tasks at the top left. Select a cell or a name to follow that bee. Pin the panel or replay a visit. Switching views leaves work running.
-
-<details>
-<summary>See the Hive panel and task picker</summary>
-
-<p align="center">
-  <img src="docs/flavor-mac/hive/panel.png" width="646" alt="The queen and three workers, 12 minutes and 30 seconds into the task, following Blueberry">
-</p>
-<p align="center">
-  <img src="docs/flavor-mac/hive/picker.png" width="646" alt="Task picker with the option to return to automatic selection">
-</p>
-
-The dock rendered the panel offscreen with sample tasks. The two loops use the same sprites to illustrate the sequence. Live timing follows the task.
-
-</details>
-
-Enable the menu bar and **Show the island**. Leave a little room on the bar. The Hive reads local Codex data in read-only mode. The panel uses Chinese labels and shows task names without message bodies. [What changed and how to hide the Hive](docs/flavor-mac/CHANGELOG.en.md) · [Artwork and layered files](docs/flavor-mac/hive/README.md)
-
-**Rearrange tray icons directly.** In the menu bar icon panel, drag to reorder or move icons between hidden and pinned groups. Right-click an icon to use its app’s own menu.
-
-## 92% left, at a glance
-
-When we took these screenshots, we’d used 8% of our weekly Codex quota. The menu bar showed **92%**. No subtraction required.
+Choose **Liquid Glass** in Appearance and enable Dock lighting. Run the pointer along the Dock and watch a glint follow it. Look closer and you’ll see the reflection of your wallpaper bend at the edge.
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/en/menu.png">
-    <img src="docs/flavor-mac/menu-en.gif" width="1152" alt="Menu bar showing the remaining weekly Codex quota, Bluetooth connections, separate audio levels, and battery levels for a mouse and keyboard">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/launch/hover.png">
+    <img src="docs/flavor-mac/launch/hover.gif" width="840" alt="Dock icons magnify as the simulated pointer travels across the bar">
   </picture>
 </p>
 
-Are your headphones connected? Check Bluetooth. Sound has separate sliders for your speakers and microphone. Accessories shows both battery levels together. A [green bolt](docs/flavor-mac/CHANGELOG.en.md) appears when a supported mouse reports it is charging.
+The Dock renders this motion preview with a sample background and a simulated pointer. Liquid Glass takes its refracted edge colors from your own wallpaper.
+
+![03　Polished down to the last icon](docs/flavor-mac/launch/03-icons.en.svg)
+
+Tall icons, round icons, icons with a little too much space around them. We adjusted the corners, padding and shadows to bring them into line. Like an app just as it is? Right-click its icon to remove the tile.
+
+![Original icons above, light tiles below, on light and dark backgrounds](docs/flavor-mac/launch/tiles.png)
+
+![04　Just look up](docs/flavor-mac/launch/04-menu.en.svg)
+
+Snowy peak on the left, night sky on the right? The Liquid Glass menu bar can use dark text on one end and white on the other. Open Control Center to slide the brightness and volume up or down.
+
+<p align="center">
+  <img src="docs/flavor-mac/launch/center-light.png" width="43%" alt="Light Control Center">
+  <img src="docs/flavor-mac/launch/center-dark.png" width="43%" alt="Dark Control Center">
+</p>
 
 <details>
-<summary>Full-size screenshots · Light mode</summary>
-<br>
-<a href="docs/flavor-mac/bar-light.png"><img src="docs/flavor-mac/bar-light.png" alt="Menu bar with 92% of the Codex quota left"></a>
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/en/center-light.png"><img src="docs/flavor-mac/en/center-light.png" alt="Control Center · Light"></a><br><a href="docs/flavor-mac/en/devices-light.png"><img src="docs/flavor-mac/en/devices-light.png" alt="Accessories · Light"></a></td>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/en/audio-light.png"><img src="docs/flavor-mac/en/audio-light.png" alt="Sound · Light"></a><br><a href="docs/flavor-mac/en/bluetooth-light.png"><img src="docs/flavor-mac/en/bluetooth-light.png" alt="Bluetooth · Light"></a></td>
-  </tr>
-</table>
+<summary>What do you see through the glass?</summary>
+
+Move a window behind the Dock and Windows blurs it in real time. The curve at the very edge comes from the local wallpaper. Text in the window stays straight. The Dock calculates how light bends across the curved rim using a refractive index of 1.46. When the wallpaper is unavailable, the system backdrop remains.
+
+We also checked icon spacing against a Mac mini. At 2× scale, the icons we measured on both machines were about 104 pixels wide with their centers 136 pixels apart. We used those proportions to tune the tiles around the apps’ own Windows icons.
+
+Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/apps/dock/src/scene/refraction.rs) and [tile renderer](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/crates/muelle-shell/src/tiles.rs). We compared approaches in the [Windows desktop composition samples](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples), [liquid-glass](https://github.com/ziuus/liquid-glass) and [Dual Kawase Blur](https://github.com/alex47/Dual-Kawase-Blur).
+
 </details>
+
+![05　Your AI is out gathering nectar](docs/flavor-mac/launch/05-hive.en.svg)
+
+**The queen in the crown is your main Codex task. Each worker represents a subtask.** Hover over the meadow and click a worker’s name to follow it. What will it bring the queen this time? A progress report, or a jar of honey?
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
+    <img src="docs/flavor-mac/hive/report.gif" width="560" alt="A worker reports to the queen and heads back out to the flowers">
+  </picture>
+</p>
+
+After a report, it’s back to the flowers. After delivery?
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
+    <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="A worker tucks in for a nap in the hive">
+  </picture>
+</p>
+
+![06　Bees have a life outside work](docs/flavor-mac/launch/06-life.en.svg)
+
+**Xiaokui**　“Leave the light on. I’m seeing Lizi tonight.”
+
+Open Life (生活) to visit a neighbor, grab a bite or catch a movie with Xiaokui. Back home, change the bedding and turn on the honey lamp. A visitor at the door? See if you recognize those wings. Your Codex tasks keep running while you’re out.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/launch/visit.png">
+    <img src="docs/flavor-mac/launch/visit.gif" width="704" alt="A visiting worker enters Xiaokui’s room with both antennae and feet visible">
+  </picture>
+</p>
+
+[See Xiaokui’s favorite places and bedtime routine](docs/flavor-mac/updates.en.md#after-hours)
+
+![07　How much honey is left?](docs/flavor-mac/launch/07-quota.en.svg)
+
+Turn on **Also show weekly balance** to see the current window on the left and the week on the right. No mental math.
 
 <details>
-<summary>Full-size screenshots · Dark mode</summary>
-<br>
-<a href="docs/flavor-mac/bar-dark.png"><img src="docs/flavor-mac/bar-dark.png" alt="Menu bar with 92% of the Codex quota left"></a>
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/en/center-dark.png"><img src="docs/flavor-mac/en/center-dark.png" alt="Control Center · Dark"></a><br><a href="docs/flavor-mac/en/devices-dark.png"><img src="docs/flavor-mac/en/devices-dark.png" alt="Accessories · Dark"></a></td>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/en/audio-dark.png"><img src="docs/flavor-mac/en/audio-dark.png" alt="Sound · Dark"></a><br><a href="docs/flavor-mac/en/bluetooth-dark.png"><img src="docs/flavor-mac/en/bluetooth-dark.png" alt="Bluetooth · Dark"></a></td>
-  </tr>
-</table>
+<summary>Watch the menu bar demo and check whether the headphones connected</summary>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/en/menu.png">
+  <img src="docs/flavor-mac/menu-en.gif" width="1152" alt="An earlier preview showing the Codex balance, Bluetooth, audio and accessory batteries">
+</picture>
+
 </details>
 
-## Downloads fan out
+![08　Fresh from Downloads](docs/flavor-mac/launch/08-download.en.svg)
 
-Click Downloads and up to 15 recent files fan out from the Dock. The newest one lands right by your pointer. **Drag a filename or thumbnail straight into another app.** Click to open, or press `Esc` during a drag to cancel.
+A bounce means your file is ready. **Drag its name or thumbnail straight into an app.** Press `Esc` to cancel.
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/en/downloads.png">
-    <img src="docs/flavor-mac/downloads-en.gif" width="325" alt="The Downloads stack opening and closing, with Salt and Pepper.png closest to the Dock and Open in File Explorer at the top">
+    <img src="docs/flavor-mac/downloads-en.gif" width="325" alt="The Downloads stack opens in an arc with the newest file closest to the Dock">
   </picture>
 </p>
 
-Watch the ring fill as you download. If the browser can't supply a reliable percentage, the arc spins. Once the file is ready, the icon bounces and settles back into place. [See the progress and charging indicators](docs/flavor-mac/CHANGELOG.en.md)
+![09　One cat per bag](docs/flavor-mac/launch/09-cat.en.svg)
 
-## One cat per bag
-
-“Xiatiao” (虾条) means shrimp chips. It’s also the name of the little cat in sunglasses. Between strolls along the menu bar, Xiatiao squeezes in a few reps.
+“Xiatiao” (虾条) means shrimp chips. It’s also the name of the cat on the bag. Between walks along your menu bar, Xiatiao squeezes in a few reps.
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/xiatiao.png">
-    <img src="docs/flavor-mac/xiatiao.gif" width="520" alt="Xiatiao takes a walk, hops, flashes heart-shaped eyes, walks back and lifts weights">
+    <img src="docs/flavor-mac/xiatiao.gif" width="520" alt="Xiatiao hops, flashes heart-shaped eyes and starts lifting weights">
   </picture>
 </p>
 
----
+![10　A few more tricks](docs/flavor-mac/launch/10-more.en.svg)
 
-The dock rendered the menus offscreen. We added captions and a pointer. The Codex balance is a real snapshot. Device names, battery and audio levels, the clock and filenames are examples. We slowed down the Downloads animation and used the Settings preview for Xiatiao’s routine.
+Turn down just the browser during a call. Charge the mouse and only its battery gets a lightning bolt. Drag your favorite tray icons into the menu bar group to keep them in sight.
 
-The worker’s flight uses the Honey Bee sprite from Terraria by Re-Logic. The queen, sleep poses and banners were made with LibreSprite. [Art credits](docs/flavor-mac/hive/README.md)
+**[Open the hive log](docs/flavor-mac/updates.en.md)** for global app menus, Mac keyboard shortcuts and notifications.
 
-Thanks to [Cristian Olivera](https://github.com/CristianOlivera1) and [everyone who contributes to Muelle](https://github.com/crafter-station/Muelle/graphs/contributors). [Upstream project](https://github.com/crafter-station/Muelle) · [MIT license](LICENSE)
+<a id="install"></a>
+## Open the bag
+
+1. Quit the running Dock and Settings. Back up `%APPDATA%\Muelle`, the folder these editions share.
+2. Check the ZIP’s SHA-256 against the [release](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1). Extract the entire ZIP to a new folder and run `mac-flavor-windows.exe`. Keep the Settings app beside it. Settings requires WebView2.
+3. To see the hive, enable the menu bar and **Show the island**, leaving room for the meadow. To roll back, quit this version and launch the old one from its own folder. Restore your backup with both versions closed if needed.
+
+**Task titles may be visible during screen sharing.** Hive reads local Codex indexes and session events. The panel hides message bodies. Quota checks can contact providers with your signed-in clients’ credentials. Weather also goes online. [Privacy and opt-outs](docs/flavor-mac/PRIVACY.md#english)
+
+<details>
+<summary>Demo notes and art credits</summary>
+
+The Dock animation uses translucent mode in a private composition tree. The app renders the Chinese Control Center and Life previews offscreen with sample data. Codex events determine when bees actually fly. The hive GIFs illustrate a report and a delivery. The menu demo uses offscreen renders from an earlier preview with captions and a pointer added. The 92% reading came from a real snapshot. Other details such as devices and filenames are examples. Downloads plays in slow motion. Xiatiao’s routine comes from Settings.
+
+The worker’s flight uses the Honey Bee sprite from Terraria by Re-Logic. The original game art belongs to its respective rights holders. [Art credits and layered source files](docs/flavor-mac/hive/README.md)
+
+</details>
+
+Based on [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46). Thanks to [Cristian Olivera](https://github.com/CristianOlivera1) and [everyone who contributes to Muelle](https://github.com/crafter-station/Muelle/graphs/contributors).
+
+[Fork source](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac) · [Build guide](docs/flavor-mac/BUILD.md) · [Upstream README](README.upstream.md) · [MIT code license](LICENSE)

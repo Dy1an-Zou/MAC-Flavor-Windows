@@ -2,11 +2,41 @@
 
 # MAC-Flavor Windows release notes
 
-<a id="unreleased"></a>
-## MAC-Flavor Windows · Unreleased
+[Illustrated Hive Log](updates.en.md) · [This release](#alpha-1) · [In development](#unreleased) · [Build instructions](BUILD.md) · [Privacy](PRIVACY.md#english)
 
-The dock, Settings, minimize hook and GitHub project now use MAC-Flavor Windows. The existing preference and cache folders stay in place. Quit the old dock before switching. Keep the three matching binaries together. [Build instructions](BUILD.md)
+<a id="alpha-1"></a>
+## 0.2.0-alpha.1 · Public prerelease
 
+[Download the Windows x64 portable ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [Source for this build](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
+
+The dock and Settings now use the name **MAC-Flavor Windows**. This prerelease comes as an unsigned portable ZIP without an installer. It keeps your preferences, pinned items and cache locations.
+
+### Upgrade or roll back
+
+1. Disable startup at login in the old version. Quit both the dock and Settings. Back up the shared `%APPDATA%\Muelle` folder and keep the old program directory.
+2. Check the ZIP’s SHA-256 and extract it to a fresh folder. Keep `mac-flavor-windows.exe` and `mac-flavor-windows-settings.exe` from the same archive together. Run the first file. Settings requires WebView2.
+3. Window animations now use out-of-process Windows event notifications. Leave the old animation DLL in the old directory. Enable startup at login for only one version.
+4. To roll back, disable startup at login for this version, quit the dock and Settings, then launch the old copy. Restore saved preferences only while both versions are closed.
+
+### Dock and menu bar
+
+- In Liquid Glass, Windows blurs the live background. The dock refracts your local wallpaper at its edges. Turn on **Dock shimmer** to make the highlight follow the pointer.
+- Icon tiles have smoother corners, revised padding, highlights and shadows. You can keep the original app icons.
+- With default opacity, each end of the Liquid Glass menu bar can choose light or dark text independently based on the wallpaper beneath it. Custom tints and high contrast retain the theme or system colors.
+- Control Center cards follow the curve of the outer panel. Borders are lighter, brightness and sound use pill-shaped sliders, and text keeps its proportions as the panel opens.
+- Expand App Volume to adjust individual apps. Click an app’s icon to mute or unmute it. Speaker and microphone controls remain independent.
+- Tray-only apps no longer take up extra dock slots. Pinned icons stay put. Downloads checks the Windows thumbnail cache first and can generate missing previews from local images in the background.
+
+### Hive Life
+
+- Switch to Life in the Hive panel. Xiaokui can visit Lizi, eat out, stop by the pub or catch a movie. Choose from three designs in each of seven furnishing categories. The room is saved locally in `hive-life.json`.
+- Wing colors distinguish visiting bees and member portraits. Workers lose their headgear and the colored strips under their feet. The queen keeps her crown. Workers on the task strip still have blue wings.
+
+### System features and fixes
+
+- Settings → System adds Mac-style banners in the upper right. Recognized text banners use a light or dark frosted preview. The original banner returns as the pointer approaches. Windows retains native replies, media and actions. High contrast, displays without a free right edge and unsupported layouts keep their Windows interface.
+- Settings → Menu Bar adds global menus that follow the active app. Move across headings to switch open menus. File Explorer gets a Go menu. The Window menu lists the app’s windows. Narrow screens put extra headings under the ellipsis.
+- Settings → System adds optional Mac keyboard shortcuts. Use either Windows key as ⌘ and Alt as ⌥. Press ⌘ Space for search. In File Explorer, ⇧⌘N creates a folder and ⌘I opens Properties. Win+L still locks the computer. The feature starts off.
 - File drops respect the requested copy or move and the operations allowed by the source. Ambiguous uninstall entries open Windows settings. Temporarily missing shortcuts no longer dissolve a pinned group.
 - Recovery checks the watchdog before hiding the taskbar. The dock renews the reserved area on each display after sleep or an Explorer restart. Genie releases windows that leave its control.
 - The wheel reads the current output and preserves mute. Microphone status follows external changes. A cancelled tray gesture cannot activate another icon. Switching libraries releases the previous track.
@@ -14,6 +44,16 @@ The dock, Settings, minimize hook and GitHub project now use MAC-Flavor Windows.
 - Search drops stale results, handles IME replacement and respects calculator parentheses. Import validates before rotating the backup and waits for pending saves.
 - Pinned folder lists open beside the clicked icon on secondary screens. A failed pet window creation no longer triggers an immediate retry loop.
 - Settings loads languages on demand. Uninstall preserves shared preferences and recovery files.
+
+<a id="unreleased"></a>
+<a id="mac-flavor-windows--unreleased"></a>
+## In development
+
+Follow the [`flavor-mac` commits](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/commits/flavor-mac/) for ongoing work. See the [release page](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases) for the contents of each download.
+
+---
+
+The file names, animation DLL, update channel and verification results below apply only to their respective historical builds.
 
 ## 0.1.46 Preview 2 · December 25, 2026
 

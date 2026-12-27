@@ -7,6 +7,26 @@ $hooksPath = (Resolve-Path (Join-Path $PSScriptRoot '../apps/settings/src-tauri/
 $hooks = Get-Content -LiteralPath $hooksPath -Raw
 $restorePath = Join-Path (Split-Path $hooksPath) 'taskbar.nsh'
 $restore = Get-Content -LiteralPath $restorePath -Raw
+# Both distribution paths must omit the retired animation DLL. Keep uninstall
+# cleanup for upgrades from the old build, but never bundle its stale output.
+$root = Split-Path -Parent $PSScriptRoot
+foreach ($file in 'apps/settings/src-tauri/tauri.bundle.conf.json',
+                  'apps/settings/scripts/bundle-windows.mjs',
+                  'scripts/build-installer.ps1',
+                  'Cargo.lock') {
+    $source = Get-Content -LiteralPath (Join-Path $root $file) -Raw
+    if ($source -match '(?i)mac[-_]flavor[-_]windows[-_]hook|muelle_hook\.dll') {
+        throw "Retired minimize hook in $file"
+    }
+}
+$observer = Get-Content -LiteralPath (Join-Path $root 'apps/dock/src/app/lifecycle.rs') -Raw
+if ($observer -notmatch '(?s)SetWinEventHook\(\s*EVENT_SYSTEM_MINIMIZESTART,\s*EVENT_SYSTEM_MINIMIZEEND,\s*None,\s*Some\(on_win_event\),\s*0,\s*0,\s*WINEVENT_OUTOFCONTEXT\s*\|\s*WINEVENT_SKIPOWNPROCESS\s*,?\s*\)') {
+    throw 'Minimize events must remain out of process and never load a library in the target.'
+}
+$legacy = Get-ChildItem -LiteralPath (Join-Path $root 'apps/dock/src') -Recurse -File -Filter '*.rs' |
+    Select-String -Pattern '\bWH_CBT\b|Muelle\.PreMinimize|mac_flavor_windows_hook\.dll'
+if ($legacy) { throw "In-process animation hook returned in $($legacy[0].Path)" }
+Write-Host 'PASS: animation stays in the dock and both packaging paths exclude the legacy DLL'
 if ($hooks.Contains('--restore') -or -not $hooks.Contains('--quit') -or
     $hooks.IndexOf('FindProcessCurrentUser') -gt $hooks.IndexOf('!insertmacro MUELLE_RESTORE_TASKBAR')) {
     throw 'Stop and wait for the dock/guard before restoring; never restore alongside a running dock.'

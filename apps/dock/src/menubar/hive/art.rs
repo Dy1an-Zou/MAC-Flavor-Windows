@@ -23,8 +23,9 @@ pub(super) enum Part {
 }
 
 pub(super) struct Art {
-    bees: IconImage,
-    things: IconImage,
+    pub(super) bees: IconImage,
+    pub(super) residents: IconImage,
+    pub(super) things: IconImage,
     dorm: IconImage,
     meadow: [IconImage; 3],
     pub worker: IconImage,
@@ -34,7 +35,7 @@ pub(super) struct Art {
     surfaces: HashMap<Part, CompositionDrawingSurface>,
 }
 
-fn decode(bytes: &[u8], w: u32, h: u32) -> Result<IconImage> {
+pub(super) fn decode(bytes: &[u8], w: u32, h: u32) -> Result<IconImage> {
     let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info()?;
     let mut bgra = vec![0; (w * h * 4) as usize];
     let frame = reader.next_frame(&mut bgra)?;
@@ -59,7 +60,14 @@ fn decode(bytes: &[u8], w: u32, h: u32) -> Result<IconImage> {
     })
 }
 
-fn region(src: &IconImage, x: usize, y: usize, w: usize, h: usize, flip: bool) -> IconImage {
+pub(super) fn region(
+    src: &IconImage,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    flip: bool,
+) -> IconImage {
     let stride = src.width as usize;
     let mut bgra = Vec::with_capacity(w * h * 4);
     for row in y..y + h {
@@ -74,10 +82,45 @@ fn region(src: &IconImage, x: usize, y: usize, w: usize, h: usize, flip: bool) -
         bgra,
     }
 }
+/// A row per resident. Identify friends by the three wing shades already in
+/// each frame, without adding pixels over antennae, legs or the room behind.
+/// Row zero is Xiaokui, rows 1–4 are visitors and row five is the queen.
+fn residents(bees: &IconImage) -> IconImage {
+    let row = bees.width as usize * 20 * 4;
+    let worker = &bees.bgra[..row];
+    let mut bgra = Vec::with_capacity(6 * row);
+    bgra.extend_from_slice(worker);
+    for shades in [
+        [0xa64a63u32, 0xef8991, 0xffcbb9], // peach
+        [0x277d71, 0x66c5a1, 0xb9f2ce],    // mint
+        [0x7056a2, 0xb497e9, 0xe4d1ff],    // lilac
+        [0x3566a2, 0x5caff1, 0xb4eaff],    // sky
+    ] {
+        let start = bgra.len();
+        bgra.extend_from_slice(worker);
+        for p in bgra[start..].chunks_exact_mut(4) {
+            let color = match p[..] {
+                [0xab, 0x7a, 0x5f, 255] => shades[0],
+                [0xcd, 0xb8, 0x93, 255] => shades[1],
+                [0xdb, 0xd5, 0xb5, 255] => shades[2],
+                _ => continue,
+            };
+            p[..3].copy_from_slice(&color.to_le_bytes()[..3]);
+        }
+    }
+    bgra.extend_from_slice(&bees.bgra[row..]);
+    IconImage {
+        width: bees.width,
+        height: 120,
+        bgra,
+    }
+}
+
 impl Art {
     pub fn load() -> Result<Self> {
         let bees = decode(include_bytes!("art/bees.png"), 280, 40)?;
         Ok(Self {
+            residents: residents(&bees),
             worker: region(&bees, 0, 0, 20, 20, true),
             queen: region(&bees, 0, 20, 20, 20, false),
             snooze: region(&bees, 160, 0, 20, 20, true),

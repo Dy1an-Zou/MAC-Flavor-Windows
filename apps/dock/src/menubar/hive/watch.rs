@@ -1,6 +1,8 @@
 //! One read-only watcher shared by every display. No I/O on the UI thread.
 //! Idle: one SQLite data_version and file stats. No per-frame window messages.
 use super::{
+    life::{Preferences, Rooms},
+    links::Links,
     model::{Activity, Choice, Selection, Snapshot, State, label},
     tail::Tail,
 };
@@ -27,11 +29,13 @@ pub(super) enum Command {
     Follow(String, Option<String>),
     Refresh,
     Wake,
+    SaveRoom,
 }
 
 #[derive(Default)]
 struct Shared {
     state: Mutex<Arc<Snapshot>>,
+    rooms: Rooms,
     panels: AtomicUsize,
     displays: AtomicUsize,
     deadline: AtomicI64,
@@ -81,6 +85,13 @@ impl Feed {
     pub fn command(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
     }
+    pub fn preferences(&self) -> (Preferences, bool) {
+        self.shared.rooms.current()
+    }
+    pub fn save_room(&self, prefs: Preferences) {
+        self.shared.rooms.change(prefs);
+        self.command(Command::SaveRoom);
+    }
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.shared.queued.store(false, Ordering::Release);
         self.shared
@@ -117,15 +128,17 @@ struct Directory {
 impl Directory {
     fn from_rows(rows: &[Thread]) -> Self {
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-        for row in rows
-            .iter()
-            .filter(|r| r.path.starts_with("/root/") && !r.parent.is_empty())
-        {
+        for row in rows.iter().filter(|r| {
+            (r.path.starts_with("/root/") || r.path.starts_with("/task/")) && !r.parent.is_empty()
+        }) {
             children.entry(&row.parent).or_default().push(&row.id);
         }
         let mut result = Self::default();
         let mut choices = Vec::new();
-        for row in rows.iter().filter(|r| r.parent.is_empty()) {
+        for row in rows
+            .iter()
+            .filter(|r| r.parent.is_empty() && !r.independent)
+        {
             let mut queue = vec![row.id.as_str()];
             let mut ids = HashSet::from([row.id.clone()]);
             let mut index = 0;
@@ -166,6 +179,7 @@ impl Directory {
 fn picker_counts_nested_workers_once_and_excludes_unrelated_rows() {
     let row = |id: &str, parent: &str, path: &str| Thread {
         id: id.to_owned(),
+        independent: false,
         parent: parent.to_owned(),
         path: path.to_owned(),
         name: String::new(),
@@ -186,7 +200,11 @@ fn picker_counts_nested_workers_once_and_excludes_unrelated_rows() {
 fn same_tree(a: &[Thread], b: &[Thread]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(a, b)| {
-            a.id == b.id && a.name == b.name && a.path == b.path && a.parent == b.parent
+            a.id == b.id
+                && a.name == b.name
+                && a.path == b.path
+                && a.parent == b.parent
+                && a.independent == b.independent
         })
 }
 
@@ -221,6 +239,7 @@ fn visible_event_history_matches_a_stable_sort_with_ties() {
 
 struct Reader {
     index: Index,
+    links: Links,
     sessions: PathBuf,
     rows: Vec<Thread>,
     directory: Directory,
@@ -234,6 +253,7 @@ impl Reader {
     fn open(home: &Path) -> Option<Self> {
         Some(Self {
             index: Index::open(&index_file(home)?)?,
+            links: Links::default(),
             sessions: home.join("sessions").canonicalize().ok()?,
             rows: Vec::new(),
             directory: Directory::default(),
@@ -255,7 +275,7 @@ impl Reader {
             Command::Follow(root, None) => {
                 self.selection.pins.remove(&root);
             }
-            Command::Refresh | Command::Wake => {}
+            Command::Refresh | Command::Wake | Command::SaveRoom => {}
         }
     }
 
@@ -270,7 +290,8 @@ impl Reader {
             self.last_query = Instant::now();
             let version = self.index.revision()?;
             if dirty || self.version != Some(version) {
-                let rows = self.index.directory()?;
+                let mut rows = self.index.directory()?;
+                self.links.resolve(&self.sessions, &mut rows);
                 self.version = Some(version);
                 let changed = rows != self.rows;
                 if changed {
@@ -316,12 +337,15 @@ impl Reader {
             .iter()
             .find(|r| {
                 r.parent.is_empty()
+                    && !r.independent
                     && Some(&r.id) == chosen
                     && (self.selection.root.is_some() || r.updated > (now / 1000) - 120)
             })
             .or_else(|| {
                 self.selection.root = None;
-                self.rows.iter().find(|r| r.parent.is_empty())
+                self.rows
+                    .iter()
+                    .find(|r| r.parent.is_empty() && !r.independent)
             });
         let Some(root) = root else {
             self.tails.clear();
@@ -333,13 +357,31 @@ impl Reader {
         self.tails.retain(|id, _| ids.contains(id));
         for row in self.rows.iter().filter(|row| ids.contains(&row.id)) {
             let need = self.tails.get(&row.id).is_none_or(|t| {
-                t.member.state == State::Offline || (force && t.member.state == State::Unknown)
+                t.member.state == State::Offline
+                    || (force && t.member.state == State::Unknown)
+                    || (!t.member.queen && t.member.path != row.path)
             });
             if need {
+                let controller = if row.independent {
+                    self.rows.iter().find(|p| p.id == row.parent).map(|p| {
+                        if p.id == root.id {
+                            "/root".to_owned()
+                        } else {
+                            p.path.clone()
+                        }
+                    })
+                } else {
+                    None
+                };
                 self.tails.insert(
                     row.id.clone(),
-                    Tail::new(row, &self.sessions, row.id == root.id),
+                    Tail::new(row, &self.sessions, row.id == root.id, controller),
                 );
+            } else if !row.name.is_empty()
+                && row.independent
+                && let Some(t) = self.tails.get_mut(&row.id)
+            {
+                t.member.name = label(&row.name);
             }
         }
     }
@@ -357,7 +399,21 @@ impl Reader {
             .position(|choice| self.tails.contains_key(&choice.id))
             .unwrap_or(0);
         view.members = self.tails.values().map(|t| t.member.clone()).collect();
-        view.events = latest_events(self.tails.values().flat_map(|t| &t.events));
+        let initial = self
+            .rows
+            .iter()
+            .filter(|r| r.independent && self.tails.contains_key(&r.id))
+            .filter_map(|r| {
+                let parent = &self.tails.get(&r.parent)?.member.path;
+                self.links.dispatch(&r.id, parent, &r.path)
+            })
+            .collect::<Vec<_>>();
+        view.events = latest_events(
+            self.tails
+                .values()
+                .flat_map(|t| &t.events)
+                .chain(initial.iter()),
+        );
         if view
             .members
             .iter()
@@ -380,6 +436,8 @@ impl Reader {
 }
 
 fn run(home: PathBuf, hwnd: isize, shared: Arc<Shared>, rx: Receiver<Command>) {
+    let room_path = muelle_config::default_path().with_file_name("hive-life.json");
+    shared.rooms.load(&room_path);
     let mut reader: Option<Reader> = None;
     let mut force = true;
     let mut tick = 0;
@@ -390,6 +448,10 @@ fn run(home: PathBuf, hwnd: isize, shared: Arc<Shared>, rx: Receiver<Command>) {
         // immediately, with one refresh to account for any missed changes.
         if shared.displays.load(Ordering::Acquire) == 0 {
             match rx.recv() {
+                Ok(Command::SaveRoom) => {
+                    shared.rooms.save(&room_path);
+                    continue;
+                }
                 Ok(cmd) => {
                     if let Some(r) = reader.as_mut() {
                         r.apply(cmd);
@@ -473,6 +535,10 @@ fn run(home: PathBuf, hwnd: isize, shared: Arc<Shared>, rx: Receiver<Command>) {
             delay = delay.min(deadline - now + 5)
         }
         match rx.recv_timeout(Duration::from_millis(delay.max(20) as u64)) {
+            Ok(Command::SaveRoom) => {
+                shared.rooms.save(&room_path);
+                tick = 0;
+            }
             Ok(Command::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(cmd) => {
@@ -539,7 +605,13 @@ fn reads_this_codex_install_without_exporting_chat_content() -> anyhow::Result<(
     let other = one
         .choices
         .iter()
-        .find(|c| c.workers > 0 && c.id != one.members[0].id)
+        .find(|c| {
+            c.workers > 0
+                && c.id != one.members[0].id
+                && r.rows
+                    .iter()
+                    .any(|row| row.parent == c.id && row.path.starts_with("/root/"))
+        })
         .context("thread tree")?;
     r.selection.root = Some(other.id.clone());
     r.update(true, true).context("switch tree")?;
@@ -558,5 +630,68 @@ fn reads_this_codex_install_without_exporting_chat_content() -> anyhow::Result<(
         serde_json::to_vec_pretty(&report)?,
     )?;
     anyhow::ensure!(stable > 40 && actual > 0);
+    if let Some(id) = env::var_os("MACFLAVOR_TEST_HIVE_ROOT") {
+        let id = id.to_string_lossy().into_owned();
+        r.apply(Command::Task(Some(id.clone())));
+        let start = Instant::now();
+        r.update(true, true).context("controller")?;
+        let control = r.snapshot();
+        anyhow::ensure!(
+            control
+                .task()
+                .is_some_and(|c| c.id == id && c.workers + 1 == control.members.len())
+        );
+        anyhow::ensure!(
+            control
+                .members
+                .first()
+                .is_some_and(|m| m.queen && m.id == id)
+        );
+        let separate = control.members.iter().filter(|m| m.independent()).count();
+        let count = |a| control.events.iter().filter(|e| e.action == a).count();
+        let report = serde_json::json!({
+            "independent":separate,"agents":control.members.len().saturating_sub(separate+1),
+            "assign":count(super::model::Action::Assign),"instructions":count(super::model::Action::Guide),
+            "reports":count(super::model::Action::Report),"online":control.online,
+            "timed":control.members.iter().filter(|m|m.start>0).count(),
+            "controller_timed":control.members[0].start>0,
+            "read_bytes":r.tails.values().map(|t|t.bytes).sum::<u64>(),
+            "open_us":start.elapsed().as_micros()
+        });
+        std::fs::write(
+            PathBuf::from(env::var_os("MUELLE_HIVE_PREVIEW").context("output")?)
+                .join("dispatch.json"),
+            serde_json::to_vec_pretty(&report)?,
+        )?;
+        anyhow::ensure!(
+            control.online && separate > 0 && control.members[0].start > 0,
+            "no verified independent tasks or missing controller time"
+        );
+        for e in &control.events {
+            if e.action == super::model::Action::Guide || e.action == super::model::Action::Report {
+                let (source, dest) = if e.action == super::model::Action::Guide {
+                    (&e.from, &e.to)
+                } else {
+                    (&e.to, &e.from)
+                };
+                let worker = control
+                    .members
+                    .iter()
+                    .find(|m| &m.path == dest)
+                    .context("worker")?;
+                let parent = control
+                    .members
+                    .iter()
+                    .find(|m| &m.path == source)
+                    .context("parent")?;
+                anyhow::ensure!(
+                    worker.independent()
+                        && r.rows
+                            .iter()
+                            .any(|row| row.id == worker.id && row.parent == parent.id)
+                );
+            }
+        }
+    }
     Ok(())
 }

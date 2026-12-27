@@ -19,8 +19,11 @@ const INSET_COMPACT: f32 = 0.13;
 /// Outer margin at the largest tile scale (`125%`): a fuller squircle that
 /// still leaves room for anti-aliasing and a subtle drop shadow.
 const INSET_FULL: f32 = 0.02;
-/// The corner, as a fraction of the tile: macOS's 185 of 824.
-const RADIUS: f32 = 0.225;
+/// The corner of a 104 px Dock icon recedes ~8 px on the diagonal.
+/// A cubic superellipse reaches that inset with a 38.5 px corner span.
+const CORNER_SPAN: f32 = 0.37;
+/// Keep even the tips of asymmetric art inside the corner diagonal.
+const SAFE_ART: f32 = 0.84;
 /// The art's longer side on its tile at 100%: a white glyph, then art in color.
 const GLYPH_ART: f32 = 0.62;
 const COLOR_ART: f32 = 0.74;
@@ -123,6 +126,10 @@ pub struct Glyph {
     /// The art's outline in the source image: left, top, right, bottom
     /// (exclusive), shadows left out.
     bounds: [u32; 4],
+    /// Alpha coverage relative to a square enclosing the art, and the
+    /// displacement from its centroid to the middle of its bounding box.
+    coverage: f32,
+    balance: [f32; 2],
     /// The art is a tile of its own: it is cut to the Dock's tile instead of
     /// being put on one, so it never looks framed twice.
     tiled: bool,
@@ -172,6 +179,7 @@ impl Glyph {
         let step = (art_width.max(art_height) / SAMPLES).max(1);
         let band = (art_width.min(art_height) / 24).max(step);
         let (mut sampled, mut opaque) = (0usize, 0usize);
+        let (mut mass, mut moment) = (0.0, [0.0; 2]);
         let (mut total, mut chromatic, mut dark) = (0.0f32, 0.0f32, 0.0f32);
         let mut white = 0.0f32;
         let mut hues = [[0.0f32; 4]; HUE_BUCKETS];
@@ -183,10 +191,20 @@ impl Glyph {
                 if pixel[3] >= 200 {
                     opaque += 1;
                 }
+                let cover = f32::from(pixel[3]) / 255.0;
+                if pixel[3] >= OUTLINE_ALPHA {
+                    // Center each sample on its footprint, including partial
+                    // cells at the right and bottom of large source images.
+                    let w = step.min(right - x) as f32;
+                    let h = step.min(bottom - y) as f32;
+                    let weight = cover * w * h;
+                    mass += weight;
+                    moment[0] += weight * ((x - left) as f32 + 0.5 * w);
+                    moment[1] += weight * ((y - top) as f32 + 0.5 * h);
+                }
                 if pixel[3] < 128 {
                     continue;
                 }
-                let cover = f32::from(pixel[3]) / 255.0;
                 let (straight, [lightness, a, b]) = pixel_lab(pixel);
                 total += cover;
                 if lightness > 0.85 && a.hypot(b) <= 0.05 {
@@ -249,8 +267,18 @@ impl Glyph {
         } else {
             [0x80; 3]
         };
+        let balance = if tiled || mass == 0.0 {
+            [0.0; 2]
+        } else {
+            [
+                0.5 - moment[0] / mass / art_width as f32,
+                0.5 - moment[1] / mass / art_height as f32,
+            ]
+        };
         Some(Self {
             bounds: [left, top, right, bottom].map(|value| value as u32),
+            coverage: mass / (art_width.max(art_height) as f32).powi(2),
+            balance,
             tiled,
             single,
             pale: !tiled && white >= total * 0.9,
@@ -375,7 +403,10 @@ pub fn compose_scaled(
     let scale = if glyph.tiled {
         tile / art_width.min(art_height)
     } else {
-        let fraction = art_fraction_for(scale_percent, white.is_some());
+        // A thin logo and a filled square read differently at the same
+        // extent. Limit the optical correction to −6% / +8% of user size.
+        let gain = (1.0 + 0.15 * (0.60 - glyph.coverage)).clamp(0.94, 1.08);
+        let fraction = (art_fraction_for(scale_percent, white.is_some()) * gain).min(SAFE_ART);
         tile * fraction / art_width.max(art_height)
     };
     let width = ((art_width * scale).round() as usize).max(1);
@@ -389,13 +420,20 @@ pub fn compose_scaled(
         Style::Dark => darken(&mut pixels, width, glyph.tiled),
         Style::Tinted(tint) => tinten(&mut pixels, width, glyph.tiled, tint),
     }
+    // Split the difference between geometric and visual centers. A logo
+    // with one heavy stroke must not lose the padding on the opposite side.
+    let origin = |length: usize, balance: f32| {
+        let room = ((tile * SAFE_ART - length as f32) * 0.5).clamp(0.0, tile * 0.03);
+        let shift = (length as f32 * balance * 0.5).clamp(-room, room);
+        ((size - length as f32) * 0.5 + shift).round() as i64
+    };
     let art = Art {
         pixels,
         width,
         height,
         // Centered on whole pixels, so the art stays sharp.
-        left: (side as i64 - width as i64) / 2,
-        top: (side as i64 - height as i64) / 2,
+        left: origin(width, glyph.balance[0]),
+        top: origin(height, glyph.balance[1]),
     };
     let glass = matches!(style, Style::Tinted(_));
     paint(side, Tile::new(size, tile), plate, Some(&art), true, glass)
@@ -463,18 +501,12 @@ fn paint(
         let lab: [f32; 3] =
             std::array::from_fn(|at| plate.top[at] + (plate.bottom[at] - plate.top[at]) * along);
         let row = srgb(lab);
-        // Light catches the top edge more than the bottom.
-        let gleam = if light {
-            0.0
-        } else {
-            0.55 * (1.0 - along * 1.6).max(0.0)
-        };
         for x in 0..side {
             let px = x as f32 + 0.5;
-            let distance = shape.distance(px, py);
+            let (distance, normal_y) = shape.surface(px, py);
             let cover = (0.5 - distance).clamp(0.0, 1.0);
             let shade = if shadow && cover < 1.0 {
-                let below = shape.distance(px, py - drop);
+                let (below, _) = shape.surface(px, py - drop);
                 0.26 * solid * (1.0 - smoothstep(-blur, blur, below))
             } else {
                 0.0
@@ -482,34 +514,27 @@ fn paint(
             if cover <= 0.0 && shade < 0.004 {
                 continue;
             }
-            // Inside the tile, near its edge: 1 at the edge, 0 a rim inward.
-            let edge = (1.0 - (-distance - 0.5) / rim).clamp(0.0, 1.0);
-            let mut color = row;
-            if light {
-                // A hairline, as macOS's white tiles have.
-                for channel in &mut color {
-                    *channel *= 1.0 - 0.11 * edge;
-                }
-            } else {
-                for channel in &mut color {
-                    *channel += (1.0 - *channel) * gleam * edge;
-                }
-            }
+            // A narrow top reflection and a softer return at the lower lip.
+            // Light follows the normal around the corners and falls off
+            // before the artwork. Full-bleed icons get the same finish.
+            let edge = (1.0 - (-distance - 0.35) / rim).clamp(0.0, 1.0);
+            let bevel = 1.0 - smoothstep(0.0, 2.7 * rim, -distance);
+            let top_light = (-normal_y).max(0.0);
+            let bottom = normal_y.max(0.0);
+            let glint = edge * (0.04 + 0.24 * top_light + 0.10 * bottom)
+                + bevel * (0.08 * top_light + 0.035 * bottom);
+            let lip =
+                edge * if light { 0.07 } else { 0.02 } + (bevel - edge).max(0.0) * bottom * 0.075;
             let ink = art.map_or([0.0; 4], |art| art.at(i64::from(x), i64::from(y)));
+            let body = ink[3] + solid * (1.0 - ink[3]);
+            let reflection = if glass { 0.34 * edge } else { 0.0 };
             let out = &mut bgra[((y * side + x) * 4) as usize..][..4];
             for (at, channel) in [(2, 0), (1, 1), (0, 2)] {
-                out[at] = to_byte((ink[channel] + color[channel] * (1.0 - ink[3]) * solid) * cover);
+                let part = ink[channel] + row[channel] * (1.0 - ink[3]) * solid;
+                let lit = (part + (body - part) * glint) * (1.0 - lip);
+                out[at] = to_byte(cover * (lit + (1.0 - lit) * reflection));
             }
-            // The bright rim of a glass tile.
-            let rimmed = if glass { 0.5 * edge } else { 0.0 };
-            if rimmed > 0.0 {
-                for channel in &mut out[..3] {
-                    let part = f32::from(*channel) / 255.0;
-                    *channel = to_byte(part + (cover - part) * rimmed);
-                }
-            }
-            let body = cover * (ink[3] + solid * (1.0 - ink[3]));
-            let body = body + (cover - body) * rimmed;
+            let body = cover * (body + (1.0 - body) * reflection);
             out[3] = to_byte(body + shade * (1.0 - cover));
         }
     }
@@ -783,7 +808,7 @@ fn blend(taps: impl Iterator<Item = ([f32; 4], f32)>) -> [f32; 4] {
 struct Tile {
     center: f32,
     half: f32,
-    radius: f32,
+    span: f32,
 }
 
 impl Tile {
@@ -791,16 +816,29 @@ impl Tile {
         Self {
             center: size / 2.0,
             half: tile / 2.0,
-            radius: tile * RADIUS,
+            span: tile * CORNER_SPAN,
         }
     }
 
-    /// Signed distance from the tile's edge: negative inside.
-    fn distance(&self, x: f32, y: f32) -> f32 {
-        let inner = self.half - self.radius;
+    /// Signed edge distance (negative inside) and vertical surface normal.
+    /// The cubic reaches zero curvature where it joins each straight side.
+    fn surface(&self, x: f32, y: f32) -> (f32, f32) {
+        let inner = self.half - self.span;
         let qx = (x - self.center).abs() - inner;
         let qy = (y - self.center).abs() - inner;
-        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - self.radius
+        let sign = (y - self.center).signum();
+        if qx.min(qy) <= 0.0 {
+            return (qx.max(qy) - self.span, if qy > qx { sign } else { 0.0 });
+        }
+        // Normalize the implicit field by its gradient so the antialiasing
+        // and highlight widths stay constant even along the diagonal.
+        let (xx, yy) = (qx * qx, qy * qy);
+        let length = (qx * xx + qy * yy).cbrt();
+        let norm = (xx * xx + yy * yy).sqrt();
+        (
+            (length - self.span) * length * length / norm,
+            sign * yy / norm,
+        )
     }
 }
 
@@ -1056,15 +1094,67 @@ mod tests {
     }
 
     #[test]
+    fn cubic_corners_match_the_104px_profile_and_meet_the_sides_smoothly() {
+        let tile = Tile::new(104.0, 104.0);
+        for (x, y) in [(21., 1.3), (11.5, 5.3), (8., 8.), (3., 16.), (1., 24.)] {
+            let (distance, ny) = tile.surface(x, y);
+            assert!(distance.abs() < 0.6, "{x} {y}: {distance}");
+            assert!((ny + tile.surface(x, 104. - y).1).abs() < 1e-5);
+        }
+        assert!(tile.surface(tile.span - 3., 0.).0 < 0.01);
+        assert!(tile.surface(tile.span, 0.).0.abs() < 1e-5);
+    }
+
+    #[test]
+    fn sparse_art_grows_and_heavy_strokes_move_towards_center() -> Result<(), &'static str> {
+        let span = |sparse: bool| {
+            let art = image(64, |x, y| {
+                let square = (16..48).contains(&x) && (16..48).contains(&y);
+                (square && (!sparse || x < 24 || (27..37).contains(&y))).then_some(([0; 3], 255))
+            });
+            let glyph = Glyph::measure(&art)?;
+            let tile = compose(&art, &glyph, 96, None, Style::Light);
+            let ink = |&x: &u32| {
+                let [_, _, r, alpha] = pixel(&tile, x, 48);
+                alpha == 255 && r < 60
+            };
+            Some(((0..96).find(ink)?, (0..96).rfind(ink)?))
+        };
+        let (l, r) = span(false).ok_or("solid")?;
+        let (left, right) = span(true).ok_or("sparse")?;
+        assert!(right - left > r - l);
+        assert!((l + r).abs_diff(95) <= 1);
+        assert!((98..=101).contains(&(left + right)), "ink span {left}..={right}");
+        Ok(())
+    }
+
+    #[test]
+    fn full_bleed_has_a_directional_lip_and_never_leaks_unassociated_rgb()
+    -> Result<(), &'static str> {
+        let art = image(104, |_, _| Some(([18, 80, 208], 255)));
+        let glyph = Glyph::measure(&art).ok_or("art")?;
+        for style in [Style::Light, Style::Dark, Style::Tinted([52, 94, 180])] {
+            let tile = compose(&art, &glyph, 104, None, style);
+            assert!(
+                tile.bgra
+                    .chunks_exact(4)
+                    .all(|p| p[..3].iter().all(|v| *v <= p[3]))
+            );
+            if style == Style::Light {
+                let red = |y| pixel(&tile, 52, y)[2];
+                assert!(red(6) > red(97) && red(97) > red(52));
+                assert_eq!(pixel(&tile, 52, 10), [208, 80, 18, 255]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn resizing_keeps_the_average_and_vivid_colors_stay_in_gamut() {
         let flat = image(10, |_, _| Some(([0x80, 0x40, 0xff], 255)));
         let expected = [0x80u8, 0x40, 0xff, 0xff].map(|c| f32::from(c) / 255.0);
-        let glyph = Glyph {
-            bounds: [0, 0, 10, 10],
-            tiled: false,
-            single: None,
-            pale: false,
-            edge: [0; 3],
+        let Some(glyph) = Glyph::measure(&flat) else {
+            panic!("empty square");
         };
         for side in [3, 7, 10, 23] {
             let out = resize(&flat, &glyph, side, side);
@@ -1154,10 +1244,7 @@ mod tests {
             for (column, (icon, tiled)) in icons.iter().zip(&tiles).enumerate() {
                 let glyph = Glyph {
                     bounds: [0, 0, icon.width, icon.height],
-                    tiled: false,
-                    single: None,
-                    pale: false,
-                    edge: [0; 3],
+                    ..glyphs[column]
                 };
                 let plain: Vec<u8> = resize(icon, &glyph, 96, 96)
                     .iter()
@@ -1235,8 +1322,9 @@ mod tests {
         assert!((art_fraction_for(100, false) - COLOR_ART).abs() < 1e-6);
         assert!(art_fraction_for(75, false) < art_fraction_for(100, false));
         assert!(art_fraction_for(100, false) < art_fraction_for(125, false));
-        // Rounded-corner diagonal clearance: 1 - 2 * RADIUS * (1 - 1/sqrt(2)) ~= 0.868.
-        assert!(art_fraction_for(125, false) < 0.85);
+        let clearance = 1.0 - 2.0 * CORNER_SPAN * (1.0 - 0.5f32.cbrt());
+        assert!(art_fraction_for(125, false) < SAFE_ART);
+        assert!(SAFE_ART < clearance);
 
         // A small multi-color icon so we get a white tile with colored inner art.
         let art = image(64, |x, y| {

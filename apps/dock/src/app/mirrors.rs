@@ -5,7 +5,7 @@ use std::time::Instant;
 use anyhow::Result;
 use muelle_core::{
     frame::{DockEdge, Frame as DockFrame},
-    layout::{ItemKind, Metrics, layout},
+    layout::Metrics,
     magnify::{Magnifier, magnify},
     shimmer,
     spring::Spring,
@@ -40,8 +40,11 @@ use crate::scene::{Frame, Scene, SceneInput, SlotContent, Theme};
 use super::{
     APPBAR_CALLBACK, App, ENTER_HALO, Entry, FLOAT_MARGIN, HIDE_DELAY_MS, HIDE_TIMER, HOVER_OMEGA,
     LABEL_ROOM, LEAVE_HALO, Outside, RANGE_IN_ICONS, REVEAL_STRIP, Role, SHADOW_ROOM,
-    SIDE_LABEL_MAX, Stage, StageKey, WM_MOUSELEAVE, place,
-    rendering::{dock_origin, indicator_edge_padding},
+    SIDE_LABEL_MAX, Stage, StageKey, WM_MOUSELEAVE,
+    clock::card_places,
+    mirror_cards::MirrorCard,
+    place,
+    rendering::{dock_origin, fitted_layout, indicator_edge_padding},
     window_of, with_app, with_app_then,
 };
 
@@ -72,10 +75,15 @@ pub(super) struct DockMirror {
     /// 0 out, 1 away: it hides as the main Dock does (issue #235).
     pub(super) slide: Spring,
     pub(super) hovered: Option<usize>,
+    /// Its own copies of the cards at the Dock's end.
+    pub(super) cards: Vec<MirrorCard>,
+    /// The pointer is on one of them.
+    pub(super) card_hover: bool,
 }
 
 impl Drop for DockMirror {
     fn drop(&mut self) {
+        self.cards.clear();
         self.appbar = None;
         // SAFETY: Both HWNDs are owned by this mirror on the UI thread.
         unsafe {
@@ -152,12 +160,14 @@ impl DockMirror {
             target,
             appbar: None,
             stage: None,
-            fullscreen: tracker::foreground_is_fullscreen(screen),
+            fullscreen: tracker::display_is_fullscreen(screen),
             hovering: false,
             cursor: 0.0,
             amount: Spring::at(0.0, HOVER_OMEGA),
             slide: Spring::at(0.0, slide_omega),
             hovered: None,
+            cards: Vec::new(),
+            card_hover: false,
         })
     }
 
@@ -176,7 +186,11 @@ impl DockMirror {
         } else {
             &stage.rest_zone
         };
-        place(self.input, input_zone, visible)
+        place(self.input, input_zone, visible)?;
+        for card in &self.cards {
+            card.card.raise();
+        }
+        Ok(())
     }
 
     fn render(&mut self, download: Option<(&str, f32)>) -> Result<()> {
@@ -203,13 +217,16 @@ impl DockMirror {
             lifts[i] = super::feedback::download_lift(elapsed, stage.icon * super::BOUNCE_HEIGHT);
         }
         let at_rest = self.amount.value == 0.0 && download.is_none();
+        let slide = self.slide.value * stage.slide_distance;
+        stage.places = card_places(stage, None, state.right, slide);
         stage.scene.apply(&Frame {
             state: &state,
+            light: (self.cursor, self.amount.value),
             hovered: self.hovered,
             lifts: &lifts,
             drag: None,
             target: None,
-            slide: self.slide.value,
+            slide,
             snap: at_rest,
             visible: on_screen,
         })
@@ -240,6 +257,7 @@ impl App {
     pub(super) fn sync_dock_mirrors(&mut self, primary_screen: RECT) -> Result<()> {
         if !self.config.dock_all_displays {
             self.dock_mirrors.clear();
+            self.sync_mirror_cards();
             return Ok(());
         }
         // Turning mirrors on need not change the primary scene key. A local
@@ -304,8 +322,8 @@ impl App {
             density: self.config.dock_density,
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
-            widgets: Vec::new(),
-            weather_compact: false,
+            widgets: self.shown_widgets(),
+            card_sizes: self.card_sizes(edge),
             tiles: self.icon_tiles(),
             entries: self.entries_on_display(monitor.screen),
         };
@@ -339,23 +357,8 @@ impl App {
         } else {
             screen_width
         };
-        let kinds: Vec<ItemKind> = key.entries.iter().map(|entry| entry.kind).collect();
-        let mut dock = layout(&kinds, &metrics);
         let available = (length_room - 2.0 * px(FLOAT_MARGIN)).max(1.0);
-        let spread = if edge.is_vertical() {
-            Magnifier {
-                range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
-                max_scale,
-            }
-            .max_growth()
-        } else {
-            0.0
-        };
-        if dock.width + spread > available {
-            metrics = metrics.scaled(available / (dock.width + spread));
-            metrics.edge_padding = edge_padding;
-            dock = layout(&kinds, &metrics);
-        }
+        let (metrics, sizes, mut dock) = fitted_layout(&key, metrics, available);
         dock.width = dock.width.round();
         dock.elastic_width = dock.width;
         dock.height = dock.height.round();
@@ -524,16 +527,27 @@ impl App {
                 },
             },
             slide_distance: dock.height + margin + room,
-            weather_place: None,
-            clock_place: None,
+            places: Default::default(),
+            sizes,
             layout: dock,
         };
         let mirror = &mut self.dock_mirrors[index];
+        // Drawn for the other edge.
+        if mirror
+            .stage
+            .as_ref()
+            .is_some_and(|before| before.key.edge != edge)
+        {
+            mirror.cards.clear();
+        }
         mirror.target.SetRoot(&stage.scene.root)?;
         mirror.stage = Some(stage);
-        mirror.fullscreen = tracker::foreground_is_fullscreen(screen);
+        mirror.fullscreen = tracker::display_is_fullscreen(screen);
         mirror.place_windows()?;
         mirror.render(None)?;
+        self.update_glass_films(false);
+        self.sync_mirror_cards();
+        let mirror = &mut self.dock_mirrors[index];
         if mirror.appbar.is_none() {
             mirror.appbar = AppBar::register(mirror.visual, APPBAR_CALLBACK);
         }
@@ -557,12 +571,13 @@ impl App {
         for mirror in &mut self.dock_mirrors {
             mirror.render(hop)?;
         }
+        self.sync_mirror_cards();
         Ok(())
     }
 
     pub(super) fn step_dock_mirrors(&mut self, dt: f32) {
         for mirror in &mut self.dock_mirrors {
-            mirror.amount.step(dt);
+            super::advance_hover(&mut mirror.amount, dt);
             mirror.slide.step(dt);
         }
     }
@@ -575,6 +590,9 @@ impl App {
 
     pub(super) fn refresh_dock_mirror_backdrops(&self) -> Result<()> {
         for mirror in &self.dock_mirrors {
+            for card in &mirror.cards {
+                card.card.refresh_backdrops(&self.gfx)?;
+            }
             if let Some(stage) = &mirror.stage {
                 self.gfx
                     .refresh_window_backdrops(mirror.visual, &stage.scene.root)?;
@@ -600,11 +618,12 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn update_dock_mirrors_fullscreen(&mut self) -> Result<bool> {
-        let mut any_full = false;
+    pub(super) fn update_dock_mirrors_fullscreen(
+        &mut self,
+        mut is_full: impl FnMut(RECT) -> bool,
+    ) -> Result<()> {
         for mirror in &mut self.dock_mirrors {
-            let full = tracker::foreground_is_fullscreen(mirror.screen);
-            any_full |= full;
+            let full = is_full(mirror.screen);
             if mirror.fullscreen != full {
                 mirror.fullscreen = full;
                 if full {
@@ -618,7 +637,7 @@ impl App {
                 }
             }
         }
-        Ok(any_full)
+        Ok(())
     }
 
     fn mirror_mouse_move(&mut self, hwnd: HWND) -> Result<()> {

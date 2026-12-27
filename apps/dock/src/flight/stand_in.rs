@@ -18,10 +18,9 @@
 //!
 //! The rest is DWM answering that one call while it processes the minimize.
 //!
-//! Where `crate::minimize_hook` runs, the minimizing program waits for the
-//! stand-in instead, and none of this is a race any more: it only keeps that
-//! wait short. It is all there is for the programs the hook cannot reach
-//! (elevated ones, or when the DLL is missing).
+//! The dock uses only out-of-context notifications. A fast minimize may
+//! still expose a frame of the desktop on a high-refresh display. No other
+//! app has to load our code or wait for our compositor.
 //!
 //! The host covers the dock's display and stays shown while the genie is on:
 //! empty, layered, click-through and without a redirection bitmap, so DWM has

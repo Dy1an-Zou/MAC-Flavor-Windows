@@ -21,23 +21,34 @@ mod clock;
 mod companion;
 pub(crate) use companion::{companion_poke, companion_wake};
 mod display_apps;
+mod dock_media;
+mod dock_moments;
+mod dock_monitor;
+mod dock_shelf;
+mod dock_status;
+mod dock_usage;
 mod drag;
 mod events;
 mod feedback;
 mod folders;
+pub(crate) mod global_menu;
 mod groups;
 mod icon_tiles;
 mod input;
 mod lifecycle;
 mod menus;
+mod mirror_cards;
 mod mirrors;
 pub(crate) mod panels;
+mod pin_sync;
 mod preferences;
 mod previews;
 mod recent_dedup;
 mod rendering;
+mod status_menus;
 mod system_menu;
 mod tint;
+pub(crate) mod toasts;
 mod visibility;
 mod weather;
 pub(crate) use weather::popup_signal as weather_popup_signal;
@@ -103,22 +114,25 @@ use crate::{
 use menus::run_outside;
 
 pub use events::{
-    drag_enter, drag_leave, drag_over, drop_files, folder_stack_accepts_press, folder_stack_menu,
-    folder_stack_moved, folder_stack_press, folder_stack_press_lost, folder_stack_release,
-    folder_stack_scroll, folder_stack_tick, group_view_menu, group_view_moved, group_view_press,
-    group_view_press_lost, group_view_release, group_view_tick, menu_bar_accessories_changed,
-    menu_bar_accessories_reset, menu_bar_audio_changed, menu_bar_bluetooth_changed,
-    menu_bar_check_pointer, menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island,
-    menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_finish_window_shrink,
-    menu_bar_hive_changed, menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed,
+    dock_media_popup_event, dock_notice_event, dock_shelf_popup_event, dock_status_volume_event,
+    dock_usage_popup_event, drag_enter, drag_leave, drag_over, drop_files,
+    folder_stack_accepts_press, folder_stack_menu, folder_stack_moved, folder_stack_press,
+    folder_stack_press_lost, folder_stack_release, folder_stack_scroll, folder_stack_tick,
+    group_view_menu, group_view_moved, group_view_press, group_view_press_lost, group_view_release,
+    group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
+    menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
+    menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
+    menu_bar_finish_panel_close, menu_bar_finish_window_shrink, menu_bar_hive_changed,
+    menu_bar_hive_tick, menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed,
     menu_bar_mirror_event, menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost,
     menu_bar_music_key, menu_bar_music_levels_changed, menu_bar_outside_click,
-    menu_bar_pointer_moved, menu_bar_progress_tick, menu_bar_registry_changed, menu_bar_scrolled,
-    menu_bar_seconds_tick, menu_bar_shelf_changed, menu_bar_shelf_drag, menu_bar_slider_press,
-    menu_bar_slider_release, menu_bar_status_event, menu_bar_tick, menu_bar_tray_changed,
-    menu_bar_tray_context, menu_bar_volume_flush, multi_window_view_dismiss,
-    multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
-    multi_window_view_scroll, multi_window_view_tick,
+    menu_bar_pointer_moved, menu_bar_progress_tick, menu_bar_refresh, menu_bar_registry_changed,
+    menu_bar_scrolled,
+    menu_bar_seconds_tick, menu_bar_shelf_changed, menu_bar_slider_press, menu_bar_slider_release,
+    menu_bar_status_event, menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context,
+    menu_bar_volume_flush, multi_window_view_dismiss, multi_window_view_middle_click,
+    multi_window_view_press, multi_window_view_release, multi_window_view_scroll,
+    multi_window_view_tick, notify_inbox_seen, shelf_drag,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -162,6 +176,8 @@ const DRAG_CANCELLED: u32 = WM_APP + 5;
 const DROP_RUN: u32 = WM_APP + 6;
 /// Posted when apps are pinned to or unpinned from the Windows taskbar.
 const PINS_CHANGED: u32 = WM_APP + 7;
+/// They were read, in the background (see `pin_sync`).
+const PINS_READ: u32 = WM_APP + 18;
 const ASSETS_READY: u32 = WM_APP + 8;
 /// The guard also checks graphics health while the scene is otherwise idle.
 pub(crate) const HEALTH_CHECK: u32 = WM_APP + 9;
@@ -171,19 +187,62 @@ const DOCK_MOVED: u32 = WM_APP + 13;
 /// The badges apps keep in Windows' notification platform changed (see
 /// `muelle_shell::app_badges`).
 const APP_BADGES_CHANGED: u32 = WM_APP + 14;
+/// Do not disturb, or notifications as a whole, were switched on or off.
+const QUIET_CHANGED: u32 = WM_APP + 65;
+/// A bar opened its inbox. Sync the Dock after the bar releases its UI borrow.
+const INBOX_SEEN: u32 = WM_APP + 68;
 /// The dock's first frame is on screen: the menu bar can start (see
 /// `App::start_menu_bar`).
 const MENU_BAR_START: u32 = WM_APP + 15;
 /// A tap of the Windows key, taken from Start (see `App::watch_win_key`).
 const START_FROM_KEY: u32 = WM_APP + 16;
+/// Posted by the shared `media::Watch` when playback, track, timeline, or
+/// local library changes (serves both Menu Bar and Dock Media Card).
+const MEDIA_CHANGED: u32 = WM_APP + 66;
+const STATUS_TRAY_CHANGED: u32 = WM_APP + 67;
+/// Posted by the shared `usage::Monitor`: another reading, or other AIs running.
+const USAGE_CHANGED: u32 = WM_APP + 19;
+/// Posted by the Dock Status Card's event-driven OS watchers.
+const STATUS_ACCESSORIES_CHANGED: u32 = WM_APP + 64;
+const STATUS_AUDIO_CHANGED: u32 = WM_APP + 60;
+const STATUS_NETWORK_CHANGED: u32 = WM_APP + 61;
+const STATUS_REGISTRY_CHANGED: u32 = WM_APP + 62;
+const STATUS_BLUETOOTH_CHANGED: u32 = WM_APP + 63;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
 
 /// Magnification range, in icons on either side of the cursor.
 const RANGE_IN_ICONS: f32 = 3.0;
-/// Speed of magnification entry and exit (about 200 ms).
+/// Drive the same spring through reversals. Let the wave settle more
+/// gently on exit without delaying entry or resetting velocity mid-flight.
 const HOVER_OMEGA: f32 = 28.0;
+fn advance_hover(amount: &mut Spring, dt: f32) {
+    amount.omega = if amount.target > 0.0 { 38.0 } else { HOVER_OMEGA };
+    amount.step(dt);
+}
+
+#[test]
+fn hover_reversal_keeps_velocity_and_settles_at_every_refresh_rate() {
+    for hz in [60, 120, 144, 240] {
+        let mut spring = Spring::at(0., HOVER_OMEGA);
+        spring.target = 1.;
+        let dt = 1. / hz as f32;
+        for _ in 0..(hz / 20) {
+            advance_hover(&mut spring, dt);
+        }
+        assert!(spring.value > 0.5 && spring.velocity > 0.);
+        let v = spring.velocity;
+        spring.target = 0.;
+        advance_hover(&mut spring, 0.);
+        assert!((spring.velocity - v).abs() < 0.001);
+        for _ in 0..hz {
+            advance_hover(&mut spring, dt);
+            assert!((0.0..=1.).contains(&spring.value));
+        }
+        assert!(spring.is_settled());
+    }
+}
 /// Bounce height as a fraction of the icon size.
 const BOUNCE_HEIGHT: f32 = 0.5;
 const LAUNCH_BOUNCE_LIMIT: f32 = 10.0;
@@ -307,6 +366,22 @@ const BREAK_CHECK_MS: u32 = 60_000;
 /// minimize, and the window going down must keep its waiting thumbnail.
 const STAND_IN_TIMER: usize = 25;
 const STAND_IN_DELAY_MS: u32 = 100;
+/// Inter-track grace deadline for the Dock Media Card.
+const MEDIA_GAP_TIMER: usize = 26;
+/// 1-second progress fill tick while the Dock Media Card is visible & playing.
+const MEDIA_PROGRESS_TIMER: usize = 27;
+/// Looks for running AIs and ages the usage card's times, once a minute.
+const USAGE_TIMER: usize = 29;
+/// Samples CPU, RAM, and network throughput while the Dock monitor card is visible.
+const DOCK_MONITOR_TIMER: usize = 30;
+/// The connection has been gone long enough to be told, with no menu bar.
+const DOCK_NETWORK_TIMER: usize = 31;
+/// Follows Claude Code's notice over the Dock while it shows.
+const DOCK_NOTICE_TIMER: usize = 32;
+/// Closes the shelf a file drag opened once the drag is gone.
+const DOCK_SHELF_TIMER: usize = 33;
+/// Another try after the accessories' reader failed.
+const DOCK_ACCESSORIES_TIMER: usize = 34;
 const DRAG_POLL_MS: u32 = 16;
 
 /// Screen-edge strip that reveals a hidden dock, in physical pixels.
@@ -395,10 +470,11 @@ static SHOW_HOOK: AtomicIsize = AtomicIsize::new(0);
 /// The window in front before the Alt+Tab switcher opened.
 static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
 
-/// One drive scan at a time; changes during a scan request one more pass.
-struct BinQueryGate(AtomicU8);
+/// One background reading at a time, such as the recycle bin's drive scan;
+/// changes during it request one more pass.
+struct QueryGate(AtomicU8);
 
-impl BinQueryGate {
+impl QueryGate {
     const RUNNING: u8 = 1;
     const DIRTY: u8 = 2;
 
@@ -429,9 +505,14 @@ impl BinQueryGate {
             .compare_exchange(Self::RUNNING, 0, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
     }
+
+    /// The thread that was to read could not start.
+    fn reset(&self) {
+        self.0.store(0, Ordering::Release);
+    }
 }
 
-static BIN_QUERY: BinQueryGate = BinQueryGate::new();
+static BIN_QUERY: QueryGate = QueryGate::new();
 
 #[derive(Clone, PartialEq)]
 struct Entry {
@@ -512,12 +593,26 @@ pub(crate) enum Outside {
     },
     /// Keep the popup and its HWND alive until the modal drag returns.
     DragFile(Box<FolderStackView>, String),
+    InputMenu {
+        gfx: Gfx,
+        anchor: POINT,
+        look: crate::appearance::Look,
+        placement: menu::Placement,
+    },
     /// Hide the part of the island right-clicked, or open its Settings page.
     IslandMenu {
         gfx: Gfx,
         anchor: POINT,
         look: crate::appearance::Look,
         section: crate::menubar::IslandSection,
+    },
+    /// The speaker's or the battery's menu on the menu bar or Dock status card.
+    StatusMenu {
+        gfx: Gfx,
+        anchor: POINT,
+        look: crate::appearance::Look,
+        kind: crate::menubar::StatusMenu,
+        placement: menu::Placement,
     },
     QuitDock,
     OpenSettings {
@@ -534,6 +629,7 @@ pub(crate) enum Outside {
     },
     /// The menu under the menu bar's circle.
     SystemMenu(system_menu::Request),
+    AppMenu(Box<(Gfx, global_menu::Request)>),
 }
 
 /// The per-app tiles chosen by hand, when every icon is on a tile (#195).
@@ -588,6 +684,12 @@ impl PreviewOrder {
 enum MenuTarget {
     Weather,
     Clock,
+    Media,
+    Usage,
+    Monitor,
+    Shelf,
+    Status,
+    StatusActions(Vec<dock_status::Action>),
     Entry {
         id: String,
         role: Role,
@@ -688,8 +790,8 @@ struct StageKey {
     indicators: bool,
     /// The cards at the Dock's end, in order (`Config::dock_widgets`).
     widgets: Vec<muelle_config::DockWidget>,
-    /// The weather card without its place and conditions (#198).
-    weather_compact: bool,
+    /// How long the cards are drawn, before looking at the room there is.
+    card_sizes: crate::weather::Sizes,
     /// Every icon on a tile, with the colors chosen by hand (#195).
     tiles: Option<IconTiles>,
     entries: Vec<Entry>,
@@ -709,8 +811,10 @@ struct Stage {
     scene: Scene,
     reorder: Option<ReorderMotion>,
     layout: Layout,
-    weather_place: Option<crate::weather::Placement>,
-    clock_place: Option<crate::weather::Placement>,
+    /// Where its cards sit this frame.
+    places: clock::CardPlaces,
+    /// `StageKey::card_sizes`, tightened to the room there is.
+    sizes: crate::weather::Sizes,
     magnifier: Magnifier,
     icon: f32,
     gap: f32,
@@ -868,6 +972,9 @@ struct ReorderMotion {
 }
 
 pub(crate) struct App {
+    banner: Option<toasts::Banner>,
+    app_menus: Option<std::sync::Arc<global_menu::Model>>,
+    menu_probe: Option<global_menu::Probe>,
     visual: HWND,
     owns_visual: bool,
     input: HWND,
@@ -909,6 +1016,8 @@ pub(crate) struct App {
     /// Reads the badges apps keep in Windows' notification platform (issue
     /// #74), while Windows shows taskbar badges.
     app_badges: Option<muelle_shell::app_badges::Watch>,
+    /// Whether Windows holds notifications back, while a bell is shown.
+    quiet: Option<muelle_shell::quiet::Watch>,
     /// Each app's badge from there, by its AppUserModelID.
     badge_counts: HashMap<String, muelle_shell::app_badges::Badge>,
     attention: Attention,
@@ -989,11 +1098,13 @@ pub(crate) struct App {
     started: bool,
     stage: Option<Stage>,
     backdrop_startup: backdrops::StartupRecovery,
+    glass_films: Vec<backdrops::GlassFilm>,
     recent_dedup: recent_dedup::RecentDedup,
     hovering: bool,
     hovered: Option<usize>,
     preview_candidate: Option<String>,
     preview: Option<MultiWindowView>,
+    jump_lists: crate::jump_lists::JumpLists,
     /// A group's apps, unfolded above it after a click.
     group_view: Option<GroupView>,
     /// The group whose view a press on the dock closed: releasing on that
@@ -1017,6 +1128,15 @@ pub(crate) struct App {
     companion: companion::State,
     weather: weather::State,
     clock: clock::State,
+    dock_media: dock_media::State,
+    dock_usage: dock_usage::State,
+    dock_shelf: dock_shelf::State,
+    dock_moments: dock_moments::State,
+    /// The display whose Dock the cards' open popup or menu belongs to; none
+    /// is the main Dock.
+    popup_screen: Option<RECT>,
+    dock_monitor: dock_monitor::State,
+    dock_status: dock_status::State,
     /// Charging and energy saver at the last power change.
     power_seen: Option<(Option<bool>, bool)>,
     /// When the charger act last played.
@@ -1114,5 +1234,46 @@ pub(crate) fn with_app_then(what: &str, action: impl FnOnce(&mut App) -> Result<
     });
     if let Some(outside) = outside {
         run_outside(outside);
+    }
+}
+
+#[cfg(test)]
+mod card_messages {
+    use super::*;
+    #[test]
+    fn card_callbacks_never_shadow_each_other_or_the_companion() {
+        let mut used = std::collections::HashSet::new();
+        for msg in [
+            PINS_READ,
+            MEDIA_CHANGED,
+            USAGE_CHANGED,
+            STATUS_ACCESSORIES_CHANGED,
+            STATUS_AUDIO_CHANGED,
+            STATUS_NETWORK_CHANGED,
+            STATUS_REGISTRY_CHANGED,
+            STATUS_BLUETOOTH_CHANGED,
+            STATUS_TRAY_CHANGED,
+            QUIET_CHANGED,
+            INBOX_SEEN,
+            APP_BADGES_CHANGED,
+            companion::ANIMATION_DONE,
+            crate::edge_watch::CHANGED,
+            PINS_CHANGED,
+            BIN_STATE,
+            MENU_BAR_START,
+            START_FROM_KEY,
+            ASSETS_READY,
+            APPBAR_CALLBACK,
+            TASKBAR_TAKEN,
+            BIN_CHANGED,
+            DROP_RUN,
+            DRAG_CANCELLED,
+            DOCK_MOVED,
+            HEALTH_CHECK,
+            TASKBAR_PREFS_CHANGED,
+            panels::COMMAND,
+        ] {
+            assert!(used.insert(msg), "duplicate window message {msg}");
+        }
     }
 }

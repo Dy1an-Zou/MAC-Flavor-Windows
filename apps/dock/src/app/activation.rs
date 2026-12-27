@@ -290,7 +290,7 @@ impl App {
         if let Some(mirror) = self.dock_mirrors.iter().find(|m| m.screen == screen) {
             return mirror.fullscreen;
         }
-        tracker::foreground_is_fullscreen(screen)
+        tracker::display_is_fullscreen(screen)
     }
 
     /// Screen rectangle, at rest and with the window's aspect ratio, where a
@@ -332,32 +332,13 @@ impl App {
         })
     }
 
-    /// A window is about to minimize and still on screen (`minimize_hook`):
-    /// its program waits while this puts up the stand-in and lets it reach
-    /// the screen, so the window is never missing from it. The rest waits
-    /// for the minimize itself (`on_minimize_start`), which can still be
-    /// called off.
-    pub(super) fn on_pre_minimize(&mut self, hwnd: isize) -> Result<()> {
-        if self.minimized.contains(&hwnd) || !self.windows.iter().any(|window| window.hwnd == hwnd)
-        {
-            return Ok(());
-        }
-        self.show_stand_ins(&[hwnd]);
-        if self.flights.iter().any(|flight| flight.hwnd == hwnd) {
-            // SAFETY: Waits for the next composition; returns at once on error.
-            unsafe {
-                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-            }
-        }
-        Ok(())
-    }
-
     /// A window starts minimizing: put it in the dock right away and fly it there.
     pub(super) fn on_minimize_start(&mut self, hwnd: isize) -> Result<()> {
         if self.minimized.contains(&hwnd) || !self.windows.iter().any(|window| window.hwnd == hwnd)
         {
             return Ok(());
         }
+        self.tracker.note_minimize(hwnd);
         // The window has already vanished (its system transition is off):
         // the stand-in goes up before anything else, or the desktop shows.
         self.show_stand_ins(&[hwnd]);
@@ -402,17 +383,22 @@ impl App {
         self.thumbnails.sync(&shown);
     }
 
+    fn genie_enabled(&self) -> bool {
+        self.config.genie
+            && super::MINIMIZE_HOOK.load(Ordering::Relaxed) != 0
+            && animations_enabled()
+    }
+
     /// The shell begins minimizing before its notification arrives. Suppress
     /// transitions once per window, then reassert on focus and restore only.
     pub(super) fn calm_windows(&mut self) {
-        if !self.config.genie || !animations_enabled() {
+        // Restoring a window's z-order also matters with animations disabled.
+        self.schedule_stand_in();
+        if !self.genie_enabled() {
             stand_in::release();
-            crate::minimize_hook::set_enabled(false);
             self.restore_transitions();
             return;
         }
-        crate::minimize_hook::set_enabled(true);
-        self.schedule_stand_in();
         let active = self
             .windows
             .iter()
@@ -422,6 +408,9 @@ impl App {
             active.contains(hwnd) || !restore_genie_transitions(*hwnd, std::process::id())
         });
         for hwnd in active {
+            if !self.calmed.contains(&hwnd) && tracker::window_is_fullscreen(hwnd) {
+                continue;
+            }
             if suppress_genie_transitions(hwnd, false) {
                 self.calmed.insert(hwnd);
             } else {
@@ -433,6 +422,11 @@ impl App {
     /// Readies the stand-in for the next minimize shortly, once the focus
     /// has settled (see `STAND_IN_TIMER`).
     pub(super) fn schedule_stand_in(&self) {
+        if super::MINIMIZE_HOOK.load(Ordering::Relaxed) == 0
+            || ((self.fullscreen || !self.config.genie) && !self.tracker.has_pending_restores())
+        {
+            return;
+        }
         // SAFETY: Timer on our own window.
         unsafe { SetTimer(Some(self.input), STAND_IN_TIMER, STAND_IN_DELAY_MS, None) };
     }
@@ -441,7 +435,8 @@ impl App {
     /// front armed in it, so a minimize shows its stand-in within a refresh
     /// (#249). Not while an app is full screen there, where nothing flies.
     pub(super) fn ready_stand_in(&mut self) -> Result<()> {
-        if !self.config.genie || !animations_enabled() {
+        self.tracker.settle_restored(&self.windows);
+        if !self.genie_enabled() {
             stand_in::release();
             return Ok(());
         }
@@ -455,7 +450,8 @@ impl App {
         }
         let front = tracker::foreground_window();
         // SAFETY: Read-only state of a window that may have closed.
-        let armed = (self.windows.iter().any(|window| window.hwnd == front)
+        let armed = (self.calmed.contains(&front)
+            && self.windows.iter().any(|window| window.hwnd == front)
             && !unsafe { IsIconic(HWND(front as *mut _)) }.as_bool()
             && window_screen(front) == Some(screen))
         .then_some(front);
@@ -467,14 +463,21 @@ impl App {
     /// gains focus or before a genie restore flight hands back to the real
     /// window, issue #253).
     pub(super) fn calm_window(&mut self, hwnd: isize) {
-        if !self.config.genie
-            || !animations_enabled()
-            || !self.windows.iter().any(|window| window.hwnd == hwnd)
-        {
+        if !self.genie_enabled() || !self.windows.iter().any(|window| window.hwnd == hwnd) {
             return;
         }
-        if suppress_genie_transitions(hwnd, true) {
+        if tracker::window_is_fullscreen(hwnd) {
+            self.release_fullscreen_window(hwnd);
+        } else if suppress_genie_transitions(hwnd, true) {
             self.calmed.insert(hwnd);
+        }
+    }
+
+    // A window can go fullscreen without a focus change. Give its native
+    // transitions back and never touch an unowned window during recovery.
+    pub(super) fn release_fullscreen_window(&mut self, hwnd: isize) {
+        if self.calmed.contains(&hwnd) && restore_genie_transitions(hwnd, std::process::id()) {
+            self.calmed.remove(&hwnd);
         }
     }
 
@@ -505,10 +508,7 @@ impl App {
     /// restore. `false` if the genie does not apply and the caller must
     /// restore it directly.
     pub(super) fn start_restore_flight(&mut self, windows: &[isize]) -> bool {
-        if !self.config.genie
-            || !animations_enabled()
-            || self.flights.iter().any(|flight| !flight.is_settling())
-        {
+        if !self.genie_enabled() || self.flights.iter().any(|flight| !flight.is_settling()) {
             return false;
         }
         if !self.flights.is_empty() {
@@ -603,8 +603,7 @@ impl App {
         // One genie at a time: minimizing everything at once (Win+D) would
         // otherwise take a screen snapshot per window.
         if windows.is_empty()
-            || !self.config.genie
-            || !animations_enabled()
+            || !self.genie_enabled()
             || self.flights.iter().any(|flight| !flight.is_settling())
         {
             return;
@@ -620,6 +619,10 @@ impl App {
             power::set_thread_efficiency(false);
         }
         for &hwnd in windows {
+            // If Windows handles this window's animation, do not overlay a second one.
+            if !self.calmed.contains(&hwnd) {
+                continue;
+            }
             let last_seen = self.last_rects.get(&hwnd).copied();
             let Some((from, frame)) = tracker::rect_before_minimize(hwnd, last_seen) else {
                 continue;
@@ -966,9 +969,11 @@ impl App {
         let pin_explorer = self.config.pin_explorer;
         let icons = &self.icons;
         let names = &self.names;
+        let hidden = self.tracker.hidden_apps();
         let mut changed = refined
-            | self.roster.sync_with_recent(
+            | self.roster.sync_with_tray(
                 self.windows.iter().map(|window| window.app_id.as_str()),
+                &hidden,
                 |closed_id| {
                     if !pin_explorer && closed_id == explorer {
                         return false;
@@ -997,7 +1002,7 @@ impl App {
 
         // The launching app has opened a window, so finish its current bounce.
         for (id, bounce) in &mut self.bounces {
-            if bounce.until.is_none() && self.roster.is_running(id) {
+            if bounce.until.is_none() && self.windows.iter().any(|win| win.app_id == *id) {
                 let elapsed = now.duration_since(bounce.start).as_secs_f32();
                 bounce.until = Some(bounce::end_of_hop(elapsed));
             }

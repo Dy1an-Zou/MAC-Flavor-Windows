@@ -353,10 +353,16 @@ impl Flyout {
                 } else {
                     0xff55df85
                 };
-                let charging = f.t("充电中", "Charging");
-                if d.charging && !compact {
+                let note = if d.last_known {
+                    Some((f.t("上次读数", "Last seen"), p.sub))
+                } else if d.charging {
+                    Some((f.t("充电中", "Charging"), green))
+                } else {
+                    None
+                };
+                if !compact && let Some((label, _)) = note {
                     detail.push_str("  ·  ");
-                    detail.push_str(charging);
+                    detail.push_str(label);
                 }
                 let height = if compact { 40. } else { 50. };
                 let top = y + if compact { 9. } else { 4. };
@@ -377,7 +383,7 @@ impl Flyout {
                         Font::regular(12),
                         p.sub,
                     );
-                } else if d.charging {
+                } else if let Some((note, ink)) = note {
                     let start = if f.zh {
                         94.
                     } else {
@@ -389,9 +395,9 @@ impl Flyout {
                     };
                     f.label(
                         Rect::new(start, top, f.w - 155. - start, 22.),
-                        charging,
+                        note,
                         Font::strong(if f.zh { 12 } else { 10 }),
-                        green,
+                        ink,
                     );
                 }
                 if compact && let Some(percent) = d.percent {

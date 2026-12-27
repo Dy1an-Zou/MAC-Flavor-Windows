@@ -19,7 +19,7 @@ use std::{
 };
 
 use muelle_core::roster::Roster;
-use muelle_shell::tracker::{is_program, is_shortcut};
+use muelle_shell::tracker::{is_file_picker, is_program, is_shortcut};
 
 /// Maximum lifetime of an unpinned process to still count as a transient
 /// splash/launcher stub when it hands off to another binary in the same app.
@@ -109,7 +109,8 @@ impl RecentDedup {
             let candidate_name = display_name(candidate)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            if is_installer_or_updater(candidate, candidate_name) {
+            // Earlier builds could remember Windows' file dialog as an app.
+            if is_file_picker(candidate) || is_installer_or_updater(candidate, candidate_name) {
                 forget.push(candidate.clone());
                 continue;
             }
@@ -302,7 +303,7 @@ fn is_stub_stem(stem: &str) -> bool {
 /// updater, temporary binary, or a self-deleted local executable that should
 /// vanish from the Dock immediately instead of landing in Recent Apps.
 pub(super) fn should_remember_recent(id: &str, display_name: Option<&str>) -> bool {
-    if is_installer_or_updater(id, display_name) {
+    if is_file_picker(id) || is_installer_or_updater(id, display_name) {
         return false;
     }
     if is_filesystem_binary(id) && is_local_drive_path(id) && !Path::new(id).exists() {
@@ -744,6 +745,18 @@ mod tests {
             _ => None,
         });
         assert_eq!(forget, vec![setup.to_owned(), inno.to_owned()]);
+    }
+
+    #[test]
+    fn file_picker_leaves_recent_without_removing_same_named_apps() {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| String::from(r"C:\Windows"));
+        let picker = format!(r"{root}\System32\PickerHost.exe");
+        let other = r"c:\tools\pickerhost.exe";
+        let roster = Roster::new(Vec::new(), vec![other.into(), picker.clone()]);
+        let dedup = RecentDedup::default();
+        assert!(!should_remember_recent(&picker, None));
+        let forget = dedup.duplicates_to_forget(&roster, Instant::now(), |_| None);
+        assert_eq!(forget, [picker]);
     }
 
     #[test]

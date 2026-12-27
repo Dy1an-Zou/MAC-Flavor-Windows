@@ -6,6 +6,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1SolidColorBrush,
 };
 
+pub(crate) type Atlas = windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
+
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Rect {
     pub x: f32,
@@ -193,6 +195,36 @@ impl<'a> Canvas<'a> {
                     .DrawRoundedRectangle(&box_, &self.brush, stroke * self.scale, None);
             } else {
                 self.dc.FillRoundedRectangle(&box_, &self.brush);
+            }
+        }
+    }
+    /// One upload per device. Source rectangles remain in atlas pixels.
+    pub fn atlas(&self, image: &IconImage) -> Result<Atlas> {
+        image_bitmap(self.dc, image)
+    }
+    pub fn blit(&mut self, bitmap: &Atlas, src: Rect, dest: Rect, flip: bool, opacity: f32) {
+        let area = dest.scaled(self.scale);
+        // SAFETY: A cached atlas and this BeginDraw share the graphics device.
+        // Keep the compositor's allocation offset, even for a mirrored sprite.
+        unsafe {
+            let mut original = Matrix3x2::default();
+            if flip {
+                self.dc.GetTransform(&mut original);
+                let mut transform = original;
+                transform.M11 = -original.M11;
+                transform.M31 += area.left + area.right;
+                self.dc.SetTransform(&transform);
+            }
+            self.dc.DrawBitmap(
+                bitmap,
+                Some(&area),
+                opacity,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                Some(&src.scaled(1.)),
+                None,
+            );
+            if flip {
+                self.dc.SetTransform(&original);
             }
         }
     }

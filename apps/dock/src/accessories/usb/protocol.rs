@@ -140,12 +140,14 @@ const fn logitech_receiver(product: u16, slots: u8) -> Profile {
     }
 }
 
+pub(super) const BOLT_PRODUCT: u16 = 0xc548;
+
 // Receiver identities from Solaar's base_usb.py. Battery support is discovered
 // on the paired device, never inferred from a marketing name or a PID range.
 pub const PROFILES: &[Profile] = &[
     logitech_receiver(0xc52b, 6), // Unifying
     logitech_receiver(0xc532, 6),
-    logitech_receiver(0xc548, 6), // Bolt
+    logitech_receiver(BOLT_PRODUCT, 6),
     logitech_receiver(0xc52e, 1), // Nano; HID++ 2.0 devices only
     logitech_receiver(0xc52f, 1),
     logitech_receiver(0xc531, 1),
@@ -353,15 +355,33 @@ fn hidpp_call(
         .exchange(&request, |reply| hidpp_matches(&request, reply))
         .with_context(|| format!("HID++ feature {feature:02x}, function {function:02x}"))?;
     ensure!(hidpp_matches(&request, &reply), "invalid HID++ response");
-    ensure!(reply[2] == feature, "HID++ query rejected");
+    if reply[2] == 0x8f && feature == 0 && function == 1 && reply[5] == 0x08 {
+        // A receiver can enumerate even when this address has no known device.
+        // This is only meaningful on a matching HID++ 1.0 error for the ping.
+        return Err(UnknownSlot.into());
+    }
+    ensure!(
+        reply[2] == feature,
+        "HID++ query rejected ({:02X}/{:02X})",
+        reply[2],
+        reply[5]
+    );
     Ok(reply[4..].to_vec())
 }
+pub(super) fn hidpp_is_ping(request: &[u8]) -> bool {
+    matches!(request, [_, _, 0, 0x10..=0x1f, ..])
+}
+
 pub fn hidpp_matches(request: &[u8; 20], reply: &[u8]) -> bool {
     matches!(
         (reply.len(), reply.first()),
         (7, Some(0x10)) | (20, Some(0x11))
     ) && reply[1] == request[1]
-        && ((reply[2] == request[2] && reply[3] == request[3])
+        && ((reply[2] == request[2]
+            && reply[3] == request[3]
+            // A late wake response can share the slot and command. Keep
+            // waiting for our own echo instead of failing on that response.
+            && (!hidpp_is_ping(request) || reply[6] == request[6]))
             || (matches!(reply[2], 0x8f | 0xff)
                 && reply[3] == request[2]
                 && reply[4] == request[3]))
@@ -371,8 +391,20 @@ fn feature(wire: &mut impl Wire, slot: u8, id: u16) -> Result<u8> {
     Ok(if answer[1] & 0x80 == 0 { answer[0] } else { 0 })
 }
 
+#[derive(Debug)]
+struct UnknownSlot;
+impl std::fmt::Display for UnknownSlot {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("HID++ unknown receiver slot")
+    }
+}
+impl std::error::Error for UnknownSlot {}
+
 pub fn logitech(wire: &mut impl Wire, slot: u8, nonce: u8) -> Result<Option<Reading>> {
-    let ping = hidpp_call(wire, slot, 0, 1, &[0, 0, nonce])?;
+    let ping = match hidpp_call(wire, slot, 0, 1, &[0, 0, nonce]) {
+        Err(reason) if reason.is::<UnknownSlot>() => return Ok(None),
+        result => result?,
+    };
     ensure!(ping[0] >= 2 && ping[2] == nonce, "invalid HID++ ping");
     let name_feature = feature(wire, slot, 0x0005)?;
     if name_feature == 0 {
@@ -1030,6 +1062,26 @@ mod tests {
             receiver_key(&short.to_ascii_uppercase())
         );
         assert!(receiver_key(&short.replace("col01", "colzz")).is_none());
+    }
+
+    #[test]
+    fn a_late_ping_does_not_consume_the_current_request() {
+        let request = hidpp_request(1, 0, 1, &[0, 0, 31]);
+        for (kind, size) in [(0x10, 7), (0x11, 20)] {
+            let mut reply = request[..size].to_vec();
+            reply[0] = kind;
+            reply[4..7].copy_from_slice(&[4, 2, 30]);
+            assert!(!hidpp_matches(&request, &reply));
+            reply[6] = 31;
+            assert!(hidpp_matches(&request, &reply));
+        }
+        // Protocol errors echo the command, not the ping data.
+        assert!(hidpp_matches(
+            &request,
+            &[0x10, 1, 0x8f, 0, request[3], 8, 0]
+        ));
+        let status = hidpp_request(1, 9, 1, &[]);
+        assert!(hidpp_matches(&status, &[0x10, 1, 9, status[3], 30, 2, 1]));
     }
 
     #[test]

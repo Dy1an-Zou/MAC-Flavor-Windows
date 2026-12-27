@@ -40,9 +40,7 @@ stops.
 approved by hand in SignPath:
 
 1. **`binaries`** (`.signpath/binaries.xml`): `muelle.exe`,
-   `muelle-settings.exe` and `muelle_hook.dll` (the genie's minimize hook,
-   loaded into other programs). `scripts/Assert-Authenticode.ps1` then
-   verifies all three.
+   `muelle-settings.exe`. `scripts/Assert-Authenticode.ps1` verifies both.
 2. **`installer`** (`.signpath/installer.xml`): `Muelle-Setup.exe`, rebuilt
    around the signed programs.
 

@@ -43,6 +43,9 @@ pub struct Strings {
     pub task_manager: &'static str,
     pub windows_settings: &'static str,
     pub usage_title: &'static str,
+    /// The five-hour and seven-day limits, short, on the Dock's usage card.
+    pub usage_session: &'static str,
+    pub usage_weekly: &'static str,
     pub usage_refresh: &'static str,
     pub claude_permission: &'static str,
     pub claude_question: &'static str,
@@ -102,6 +105,7 @@ pub struct Strings {
     /// The names of `tiles::PALETTE`, in its order.
     pub tile_colors: [&'static str; 10],
     /// The menu bar's speaker menu: its two lists and Windows' sound page.
+    pub volume_mixer: &'static str,
     pub sound_output: &'static str,
     pub sound_input: &'static str,
     pub sound_settings: &'static str,

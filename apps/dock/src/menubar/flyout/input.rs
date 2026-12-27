@@ -80,6 +80,106 @@ impl Flyout {
     }
 }
 
+/// Top strip only. The popup and all displays share the tray worker and
+/// stable IDs. A hover changes only the insertion mark, never preferences.
+pub(in crate::menubar) struct BarTrayDrag {
+    id: u64,
+    start: f32,
+    threshold: f32,
+    crossed: bool,
+    pub(in crate::menubar) target: Option<crate::tray::Slot>,
+}
+
+impl BarTrayDrag {
+    fn new(id: u64, start: f32, threshold: f32) -> Self {
+        Self {
+            id,
+            start,
+            threshold,
+            crossed: false,
+            target: None,
+        }
+    }
+
+    // Hit zones are laid out right to left and include only visible icons.
+    fn update(&mut self, zones: &[(f32, f32, Action)], x: f32, inside: bool) -> bool {
+        use crate::tray::Slot;
+        self.crossed |= !inside || (x - self.start).abs() > self.threshold;
+        if !self.crossed {
+            return false;
+        }
+        let mut next = None;
+        if inside && zones.iter().any(|z| z.2 == Action::TrayIcon(self.id)) {
+            for &(left, right, action) in zones.iter().rev() {
+                let Action::TrayIcon(other) = action else {
+                    continue;
+                };
+                if other == self.id {
+                    continue;
+                }
+                if x < (left + right) * 0.5 {
+                    next = Some(Slot::Before(other));
+                    break;
+                }
+                next = Some(Slot::After(other));
+            }
+        }
+        let changed = self.target != next;
+        self.target = next;
+        changed
+    }
+
+    fn commit(&self, captured: bool, inside: bool) -> Option<crate::tray::Arrange> {
+        if !captured || !inside || !self.crossed {
+            return None;
+        }
+        Some(crate::tray::Arrange::Place {
+            id: self.id,
+            from_bar: true,
+            to_bar: true,
+            at: self.target?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod bar_drag_tests {
+    use super::{Action, BarTrayDrag};
+    use crate::tray::{Arrange, Slot};
+    #[test]
+    fn tray_bar_drag_uses_visible_neighbors_and_cancel_never_clicks_or_saves() {
+        let zones = [
+            (60., 80., Action::Sound),
+            (40., 60., Action::TrayIcon(3)),
+            (20., 40., Action::TrayIcon(2)),
+            (0., 20., Action::TrayIcon(1)),
+        ];
+        let mut drag = BarTrayDrag::new(2, 30., 4.);
+        assert!(!drag.update(&zones, 34., true));
+        assert!(!drag.crossed);
+        assert!(drag.commit(true, true).is_none());
+        assert!(drag.update(&zones, 1., true));
+        assert_eq!(drag.target, Some(Slot::Before(1)));
+        assert!(!drag.update(&zones, 2., true));
+        assert!(drag.update(&zones, 56., true));
+        assert_eq!(
+            drag.commit(true, true),
+            Some(Arrange::Place {
+                id: 2,
+                from_bar: true,
+                to_bar: true,
+                at: Slot::After(3),
+            })
+        );
+        assert!(drag.commit(false, true).is_none());
+        assert!(drag.commit(true, false).is_none());
+        assert!(drag.update(&zones, 30., false));
+        assert!(drag.crossed && drag.commit(true, true).is_none());
+        drag.update(&zones[..2], 55., true);
+        assert!(drag.commit(true, true).is_none());
+    }
+}
+
 /// A bare button-up is not a click. In particular it may belong to a
 /// cancelled tray drag or land on a different icon after a layout refresh.
 fn committed_tray_click(
@@ -118,6 +218,15 @@ impl MenuBar {
             && !self.holds_notice()
         {
             self.status_pressed = Some(a);
+            self.bar_tray_drag = match a {
+                Action::TrayIcon(id) => {
+                    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG};
+                    // SAFETY: Read-only; only queried on press.
+                    let reach = unsafe { GetSystemMetrics(SM_CXDRAG) }.max(1) as f32;
+                    Some(BarTrayDrag::new(id, x, reach))
+                }
+                _ => None,
+            };
             self.cancel_island_hover();
             if let Some(f) = &mut self.flyout {
                 f.switch_to = None;
@@ -144,7 +253,7 @@ impl MenuBar {
             SetCapture(self.hwnd);
         }
         if f.drag.is_some() {
-            self.drag_status(gfx, x, false)?;
+            self.drag_status(gfx, x, y, false)?;
         } else {
             self.status_repaint(gfx, false)?;
         }
@@ -152,6 +261,7 @@ impl MenuBar {
     }
     pub fn release_status(&mut self, gfx: &Gfx, point: Option<(f32, f32)>) -> Result<bool> {
         if let Some(pressed) = self.status_pressed.take() {
+            let tray_drag = self.bar_tray_drag.take();
             // SAFETY: Only release our own capture, before forwarding a click.
             let captured = unsafe { GetCapture() == self.hwnd };
             if captured {
@@ -159,7 +269,14 @@ impl MenuBar {
             }
             let released = point.and_then(|(x, y)| self.status_at(x, y));
             if matches!(pressed, Action::TrayIcon(_)) {
-                if let Some(id) = committed_tray_click(Some(pressed), released, captured) {
+                if let Some(drag) = tray_drag.filter(|drag| drag.crossed) {
+                    let inside = point.is_some_and(|(x, y)| self.inside_tray_strip(x, y));
+                    if let Some(op) = drag.commit(captured, inside)
+                        && !self.tray.as_ref().is_some_and(|watch| watch.arrange(op))
+                    {
+                        self.tray_action_failed(gfx)?;
+                    }
+                } else if let Some(id) = committed_tray_click(Some(pressed), released, captured) {
                     self.dismiss_island(gfx)?;
                     if let Some(tray) = &self.tray {
                         tray.invoke(id, false);
@@ -196,8 +313,8 @@ impl MenuBar {
             }
         }
         if drag {
-            if let Some((x, _)) = point {
-                self.drag_status(gfx, x, true)?;
+            if let Some((x, y)) = point {
+                self.drag_status(gfx, x, y, true)?;
             }
             if let Some(f) = &mut self.flyout {
                 f.drag = None;
@@ -214,14 +331,15 @@ impl MenuBar {
         }
         Ok(true)
     }
-    fn drag_status(&mut self, gfx: &Gfx, x: f32, flush: bool) -> Result<()> {
+    fn drag_status(&mut self, gfx: &Gfx, x: f32, y: f32, flush: bool) -> Result<()> {
         let Some(f) = &self.flyout else {
             return Ok(());
         };
         let Some(hit) = &f.drag else {
             return Ok(());
         };
-        let Some(value) = hit.level((x - f.x) / f.scale) else {
+        let (local_x, local_y) = f.point(x, y);
+        let Some(value) = hit.level(local_x, local_y + f.frame.scroll) else {
             return Ok(());
         };
         if let Cmd::Slide(key) = &hit.command {
@@ -334,8 +452,20 @@ impl MenuBar {
         }
         Ok(true)
     }
+    fn inside_tray_strip(&self, x: f32, y: f32) -> bool {
+        x >= 0.
+            && x < (self.bounds.right - self.bounds.left) as f32
+            && y >= 0.
+            && y < (self.bounds.bottom - self.bounds.top) as f32
+    }
     pub(in crate::menubar) fn status_move(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
         if self.status_pressed.is_some() {
+            let inside = self.inside_tray_strip(x, y);
+            if let Some(drag) = &mut self.bar_tray_drag
+                && drag.update(&self.zones, x, inside)
+            {
+                self.redraw_press(gfx)?;
+            }
             return Ok(true);
         }
         let action = self.status_at(x, y);
@@ -346,7 +476,7 @@ impl MenuBar {
             return Ok(true);
         }
         if f.drag.is_some() {
-            self.drag_status(gfx, x, false)?;
+            self.drag_status(gfx, x, y, false)?;
             return Ok(true);
         }
         let local = f.point(x, y);
@@ -403,6 +533,7 @@ impl MenuBar {
         if self.panel_exit.is_some() {
             return Ok(true);
         }
+        f.check_tray_menu_layer();
         if let Some(row) = &f.ui.tray_drag {
             // Only a delivered button-up commits. Polling or losing capture
             // may cancel the drag, never commit it over an unrelated window.
@@ -418,7 +549,7 @@ impl MenuBar {
         }
         if f.drag.is_some() {
             if primary_button_pressed() {
-                self.drag_status(gfx, x, false)?;
+                self.drag_status(gfx, x, y, false)?;
             } else {
                 self.release_status(gfx, Some((x, y)))?;
             }
@@ -695,9 +826,7 @@ impl MenuBar {
                 f.mixer = !f.mixer;
                 f.motion = Motion::Detail;
                 f.bus.read(Source::Audio, f.mixer);
-                if f.mixer {
-                    f.frame.scroll = f.frame.max_scroll();
-                }
+                f.frame.scroll = 0.;
             }
             Cmd::Mute => {
                 if let Some(a) = &mut self.audio {

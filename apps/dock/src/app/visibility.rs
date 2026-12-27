@@ -33,6 +33,27 @@ use super::{
     HIDE_TIMER, HOVER_OMEGA, millis,
 };
 
+/// Share one observation per screen between the dock, corner and menu bars.
+/// Never reuse a sample across events. A fullscreen app can still own a
+/// secondary display after focus has moved back to the primary one.
+#[derive(Default)]
+struct Fullscreen(Vec<(RECT, bool)>);
+
+impl Fullscreen {
+    fn on(&mut self, screen: RECT, query: impl FnOnce(RECT) -> bool) -> bool {
+        if let Some((_, full)) = self.0.iter().find(|(rect, _)| *rect == screen) {
+            return *full;
+        }
+        let full = query(screen);
+        self.0.push((screen, full));
+        full
+    }
+
+    fn any(&self) -> bool {
+        self.0.iter().any(|(_, full)| *full)
+    }
+}
+
 /// Whether intelligent hiding keeps the dock away, from what is in front:
 /// `Some(overlaps)` for an app the dock shows, which hides it when it reaches
 /// into the dock. The desktop shows it. Anything else (Windows Search, the
@@ -131,6 +152,11 @@ impl App {
             && (self.mascot.is_some()
                 || self.weather_holds_open()
                 || self.clock_holds_open()
+                || self.dock_media_holds_open()
+                || self.dock_usage_holds_open()
+                || self.dock_monitor_holds_open()
+                || self.dock_shelf_holds_open()
+                || self.dock_status_holds_open()
                 || self.menu_open
                 || self.start_open
                 || self.press.is_some()
@@ -178,6 +204,7 @@ impl App {
         let desktop = judged && tracker::is_wallpaper(HWND(front as *mut _));
         let launcher = judged && tracker::is_launcher(HWND(front as *mut _));
         let menus = self.menu_open || self.start_open;
+        let (popup_open, popup_screen) = (self.card_popup_open(), self.popup_screen);
         let omega = self.config.dock_auto_hide_speed.omega();
         let mut changed = false;
         for mirror in &mut self.dock_mirrors {
@@ -193,7 +220,15 @@ impl App {
             let overlap = front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect));
             let away = mirror.slide.target == 1.0;
             let covered = !launcher && smart_covered(overlap, desktop, away);
-            let hidden = mirror_hidden(auto_hide, smart_hide, covered, mirror.hovering || menus);
+            let hidden = mirror_hidden(
+                auto_hide,
+                smart_hide,
+                covered,
+                mirror.hovering
+                    || mirror.card_hover
+                    || menus
+                    || (popup_open && popup_screen == Some(mirror.screen)),
+            );
             mirror.slide.omega = omega;
             let target = if hidden { 1.0 } else { 0.0 };
             if mirror.slide.target != target {
@@ -485,7 +520,7 @@ impl App {
             Some("botón del ratón pulsado")
         } else if monitor_at(point).is_none_or(|monitor| monitor.screen != screen) {
             Some("el puntero ya no está en esa pantalla")
-        } else if tracker::foreground_is_fullscreen(screen) {
+        } else if tracker::display_is_fullscreen(screen) {
             Some("pantalla completa")
         } else {
             None
@@ -678,21 +713,14 @@ impl App {
         let Some(monitor) = primary_monitor() else {
             return Ok(());
         };
-        let bar_fullscreen = tracker::foreground_is_fullscreen(monitor.screen);
-        // The bar follows what its display shows, not only the window in
-        // front: a game or video stays full screen while the user works on
-        // another display.
-        let bar_display_fullscreen =
-            bar_fullscreen || tracker::display_is_fullscreen(monitor.screen);
+        let mut observed = Fullscreen::default();
+        let mut is_full = |screen| observed.on(screen, tracker::display_is_fullscreen);
+        let bar_display_fullscreen = is_full(monitor.screen);
         self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
-        let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
-        let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
-            if dock.screen == monitor.screen {
-                bar_fullscreen
-            } else {
-                tracker::foreground_is_fullscreen(dock.screen)
-            }
-        });
+        self.update_dock_mirrors_fullscreen(&mut is_full)?;
+        let fullscreen = self
+            .dock_monitor()
+            .map_or(bar_display_fullscreen, |dock| is_full(dock.screen));
         if let Some(bar) = &mut self.menubar {
             // A lone bar has no other display's bar to tell it from.
             let followed = self
@@ -726,8 +754,7 @@ impl App {
             .then(|| tracker::visible_rect(front))
             .flatten();
             for (display, mirror) in bar.mirrors_mut() {
-                let full = tracker::display_is_fullscreen(display);
-                mirror_fullscreen |= full;
+                let full = is_full(display);
                 let result = mirror
                     .set_dimmed(menu_bar_dimmed_on(followed, display))
                     .and_then(|()| mirror.set_visible(!full))
@@ -744,14 +771,16 @@ impl App {
             bar.sync_shared_readers();
             bar.sync_music_meter();
         }
-        // Windows sometimes omits the shell event when a full-screen app
-        // closes or switches desktops. Poll only while our UI is hidden.
-        // SAFETY: `self.input` is a live window on this UI thread.
-        unsafe {
-            if fullscreen
-                || (bar_display_fullscreen && self.desktop_corner.is_some())
-                || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some())
-            {
+        // A lost shell event must not strand a hidden mirror. Decide once
+        // for the complete set of displays, including dock-only mirrors.
+        edge_watch::set_fullscreen(&observed.0);
+        let recheck = observed.any();
+        if recheck && self.calmed.contains(&front) && tracker::window_is_fullscreen(front) {
+            self.release_fullscreen_window(front);
+        }
+        if recheck {
+            // SAFETY: This timer belongs to the UI thread.
+            unsafe {
                 SetTimer(
                     Some(self.input),
                     FULLSCREEN_TIMER,
@@ -787,6 +816,7 @@ impl App {
                 return Err(error);
             }
             if !fullscreen {
+                self.calm_window(front);
                 self.schedule_stand_in();
             }
             // Windows only moved here: stop or resume the dock shimmer now, since an idle dock
@@ -795,10 +825,7 @@ impl App {
                 stage.scene.set_shimmer_visible(self.dock_on_screen())?;
             }
         }
-        if !fullscreen
-            && (!bar_display_fullscreen || self.desktop_corner.is_none())
-            && (!bar_fullscreen || self.menubar.is_none())
-        {
+        if !recheck {
             // SAFETY: This UI thread owns the timer.
             unsafe {
                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
@@ -820,8 +847,7 @@ impl App {
         let Some(monitor) = primary_monitor() else {
             return;
         };
-        let fullscreen = tracker::foreground_is_fullscreen(monitor.screen)
-            || tracker::display_is_fullscreen(monitor.screen);
+        let fullscreen = tracker::display_is_fullscreen(monitor.screen);
         self.sync_desktop_corner_state(monitor, !fullscreen);
     }
 
@@ -868,6 +894,36 @@ fn dock_edge(position: DockPosition) -> DockEdge {
 #[cfg(test)]
 mod display_tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_rechecks_only_while_any_surface_is_hidden_and_reads_a_screen_once() {
+        let left = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let right = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        for (primary, secondary) in [(false, true), (true, false), (true, true), (false, false)] {
+            let mut observed = Fullscreen::default();
+            let mut reads = 0;
+            let mut query = |screen| {
+                reads += 1;
+                if screen == right { primary } else { secondary }
+            };
+            assert_eq!(observed.on(right, &mut query), primary);
+            assert_eq!(observed.on(left, &mut query), secondary);
+            assert_eq!(observed.on(right, &mut query), primary);
+            assert_eq!(observed.on(left, &mut query), secondary);
+            assert_eq!(reads, 2);
+            assert_eq!(observed.any(), primary || secondary);
+        }
+    }
 
     #[test]
     fn a_display_that_is_gone_or_moved_is_forgotten() {

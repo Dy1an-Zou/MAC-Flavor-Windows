@@ -2,7 +2,7 @@
 //! Both pointer and keyboard dispatch the same Commands.
 use super::super::glyph;
 use super::{
-    Command as Cmd, Slider,
+    Command as Cmd, Look, Slider,
     native::{Fault, RadioStatus},
 };
 use crate::gfx::menu_canvas::{Canvas, Font, Rect, Tone};
@@ -26,8 +26,27 @@ pub(super) struct Palette {
     pub warn: Tone,
     pub base: Tone,
     pub strong: bool,
+    pub liquid: bool,
 }
 impl Palette {
+    pub fn for_menu(look: &Look, high_contrast: bool) -> Self {
+        let mut p = Self::new(look.light, high_contrast || look.contrast.is_some());
+        if !p.strong
+            && look.material == muelle_config::Material::LiquidGlass
+            && look.glass.is_translucent()
+        {
+            p.liquid = true;
+            // A lightly toned surface separates controls from the common
+            // glass. Give the panel edge, not each individual tile, the light.
+            (p.tile, p.rim) = if look.light {
+                (0x8bfafcff, 0x57ffffff)
+            } else {
+                (0x70484d56, 0x16ffffff)
+            };
+        }
+        p
+    }
+
     pub fn new(light: bool, strong: bool) -> Self {
         if strong {
             use windows::Win32::Graphics::Gdi::{
@@ -57,6 +76,7 @@ impl Palette {
                 warn: fg,
                 base: bg,
                 strong: true,
+                liquid: false,
             };
         }
         if light {
@@ -75,6 +95,7 @@ impl Palette {
                 warn: 0xffae4619,
                 base: 0xffedf0f4,
                 strong: false,
+                liquid: false,
             }
         } else {
             Self {
@@ -92,6 +113,7 @@ impl Palette {
                 warn: 0xffffb180,
                 base: 0xff23262d,
                 strong: false,
+                liquid: false,
             }
         }
     }
@@ -113,9 +135,14 @@ pub(super) struct Hit {
     pub slider: Option<(Rect, u8)>,
 }
 impl Hit {
-    pub fn level(&self, x: f32) -> Option<u8> {
+    pub fn level(&self, x: f32, y: f32) -> Option<u8> {
         let (track, _) = self.slider?;
-        Some((((x - track.x) / track.w.max(1.)).clamp(0., 1.) * 100.).round() as u8)
+        let ratio = if matches!(self.command, Cmd::Slide(Slider::Session(_))) {
+            1. - (y - track.y) / track.h.max(1.)
+        } else {
+            (x - track.x) / track.w.max(1.)
+        };
+        Some((ratio.clamp(0., 1.) * 100.).round() as u8)
     }
 }
 /// A scrollable part of the tray menu. Its rows and hit targets share
@@ -480,6 +507,18 @@ impl Frame {
         });
         self.list.push((track, Draw::Slide(key, level, muted)));
     }
+    /// Per-app faders use the same wheel, capture and keyboard routes as
+    /// the master. The hit area extends to both sides of the visible rail.
+    pub fn fader(&mut self, ids: &[String], x: f32, level: u8, muted: bool) {
+        let track = Rect::new(x - 4., self.y + 58., 8., 86.);
+        let key = Slider::Session(ids.to_vec());
+        self.hits.push(Hit {
+            rect: Rect::new(x - 21., track.y - 9., 42., track.h + 18.),
+            command: Cmd::Slide(key.clone()),
+            slider: Some((track, level)),
+        });
+        self.list.push((track, Draw::Slide(key, level, muted)));
+    }
     pub(super) fn visible_switch(&self) -> Option<(char, bool, Rect)> {
         if self.palette.strong {
             return None;
@@ -532,25 +571,48 @@ impl Frame {
                 Draw::Slide(key, v, muted) => {
                     let preview = ui.slide.as_ref().filter(|(k, _)| k == key).map(|(_, v)| *v);
                     let level = preview.unwrap_or(*v).min(100);
-                    let x = r.x + r.w * f32::from(level) / 100.;
-                    let h = if preview.is_some() { 5. } else { 4. };
-                    let rail = Rect::new(r.x, r.y - h / 2., r.w, h);
-                    c.round(rail, h / 2., p.rail);
-                    c.round(
-                        Rect {
-                            w: x - rail.x,
-                            ..rail
-                        },
-                        h / 2.,
-                        if *muted { p.quiet } else { p.on },
-                    );
+                    let fraction = f32::from(level) / 100.;
                     let hot = ui
                         .hover
                         .or(ui.focus)
                         .and_then(|i| self.hits.get(i))
                         .is_some_and(|h| matches!(&h.command,Cmd::Slide(k) if k==key));
+                    if p.liquid && !matches!(key, Slider::Session(_)) {
+                        paint_capsule(c, r, fraction, p, *muted, hot || preview.is_some())?;
+                        continue;
+                    }
+                    let (x, y, rail, filled) = if matches!(key, Slider::Session(_)) {
+                        let y = r.y + r.h * (1. - fraction);
+                        (
+                            r.x + r.w / 2.,
+                            y,
+                            r,
+                            Rect {
+                                y,
+                                h: r.h * fraction,
+                                ..r
+                            },
+                        )
+                    } else {
+                        let h = if preview.is_some() { 5. } else { 4. };
+                        let rail = Rect::new(r.x, r.y - h / 2., r.w, h);
+                        (
+                            r.x + r.w * fraction,
+                            r.y,
+                            rail,
+                            Rect {
+                                w: r.w * fraction,
+                                ..rail
+                            },
+                        )
+                    };
+                    let radius = rail.w.min(rail.h) / 2.;
+                    c.round(rail, radius, p.rail);
+                    if level > 0 {
+                        c.round(filled, radius, if *muted { p.quiet } else { p.on });
+                    }
                     let knob = if hot || preview.is_some() { 18. } else { 15. };
-                    let a = Rect::new(x - knob / 2., r.y - knob / 2., knob, knob);
+                    let a = Rect::new(x - knob / 2., y - knob / 2., knob, knob);
                     c.round(Rect { y: a.y + 1., ..a }.inset(-0.8), knob, 0x24000000);
                     c.round(a, knob, if p.strong { p.base } else { 0xffffffff });
                     c.shape(
@@ -638,6 +700,55 @@ impl Frame {
         Ok(())
     }
 }
+/// The stored track is the thumb's center travel, shared with Hit::level.
+/// The two end caps exactly fill the horizontal hit slop at 0% and 100%.
+fn paint_capsule(
+    c: &mut Canvas<'_>,
+    track: Rect,
+    fraction: f32,
+    p: Palette,
+    muted: bool,
+    active: bool,
+) -> Result<()> {
+    const R: f32 = 8.;
+    let rail = Rect::new(track.x - R, track.y - R, track.w + 2. * R, 2. * R);
+    let x = track.x + track.w * fraction;
+    c.round(rail, R, p.rail);
+    if fraction > 0. {
+        // The end of this clip is behind the thumb, so even a one-percent
+        // fill keeps the same curvature as a full rail.
+        c.clip(
+            Rect {
+                w: x - rail.x,
+                ..rail
+            },
+            |c| {
+                c.round(rail, R, if muted { p.quiet } else { 0xfaffffff });
+                Ok(())
+            },
+        )?;
+    }
+    c.shape(rail, R, 0x21233449, 0.65);
+    let knob = Rect::new(x - R, track.y - R, 2. * R, 2. * R);
+    c.round(
+        Rect {
+            y: knob.y + 0.8,
+            ..knob
+        }
+        .inset(-0.55),
+        R + 1.,
+        0x24000000,
+    );
+    c.round(knob, R, 0xffffffff);
+    c.shape(
+        knob,
+        R,
+        if active { p.blue } else { 0x38232b38 },
+        if active { 1.5 } else { 0.6 },
+    );
+    Ok(())
+}
+
 pub(super) fn speaker(percent: u8, muted: bool) -> char {
     if muted {
         glyph::MUTE

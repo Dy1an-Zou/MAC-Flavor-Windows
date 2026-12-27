@@ -212,8 +212,8 @@ impl Change {
     fn replaces(&self, old: &Change) -> bool {
         use audio::Change::*;
         match (self, old) {
-            (Self::Audio(Input(a, _)), Self::Audio(Input(b, _)))
-            | (Self::Audio(Session(a, _)), Self::Audio(Session(b, _))) => a == b,
+            (Self::Audio(Input(a, _)), Self::Audio(Input(b, _))) => a == b,
+            (Self::Audio(Session(a, _)), Self::Audio(Session(b, _))) => a == b,
             (Self::Radio(a, _), Self::Radio(b, _)) => a == b,
             (
                 Self::Display(display::Change::Brightness(a, _)),
@@ -340,6 +340,7 @@ impl Lane {
                     .ok()
                     .map(|()| Apartment);
                 let mut mic = audio::InputWatch {
+                    presentations: Default::default(),
                     hwnd,
                     binding: None,
                 };

@@ -267,10 +267,10 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                 };
                 let backdrop = glass.has_backdrop();
                 let translucent = glass.is_translucent();
-                for theme in [
-                    Theme::new(look),
-                    Theme::for_bar(look),
-                    Theme::for_popup_look(look),
+                for (theme, raised) in [
+                    (Theme::new(look), true),
+                    (Theme::for_bar(look), false),
+                    (Theme::for_popup_look(look), true),
                 ] {
                     let fills = theme.fills(&gfx)?;
                     let backdrops = fills
@@ -283,7 +283,7 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                         .Color()?;
                     assert_eq!(tint, theme.tint);
                     assert_eq!(tint.A == 255, !translucent);
-                    let lens = material == Material::LiquidGlass && translucent;
+                    let lens = raised && material == Material::LiquidGlass && translucent;
                     assert_eq!(fills.len(), 1 + usize::from(backdrop) + usize::from(lens));
                     if lens {
                         let coating_index = 1 + usize::from(backdrop);
@@ -369,7 +369,11 @@ fn liquid_glass_has_a_quieter_centre_and_readable_panels_in_both_palettes() {
         assert!(liquid.rim[3] > frosted.rim[3]);
         assert!(liquid.panel_tint.A < frosted.panel_tint.A);
         assert_eq!(liquid.shadow, standard.shadow);
-        assert!(liquid.lens && Theme::for_bar(look).lens);
+        let bar = Theme::for_bar(look);
+        assert!(liquid.lens && !bar.lens);
+        assert!(bar.tint.A < liquid.tint.A);
+        assert_eq!(bar.menu_surface(Some(72), 100).tint.A, 183);
+        assert!(bar.menu_surface(None, 34).tint.A >= 172);
         assert!(!frosted.lens);
 
         let coating = lens_coating_stops(light);

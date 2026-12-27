@@ -1,6 +1,6 @@
 //! Continuous model: the dock behaves like an elastic band stretching around
 //! the cursor. Local stretch at distance `d` is `1 + a·f(d/R)`, where `f` is
-//! the inverted *smoothstep* curve. Since `f` is a polynomial, accumulated
+//! the inverted quintic smoothstep curve. Since `f` is a polynomial, accumulated
 //! displacement has a closed form, so icons are positioned independently
 //! without jumps or overlap.
 
@@ -23,16 +23,18 @@ impl Magnifier {
     }
 }
 
-/// `f(d) = 1 − 3d² + 2d³`: 1 under the cursor, 0 from `d = 1` onward.
+/// Flat velocity and acceleration at both ends keep the outer neighbours
+/// from popping as a fast pointer crosses the radius of influence.
 fn falloff(d: f32) -> f32 {
-    let d = d.abs().min(1.0);
-    1.0 - 3.0 * d * d + 2.0 * d * d * d
+    let t = 1.0 - d.abs().min(1.0);
+    (t * t * t * (10.0 + t * (6.0 * t - 15.0))).clamp(0.0, 1.0)
 }
 
 /// Integral of `falloff` from 0 to `u`, odd and clamped at ±1/2.
 fn falloff_integral(u: f32) -> f32 {
     let d = u.abs().min(1.0);
-    (d - d * d * d + d * d * d * d / 2.0).copysign(u)
+    let square = d * d;
+    (d - square * square * (2.5 + d * (d - 3.0))).copysign(u)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +124,17 @@ mod tests {
 
     fn center(rect: &Rect) -> f32 {
         rect.x + rect.width / 2.0
+    }
+
+    #[test]
+    fn resize_and_displacement_share_a_smooth_shoulder() {
+        assert!(falloff(0.99) < 0.00002);
+        assert!(falloff(0.01) > 0.99998);
+        for i in -110..=110 {
+            let d = i as f32 / 100.;
+            let slope = (falloff_integral(d + 0.001) - falloff_integral(d - 0.001)) / 0.002;
+            assert!((slope - falloff(d)).abs() < 0.0003, "{d}: {slope}");
+        }
     }
 
     #[test]

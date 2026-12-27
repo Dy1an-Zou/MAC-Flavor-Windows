@@ -1,27 +1,27 @@
-//! Keyboard ownership lasts only for an explicitly opened music popup.
+//! Keyboard ownership lasts only for an explicitly opened panel.
 //! Ordinary window messages, no global shortcuts or keyboard interception.
 
 use super::{Gfx, Island, MediaControl, MenuBar};
 use anyhow::Result;
 use muelle_search::input::{Edit, edit_key};
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, LPARAM, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{GetKeyState, SetFocus, VIRTUAL_KEY},
         WindowsAndMessaging::{
-            GetForegroundWindow, GetShellWindow, IsIconic, IsWindow, IsWindowVisible,
-            SetForegroundWindow,
+            GetForegroundWindow, GetShellWindow, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+            SetForegroundWindow, WM_CANCELMODE,
         },
     },
 };
 
-pub(super) struct MusicKeyboard {
+pub(crate) struct MusicKeyboard {
     owner: HWND,
     previous: HWND,
 }
 
 impl MusicKeyboard {
-    fn acquire(owner: HWND) -> Option<Self> {
+    pub(crate) fn acquire(owner: HWND) -> Option<Self> {
         // SetForegroundWindow is allowed after the user's explicit click.
         // WS_EX_NOACTIVATE continues protecting other bar/popup interactions.
         unsafe {
@@ -34,6 +34,16 @@ impl MusicKeyboard {
             Some(Self { owner, previous })
         }
     }
+    /// A refused request never generates a later deactivation. Queue cancellation
+    /// so the owner can finish installing its popup before processing the close.
+    pub(crate) fn acquire_or_close(owner: HWND) -> Option<Self> {
+        popup_focus_result(Self::acquire(owner), |msg| {
+            // SAFETY: A message with no borrowed data to our own live window.
+            unsafe {
+                let _ = PostMessageW(Some(owner), msg, WPARAM(0), LPARAM(0));
+            }
+        })
+    }
     pub(super) fn origin(&self) -> (HWND, HWND) {
         (self.owner, self.previous)
     }
@@ -42,7 +52,7 @@ impl MusicKeyboard {
             self.previous = previous;
         }
     }
-    pub(super) fn owns_focus(&self) -> bool {
+    pub(crate) fn owns_focus(&self) -> bool {
         unsafe { GetForegroundWindow() == self.owner }
     }
 }
@@ -74,6 +84,22 @@ fn space_action(key: u16, repeated: bool, modified: bool) -> bool {
     key == 0x20 && !repeated && !modified
 }
 
+fn popup_focus_result<T>(keyboard: Option<T>, post: impl FnOnce(u32)) -> Option<T> {
+    if keyboard.is_none() {
+        post(WM_CANCELMODE);
+    }
+    keyboard
+}
+
+/// A queued cancellation for music can arrive after a different panel has
+/// opened on the same bar. Leave keyboardless status flyouts alone.
+fn dismiss_after_focus_loss(owns_focus: Option<bool>, music_shown: bool) -> bool {
+    match owns_focus {
+        Some(owns) => !owns,
+        None => music_shown,
+    }
+}
+
 impl MenuBar {
     fn music_shown(&self) -> bool {
         self.panel == Some(Island::Music)
@@ -89,7 +115,9 @@ impl MenuBar {
                 .as_ref()
                 .is_some_and(MusicKeyboard::owns_focus)
         {
-            self.keyboard = MusicKeyboard::acquire(self.hwnd);
+            // Drop a stale owner before taking focus, never after acquiring it.
+            self.keyboard = None;
+            self.keyboard = MusicKeyboard::acquire_or_close(self.hwnd);
         }
     }
 
@@ -117,11 +145,10 @@ impl MenuBar {
     }
 
     pub fn music_focus_lost(&mut self, gfx: &Gfx) -> Result<()> {
-        if self
-            .keyboard
-            .as_ref()
-            .is_some_and(|keyboard| !keyboard.owns_focus())
-        {
+        if dismiss_after_focus_loss(
+            self.keyboard.as_ref().map(MusicKeyboard::owns_focus),
+            self.music_shown() && self.mirror.is_none(),
+        ) {
             // The native tray menu borrows focus from the dropdown.
             let foreground = unsafe { GetForegroundWindow().0 as isize };
             if self
@@ -274,6 +301,27 @@ impl MenuBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refused_popup_keyboard_queues_cancellation() {
+        let mut messages = Vec::new();
+        let granted = popup_focus_result(Some(42), |msg| messages.push(msg));
+        assert_eq!(granted, Some(42));
+        assert!(messages.is_empty());
+        let denied = popup_focus_result(None::<u32>, |msg| messages.push(msg));
+        assert!(denied.is_none());
+        assert_eq!(messages, [WM_CANCELMODE]);
+    }
+
+    #[test]
+    fn refused_music_focus_closes_without_dismissing_a_replacement_panel() {
+        assert!(dismiss_after_focus_loss(None, true));
+        assert!(!dismiss_after_focus_loss(None, false));
+        assert!(!dismiss_after_focus_loss(Some(true), true));
+        assert!(!dismiss_after_focus_loss(Some(true), false));
+        assert!(dismiss_after_focus_loss(Some(false), true));
+        assert!(dismiss_after_focus_loss(Some(false), false));
+    }
 
     #[test]
     fn space_toggles_once_per_press_and_never_takes_modified_shortcuts() {

@@ -112,7 +112,7 @@ impl App {
             && !self.companion.locked
             && !self.fullscreen
             && self.mascot.is_none();
-        let covered = self.menu_open || self.weather.popup.is_some();
+        let covered = self.menu_open || self.card_popup_open();
         if enabled
             && self.companion.on_bar
             && self.companion.view.is_some()

@@ -63,11 +63,13 @@ pub(crate) enum Kind {
     Downloads,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub(super) entries: Vec<StackEntry>,
     pub(super) images: Vec<Option<Arc<IconImage>>>,
     pub(super) unavailable: bool,
+    // An associated app icon is useful immediately, but isn't a finished preview.
+    pub(super) missing: Vec<usize>,
 }
 
 impl Snapshot {
@@ -82,23 +84,33 @@ impl Snapshot {
         let Ok(entries) = folder::recent_downloads(path, super::fan::MAX_ROWS - 1) else {
             return Self::failed();
         };
+        let mut missing = Vec::new();
         let images = entries
             .iter()
-            .map(|entry| {
-                let cached = previous.and_then(|old| {
-                    let index = old.entries.iter().position(|e| e == entry)?;
-                    old.images.get(index)?.clone()
+            .enumerate()
+            .map(|(index, entry)| {
+                let fallback = previous.and_then(|old| {
+                    let i = old.entries.iter().position(|e| e == entry)?;
+                    Some((old.images.get(i)?.clone(), old.missing.contains(&i)))
                 });
-                cached.or_else(|| {
-                    icons::cached_thumbnail(&entry.path, 128)
-                        .or_else(|| folder::load_stack_icon(&entry.path, 128))
-                        .map(stack_pixels)
-                })
+                if let Some((Some(image), false)) = &fallback {
+                    return Some(image.clone());
+                }
+                if let Some(image) = icons::cached_thumbnail(&entry.path, 128) {
+                    return Some(stack_pixels(image));
+                }
+                if !entry.is_folder && icons::is_picture_path(&entry.path) {
+                    missing.push(index);
+                }
+                fallback
+                    .and_then(|(image, _)| image)
+                    .or_else(|| folder::load_stack_icon(&entry.path, 128).map(stack_pixels))
             })
             .collect();
         Self {
             entries,
             images,
+            missing,
             unavailable: false,
         }
     }
@@ -122,28 +134,37 @@ impl Snapshot {
     }
 }
 
-fn read_async(read: impl FnOnce() -> Snapshot + Send + 'static) -> Receiver<Snapshot> {
-    let (tx, rx) = mpsc::sync_channel(1);
+enum Update {
+    Icons(Snapshot),
+    Complete(Snapshot),
+}
+
+fn read_async(path: String, previous: Option<Arc<Snapshot>>) -> Receiver<Update> {
+    // One bounded job for the most recent downloads. Publish the cheap pass
+    // before calling any thumbnail handlers, then replace placeholders in place.
+    let (tx, rx) = mpsc::sync_channel(2);
     let _ = std::thread::Builder::new()
         .name("dock-stack".into())
         .spawn(move || {
             // SAFETY: Only this thread uses this COM apartment. All shell
             // interfaces are dropped by read() before the matching uninitialize.
             if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok() {
-                let result = read();
+                let mut result = Snapshot::downloads(&path, previous.as_deref());
+                if !result.missing.is_empty() && tx.send(Update::Icons(result.clone())).is_ok() {
+                    result.missing.retain(|&i| {
+                        let path = &result.entries[i].path;
+                        let Some(image) = icons::local_picture_thumbnail(path, 128) else {
+                            return true;
+                        };
+                        result.images[i] = Some(stack_pixels(image));
+                        false
+                    });
+                }
                 unsafe { CoUninitialize() };
-                let _ = tx.send(result);
+                let _ = tx.send(Update::Complete(result));
             }
         });
     rx
-}
-
-fn collect(rx: &Receiver<Snapshot>) -> Option<Snapshot> {
-    match rx.try_recv() {
-        Ok(value) => Some(value),
-        Err(mpsc::TryRecvError::Empty) => None,
-        Err(mpsc::TryRecvError::Disconnected) => Some(Snapshot::failed()),
-    }
 }
 
 #[derive(Default)]
@@ -153,7 +174,7 @@ pub(crate) struct Downloads {
     transfers: Option<super::transfers::Watch>,
     pub(crate) active: Option<super::transfers::Family>,
     pub(crate) current: Option<Arc<Snapshot>>,
-    reader: Option<Receiver<Snapshot>>,
+    reader: Option<Receiver<Update>>,
     again: bool,
 }
 impl Downloads {
@@ -189,17 +210,18 @@ impl Downloads {
             self.again = true;
             return;
         }
-        let previous = self.current.clone();
-        self.reader = Some(read_async(move || {
-            Snapshot::downloads(&path, previous.as_deref())
-        }));
+        self.reader = Some(read_async(path, self.current.clone()));
         // Poll only during a read. There is no idle timer.
         unsafe { SetTimer(Some(hwnd), READY, 40, None) };
     }
 
     pub(crate) fn snapshot(&mut self, hwnd: HWND) -> Option<Arc<Snapshot>> {
         if self.reader.is_none()
-            && (self.watch.is_none() || self.current.as_ref().is_none_or(|s| s.unavailable))
+            && (self.watch.is_none()
+                || self
+                    .current
+                    .as_ref()
+                    .is_none_or(|s| s.unavailable || !s.missing.is_empty()))
         {
             self.refresh(hwnd);
         }
@@ -207,22 +229,107 @@ impl Downloads {
     }
 
     pub(crate) fn receive(&mut self, hwnd: HWND) -> bool {
-        let Some(snapshot) = self.reader.as_ref().and_then(collect) else {
+        let Some(reader) = &self.reader else {
             return false;
         };
-        self.reader = None;
-        unsafe {
-            let _ = KillTimer(Some(hwnd), READY);
+        // If both passes completed within one timer tick, skip the icon-only frame.
+        let (snapshot, done) = match reader.try_recv() {
+            Ok(Update::Icons(first)) => match reader.try_recv() {
+                Ok(Update::Complete(full)) => (full, true),
+                Err(mpsc::TryRecvError::Disconnected) => (first, true),
+                _ => (first, false),
+            },
+            Ok(Update::Complete(full)) => (full, true),
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => (Snapshot::failed(), true),
+        };
+        if done {
+            self.reader = None;
+            unsafe {
+                let _ = KillTimer(Some(hwnd), READY);
+            }
         }
-        let changed = self.current.as_ref().is_none_or(|old| {
-            old.entries != snapshot.entries || old.unavailable != snapshot.unavailable
-        });
+        let changed = self.current.as_deref() != Some(&snapshot);
         if changed {
             self.current = Some(Arc::new(snapshot));
         }
-        if std::mem::take(&mut self.again) {
+        if done && std::mem::take(&mut self.again) {
             self.refresh(hwnd);
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::Duration};
+
+    #[test]
+    fn missing_picture_is_upgraded_then_reused() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("dock-thumbs-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _fixture = Fixture(dir.clone());
+        fs::write(
+            dir.join("wide.PNG"),
+            include_bytes!("../menubar/hive/art/life/morning.png"),
+        )?;
+        fs::write(dir.join("plain.txt"), b"text")?;
+        fs::write(dir.join("broken.jpg"), b"not a picture")?;
+        // Optional local samples are copied under fresh names to exercise
+        // cold shell lookups. Do not render or log private file contents.
+        let samples = std::env::var_os("MUELLE_STACK_PICTURE_SAMPLES").unwrap_or_default();
+        let mut count = 0;
+        for path in std::env::split_paths(&samples).filter(|p| !p.as_os_str().is_empty()) {
+            let mut sample = dir.join(format!("sample-{count}"));
+            sample.set_extension(path.extension().unwrap());
+            fs::copy(path, sample)?;
+            count += 1;
+        }
+        let root = dir.to_string_lossy().into_owned();
+        let rx = read_async(root.clone(), None);
+        let wait = Duration::from_secs(20);
+        let Update::Icons(first) = rx.recv_timeout(wait)? else {
+            anyhow::bail!("Missing initial download icons")
+        };
+        let Update::Complete(full) = rx.recv_timeout(wait)? else {
+            anyhow::bail!("Missing completed download previews")
+        };
+        assert_eq!(first.entries, full.entries);
+        assert_eq!(full.entries.len(), count + 3);
+        let index = |name| first.entries.iter().position(|e| e.name == name).unwrap();
+        let wide = index("wide.PNG");
+        let bad = index("broken.jpg");
+        assert!(first.missing.contains(&wide));
+        assert_eq!(full.missing, [bad]);
+        for (i, entry) in full.entries.iter().enumerate() {
+            if entry.name.starts_with("sample-") {
+                assert!(first.missing.contains(&i));
+                assert!(first.images[i] != full.images[i]);
+                let image = full.images[i].as_ref().unwrap();
+                assert!(image.bgra.chunks_exact(4).any(|p| p[3] > 0));
+                println!("sample {i}: {}x{} thumbnail", image.width, image.height);
+            }
+        }
+        assert!(full.images[bad].is_some());
+        assert_eq!(first.images[bad], full.images[bad]);
+        assert!(first != full);
+        assert_ne!(first.images[wide], full.images[wide]);
+        let picture = full.images[wide].as_ref().unwrap().clone();
+        assert_eq!(picture.width, picture.height);
+        assert!(picture.bgra.chunks_exact(4).any(|p| p[3] > 0));
+        let again = read_async(root, Some(Arc::new(full)));
+        let Update::Icons(next) = again.recv_timeout(wait)? else {
+            anyhow::bail!("The failed file must stay eligible for retry")
+        };
+        assert!(Arc::ptr_eq(&picture, next.images[wide].as_ref().unwrap()));
+        assert!(matches!(again.recv_timeout(wait)?, Update::Complete(_)));
+        Ok(())
     }
 }

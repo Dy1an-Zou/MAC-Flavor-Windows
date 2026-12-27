@@ -16,10 +16,10 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::{
-                GetCursorPos, HWND_TOPMOST, KillTimer, PostMessageW, SWP_HIDEWINDOW,
-                SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
-                SWP_SHOWWINDOW, SetTimer, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx,
-                WH_MOUSE_LL,
+                GetCursorPos, HWND_TOPMOST, KillTimer, PostMessageW, SET_WINDOW_POS_FLAGS,
+                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW,
+                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
+                SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
             },
         },
     },
@@ -43,6 +43,32 @@ use super::{
     status_tip::{StatusTip, Tip},
     window::{ISLAND_HOOK_WINDOW, hit_zones, outside_click_proc},
 };
+
+// All placements, including the deferred height change, must respect the
+// app menu currently covering this bar. Reasserting TOPMOST on a refresh
+// would put the opaque hit target and the backdrop above the app again.
+pub(super) fn position_bar(
+    hwnd: HWND,
+    flyout: Option<&super::flyout::Flyout>,
+    bounds: RECT,
+    mut flags: SET_WINDOW_POS_FLAGS,
+) -> windows::core::Result<()> {
+    if flyout.is_some_and(super::flyout::Flyout::yielding_to_tray_menu) {
+        flags |= SWP_NOZORDER;
+    }
+    // SAFETY: The caller owns this live bar window on the UI thread.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            bounds.left,
+            bounds.top,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
+            SWP_NOACTIVATE | SWP_NOREDRAW | flags,
+        )
+    }
+}
 
 impl MenuBar {
     /// The pointer reached the top edge or left the bar.
@@ -281,7 +307,7 @@ impl MenuBar {
             self.release_volume(Some((x, y)))?;
         }
         // A menu hanging from the bar keeps it on screen until it closes.
-        if self.held.is_some() {
+        if self.held.is_some() || self.global_marked.is_some() {
             return Ok(());
         }
         let within_bar = point.x >= self.bounds.left
@@ -305,6 +331,9 @@ impl MenuBar {
 
     /// Leaving the island sideways still stays inside the full-width bar window.
     pub fn pointer_moved(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
+        if self.drag_hive(gfx, x, y)? {
+            return Ok(());
+        }
         if self.status_move(gfx, x, y)? {
             return Ok(());
         }
@@ -369,7 +398,12 @@ impl MenuBar {
     /// open: the bar itself is left as it is.
     fn update_status_tip(&mut self, x: f32, y: f32) {
         let height = self.bounds.bottom - self.bounds.top;
-        let at = if self.held.is_some() || self.panel.is_some() || y < 0.0 || y >= height as f32 {
+        let at = if self.held.is_some()
+            || self.global_marked.is_some()
+            || self.panel.is_some()
+            || y < 0.0
+            || y >= height as f32
+        {
             None
         } else {
             self.zones
@@ -733,8 +767,11 @@ impl MenuBar {
             return;
         }
         let shown = self.any_bar_shown();
+        if let Some(tray) = &self.tray {
+            tray.set_visible(shown || self.tray_shared);
+        }
         if let Some(monitor) = &self.accessories {
-            monitor.set_visible(shown);
+            monitor.set_visible(shown || self.accessories_shared);
         }
         self.sync_monitor(shown);
         let has_input = self.look.as_ref().is_some_and(|look| look.input.is_some());
@@ -790,19 +827,11 @@ impl MenuBar {
                 self.pending_shrink = false;
                 let unchanged = self.placed_window == Some((target_rect, false));
                 let flags = if unchanged {
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOREDRAW | SWP_HIDEWINDOW
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW
                 } else {
-                    SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS | SWP_HIDEWINDOW
+                    SWP_NOCOPYBITS | SWP_HIDEWINDOW
                 };
-                SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    target_rect.left,
-                    target_rect.top,
-                    target_rect.right - target_rect.left,
-                    target_rect.bottom - target_rect.top,
-                    flags,
-                )?;
+                position_bar(self.hwnd, self.flyout.as_deref(), target_rect, flags)?;
                 self.placed_window = Some((target_rect, false));
             } else if let Some((prev, true)) = self.placed_window
                 && prev.left == target_rect.left
@@ -813,14 +842,11 @@ impl MenuBar {
                 // When shrinking after a popup closes, let WinRT's `Compositor`
                 // commit the bar-only visual tree on this turn before reducing
                 // the HWND height, avoiding the 1-frame DWM resize flicker.
-                SetWindowPos(
+                position_bar(
                     self.hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOREDRAW,
+                    self.flyout.as_deref(),
+                    target_rect,
+                    SWP_NOMOVE | SWP_NOSIZE,
                 )?;
                 if !self.pending_shrink {
                     self.pending_shrink = true;
@@ -828,31 +854,25 @@ impl MenuBar {
                 }
             } else if self.placed_window == Some((target_rect, true)) {
                 self.pending_shrink = false;
-                SetWindowPos(
+                position_bar(
                     self.hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOREDRAW,
+                    self.flyout.as_deref(),
+                    target_rect,
+                    SWP_NOMOVE | SWP_NOSIZE,
                 )?;
             } else {
                 self.pending_shrink = false;
                 let was_shown = matches!(self.placed_window, Some((_, true)));
                 let show_flag = if was_shown {
-                    windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0)
+                    SET_WINDOW_POS_FLAGS(0)
                 } else {
                     SWP_SHOWWINDOW
                 };
-                SetWindowPos(
+                position_bar(
                     self.hwnd,
-                    Some(HWND_TOPMOST),
-                    target_rect.left,
-                    target_rect.top,
-                    target_rect.right - target_rect.left,
-                    target_rect.bottom - target_rect.top,
-                    SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS | show_flag,
+                    self.flyout.as_deref(),
+                    target_rect,
+                    SWP_NOCOPYBITS | show_flag,
                 )?;
                 self.placed_window = Some((target_rect, true));
             }
@@ -906,18 +926,12 @@ impl MenuBar {
         if self.placed_window == Some((target_rect, true)) {
             return Ok(());
         }
-        // SAFETY: Our own live window on the UI thread.
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                target_rect.left,
-                target_rect.top,
-                target_rect.right - target_rect.left,
-                target_rect.bottom - target_rect.top,
-                SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS,
-            )?;
-        }
+        position_bar(
+            self.hwnd,
+            self.flyout.as_deref(),
+            target_rect,
+            SWP_NOCOPYBITS,
+        )?;
         self.placed_window = Some((target_rect, true));
         Ok(())
     }

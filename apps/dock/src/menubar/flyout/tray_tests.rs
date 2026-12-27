@@ -234,3 +234,181 @@ fn context_handoff_is_scoped_to_the_tray_and_releases_on_an_unrelated_switch() {
     assert!(f.tray_context.is_none());
     assert!(!f.tray_handoff(52));
 }
+
+// This desktop is never switched to the screen. Exercise real Win32 Z ordering
+// and hit testing without input, Explorer, or a visible window on the user's desktop.
+#[test]
+fn tray_menu_stays_clickable_through_repaint_resize_and_handoff() -> Result<()> {
+    use crate::menubar::visibility::position_bar;
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        System::{
+            StationsAndDesktops::{
+                CloseDesktop, CreateDesktopW, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,
+                DESKTOP_ENUMERATE, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, GetThreadDesktop,
+                HDESK, SetThreadDesktop,
+            },
+            Threading::GetCurrentThreadId,
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW,
+            HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
+        },
+    };
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    struct Desktop(HDESK, HDESK);
+    impl Drop for Desktop {
+        fn drop(&mut self) {
+            // SAFETY: All test HWNDs are already gone. Only close the new desktop.
+            unsafe {
+                let _ = SetThreadDesktop(self.0);
+                let _ = CloseDesktop(self.1);
+            }
+        }
+    }
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            // SAFETY: Created on the current thread, and owned by this wrapper.
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    // SAFETY: No window is created until this thread is on the private desktop.
+    // Every call targets our own test windows and uses NOACTIVATE.
+    unsafe {
+        let tid = GetCurrentThreadId();
+        let prev = GetThreadDesktop(tid)?;
+        let title = HSTRING::from(format!("MACFlavorTray-{}-{tid}", std::process::id()));
+        let rights = DESKTOP_CREATEWINDOW.0
+            | DESKTOP_CREATEMENU.0
+            | DESKTOP_READOBJECTS.0
+            | DESKTOP_WRITEOBJECTS.0
+            | DESKTOP_ENUMERATE.0;
+        let private = CreateDesktopW(
+            &title,
+            PCWSTR::null(),
+            None,
+            Default::default(),
+            rights,
+            None,
+        )?;
+        let _desktop = Desktop(prev, private);
+        assert_ne!(prev, private);
+        SetThreadDesktop(private)?;
+        assert_eq!(GetThreadDesktop(tid)?, private);
+        let create = |style: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE| {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | style,
+                w!("BUTTON"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                32,
+                32,
+                None,
+                None,
+                None,
+                None,
+            )
+            .map(Window)
+        };
+        // Match MenuBar::new: the bar is topmost from its creation, before
+        // any placement or ShowWindow processing, while the app starts ordinary.
+        let bar = create(WS_EX_TOPMOST)?;
+        let app = create(Default::default())?;
+        let foreground = GetForegroundWindow();
+        let topmost = || GetWindowLongW(bar.0, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let overlap = || WindowFromPoint(POINT { x: 146, y: 215 });
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 660,
+            bottom: 500,
+        };
+        let popup = |after| {
+            SetWindowPos(
+                app.0,
+                Some(after),
+                112,
+                194,
+                182,
+                155,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            )
+        };
+        let (mut f, look) = menu(17, 4, 1., 495.);
+        let y = f.frame.panes[0].top + 15.;
+        assert!(f.frame.tray_wheel(y, -120));
+        let saved = f.frame.panes[0].offset;
+        let refresh = |f: &Flyout| -> Result<()> {
+            position_bar(bar.0, Some(f), bounds, SWP_NOMOVE | SWP_NOSIZE)?;
+            position_bar(
+                bar.0,
+                Some(f),
+                RECT {
+                    bottom: 480,
+                    ..bounds
+                },
+                SWP_NOCOPYBITS,
+            )?;
+            Ok(())
+        };
+
+        // Control case: an always-on-top bar covers a regular app popup.
+        position_bar(bar.0, Some(&f), bounds, SWP_SHOWWINDOW)?;
+        popup(HWND_TOP)?;
+        assert!(topmost());
+        assert_eq!(overlap(), bar.0);
+        // A plain app-drawn popup, even when no Win32 menu mode is reported.
+        f.begin_tray_menu(bar.0)?;
+        assert!(!topmost());
+        popup(HWND_TOP)?;
+        f.tray_context.as_mut().unwrap().observe_native(Some(false));
+        for _ in 0..4 {
+            refresh(&f)?;
+            assert_eq!(overlap(), app.0, "refresh covered the app menu");
+        }
+        assert_eq!(f.frame.panes[0].offset, saved);
+        // A repeated request must not drop a previous guard over the next menu.
+        f.begin_tray_menu(bar.0)?;
+        assert!(!topmost());
+        popup(HWND_TOPMOST)?;
+        f.tray_context.as_mut().unwrap().observe_native(Some(true));
+        f.tray_context.as_mut().unwrap().observe_native(None);
+        refresh(&f)?;
+        assert_eq!(overlap(), app.0, "topmost app menu lost its Z order");
+        assert!(!topmost());
+        popup(HWND_NOTOPMOST)?;
+        f.tray_context.as_mut().unwrap().observe_native(Some(false));
+        assert!(topmost());
+        assert_eq!(overlap(), bar.0);
+        assert_eq!(f.frame.panes[0].offset, saved);
+        f.begin_tray_menu(bar.0)?;
+        let (x, y) = point(&f, 0, 0.5);
+        f.begin_press(Some(&look), x, y);
+        assert!(topmost() && f.tray_context.is_none());
+        assert!(matches!(
+            f.finish_press(Some((x, y))),
+            Some(Command::Tray(2))
+        ));
+        f.begin_tray_menu(bar.0)?;
+        f.tray_context = None; // dispatch failure
+        assert!(topmost());
+        f.begin_tray_menu(bar.0)?;
+        f.go(Page::Accessories, 0.);
+        assert!(topmost() && !f.yielding_to_tray_menu());
+        f.go(Page::Tray, 0.);
+        f.begin_tray_menu(bar.0)?;
+        drop(f);
+        assert!(topmost());
+        assert_eq!(GetForegroundWindow(), foreground);
+    }
+    Ok(())
+}

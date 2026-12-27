@@ -1,131 +1,154 @@
 # MAC-Flavor Windows
 
-**简体中文** · [English](README.en.md) · [原版说明](README.upstream.md)
+**简体中文** · [English](README.en.md) · [一图看懂七项更新](docs/flavor-mac/launch/highlights.svg) · [蜂巢施工日志](docs/flavor-mac/updates.md)
 
-![MAC-Flavor Windows，包装袋上是戴着墨镜的虾条](docs/flavor-mac/flavor.webp)
+![全新包装。虾条戴上墨镜，和小蜜蜂们一起登台。](docs/flavor-mac/launch/hero.webp)
 
-**配料表第一位是 Windows。Mac？那是口味。**
+**配料表第一位是 Windows。Mac？那是口味。**<br>
+现已加入蜂蜜，口感更加丝滑。
 
-我们给 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) 加了点料，取名「MAC-Flavor Windows」。抬头看 AI 余量，低头从程序坞挑刚下载的文件。包装袋上那只猫也会跑到菜单栏上。
+给 Windows 加上一座程序坞、一条菜单栏，还有一群替你盯着 Codex 进度的像素蜜蜂。
 
-**当前源码版** · [编译 MAC-Flavor Windows](docs/flavor-mac/BUILD.md) · [修复内容与兼容说明](docs/flavor-mac/CHANGELOG.zh-CN.md#unreleased) · [隐私说明](docs/flavor-mac/PRIVACY.md)
+**[下载 Windows x64 便携版](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [发布说明与校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [安装与回退](#install) · [隐私](docs/flavor-mac/PRIVACY.md)
 
-**[下载 Windows x64 预览版 2](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/flavormac-0.1.46-preview.2/Muelle-FlavorMAC-0.1.46-preview.2-windows-x64.zip)** · [更新记录](docs/flavor-mac/CHANGELOG.zh-CN.md) · [发布页和校验值](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/flavormac-0.1.46-preview.2) · [MAC-Flavor Windows 源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac)
+0.2.0-alpha.1 · 未签名的社区预发布版。切换前请先退出旧版，备份共用设置。
 
-> **0.1.46 预览版 2** 是更名前的历史版本。退出已运行的程序坞，完整解压到新目录，运行 `muelle.exe`。这是未签名的社区版。已有用户请先看[更新和回退说明](docs/flavor-mac/CHANGELOG.zh-CN.md)，两版共用偏好设置。`main` 保留上游程序，改版在 `flavor-mac` 分支。
+> **虾条**　「我负责代言。今天的发布会，交给酿蜂蜜的各位。」
 
-## 这包加了蜂蜜
+![02　这一口，Mac 味更浓了](docs/flavor-mac/launch/02-glass.svg)
 
-![Now with Codex Hive · 琥珀色蜂巢里，工蜂给戴皇冠的蜂后送信](docs/flavor-mac/hive/codex-hive.png)
-
-**蜂后是 Codex 的主任务，每只工蜂是一个子任务。** 点一只跟着它飞，花田从身后掠过。它飞去找蜂后时，留意它带的是一句话，还是一罐蜂蜜。
-
-<table>
-  <tr>
-    <td width="50%" valign="top" align="center">
-      <a href="docs/flavor-mac/hive/bee-mail.png"><img src="docs/flavor-mac/hive/bee-mail.png" width="560" alt="Now with Bee Mail"></a><br>
-      <picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
-        <img src="docs/flavor-mac/hive/report.gif" width="560" alt="工蜂飞到蜂后面前汇报，掉头飞回花田">
-      </picture><br>
-      汇报完，掉头接着干。
-    </td>
-    <td width="50%" valign="top" align="center">
-      <a href="docs/flavor-mac/hive/paid-naps.png"><img src="docs/flavor-mac/hive/paid-naps.png" width="560" alt="Now with Paid Naps"></a><br>
-      <picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
-        <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="工蜂送出蜂蜜，回到亮着灯的宿舍，盖好被子睡觉">
-      </picture><br>
-      交完活，回宿舍带薪睡觉。
-    </td>
-  </tr>
-</table>
-
-**鼠标停在花田上**，就能看本轮用时、成员状态和最近协作。点左上角换任务，点蜂房或成员换跟拍对象。可以固定面板，也可以重看刚才的汇报。切换视角不会打断任务。
-
-<details>
-<summary>展开看蜂巢面板和任务切换</summary>
-
-<p align="center">
-  <img src="docs/flavor-mac/hive/panel.png" width="646" alt="蜂后和三只工蜂，本轮用时 12 分 30 秒，正在跟拍蓝莓">
-</p>
-<p align="center">
-  <img src="docs/flavor-mac/hive/picker.png" width="646" alt="左上角展开的任务列表可以切换任务，也能恢复自动选择">
-</p>
-
-面板由程序离屏绘制，图里用的是示例任务。上面两段动画用同一套精灵图演示流程，实际飞行时机跟着任务走。
-
-</details>
-
-打开菜单栏和「显示灵动岛」，给小蜜蜂留一点空位。蜂巢只读本机 Codex 索引和会话记录，面板会显示任务名，隐藏消息正文。 [查看预览版 2 的改动和关闭方法](docs/flavor-mac/CHANGELOG.zh-CN.md) · [像素画与分层源文件](docs/flavor-mac/hive/README.md)
-
-**托盘也可以直接整理了。** 在「菜单栏图标」里拖动排序，在「已收纳」和「菜单栏」之间来回拖。右键打开应用自己的菜单后，可以接着操作。
-
-## 看剩余额度，省一道减法
-
-截图时，Codex 本周的额度已经用了 8%。菜单栏直接告诉你，**还剩 92%**。
+在「外观」里选 **液态玻璃**，打开「程序坞光效」。沿着程序坞慢慢划过去，一小片光跟着指针走。再看玻璃边缘，壁纸的倒影在那里轻轻拐了个弯。
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/zh/menu.png">
-    <img src="docs/flavor-mac/menu-zh.gif" width="1152" alt="菜单栏展示 Codex 周额度余量、蓝牙连接、扬声器和麦克风音量，以及鼠标和键盘电量">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/launch/hover.png">
+    <img src="docs/flavor-mac/launch/hover.gif" width="840" alt="在模拟指针下，程序坞图标依次放大，光效沿着底板移动">
   </picture>
 </p>
 
-耳机连上了没，点开蓝牙就知道。声音菜单里，扬声器和麦克风各有一根滑杆。鼠标和键盘的电量也放在一起了。支持的鼠标在充电时，旁边会亮起[绿色闪电](docs/flavor-mac/CHANGELOG.zh-CN.md)。
+程序坞实绘演示，用示例背景和模拟指针展示放大与跟光。开启液态玻璃后，边缘折射的颜色取自你的壁纸。
+
+![03　每一颗都重新打磨](docs/flavor-mac/launch/03-icons.svg)
+
+图标有的瘦，有的圆。我们重新调过圆角、留白和阴影，让它们并排站好。偏爱某个应用的原样？右键就能单独撤掉它的底板。
+
+![上排是应用原图标，下排是加上浅色底板的效果，分别在亮、暗背景上展示](docs/flavor-mac/launch/tiles.png)
+
+![04　抬头就能看见](docs/flavor-mac/launch/04-menu.svg)
+
+壁纸左边是雪山，右边是夜空。液态玻璃菜单栏可以一边用黑字，一边用白字。点开控制中心，拖动胶囊滑块调亮度和音量。
+
+<p align="center">
+  <img src="docs/flavor-mac/launch/center-light.png" width="43%" alt="浅色控制中心">
+  <img src="docs/flavor-mac/launch/center-dark.png" width="43%" alt="深色控制中心">
+</p>
 
 <details>
-<summary>查看原图 · 浅色模式</summary>
-<br>
-<a href="docs/flavor-mac/bar-light.png"><img src="docs/flavor-mac/bar-light.png" alt="菜单栏，Codex 剩余 92%"></a>
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/zh/center-light.png"><img src="docs/flavor-mac/zh/center-light.png" alt="控制中心 · 浅色"></a><br><a href="docs/flavor-mac/zh/devices-light.png"><img src="docs/flavor-mac/zh/devices-light.png" alt="外设 · 浅色"></a></td>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/zh/audio-light.png"><img src="docs/flavor-mac/zh/audio-light.png" alt="声音 · 浅色"></a><br><a href="docs/flavor-mac/zh/bluetooth-light.png"><img src="docs/flavor-mac/zh/bluetooth-light.png" alt="蓝牙 · 浅色"></a></td>
-  </tr>
-</table>
+<summary>透过这块玻璃，能看到什么？</summary>
+
+把窗口拖到程序坞背后，Windows 会实时模糊窗口的颜色。沿玻璃边缘弯过去的那一小圈来自本机壁纸，窗口里的字不会跟着弯。程序坞按边缘的曲面角度计算光线方向，折射率取 1.46。读不到壁纸时，保留系统背景效果。
+
+我们还拿一台 Mac mini 对照过图标。两台机器都按 200% 缩放，在这组样本里，相邻图标中心相距 136 像素，可见图形约宽 104 像素。按这个比例调过底板以后，Windows 应用仍然用自己的图标。
+
+读读我们的[折射代码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/apps/dock/src/scene/refraction.rs)和[图标绘制代码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/crates/muelle-shell/src/tiles.rs)。设计时还比较了 [Windows 桌面合成示例](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples)、[liquid-glass](https://github.com/ziuus/liquid-glass) 和 [Dual Kawase Blur](https://github.com/alex47/Dual-Kawase-Blur)。
+
 </details>
+
+![05　你的 AI 正在辛勤采蜜](docs/flavor-mac/launch/05-hive.svg)
+
+**戴皇冠的蜂后代表 Codex 主任务，每只工蜂代表一个子任务。** 鼠标停在花田上，点一下成员的名字，跟着它飞。它去见蜂后时，带的是一条消息，还是一罐蜂蜜？
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
+    <img src="docs/flavor-mac/hive/report.gif" width="560" alt="工蜂向蜂后汇报进展，转身又飞回花田">
+  </picture>
+</p>
+
+汇报完，接着干。交完活呢？
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
+    <img src="docs/flavor-mac/hive/dorm.gif" width="560" alt="工蜂回到宿舍，盖好被子睡觉">
+  </picture>
+</p>
+
+![06　工蜂也有自己的生活](docs/flavor-mac/launch/06-life.svg)
+
+**小葵**　「先别替我关灯。今晚约了栗子。」
+
+点开「生活」，陪小葵去串门、吃饭、看场电影。回家换床品，点一盏蜂蜜灯。朋友上门时，看看翅膀的颜色，猜猜来的是谁。你去逛你的，Codex 继续跑任务。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/launch/visit.png">
+    <img src="docs/flavor-mac/launch/visit.gif" width="704" alt="朋友飞进小葵的房间，工蜂露出触角和小脚">
+  </picture>
+</p>
+
+[去看看小葵睡着的样子和她常去的地方](docs/flavor-mac/updates.md#after-hours)
+
+![07　今天还剩多少蜂蜜](docs/flavor-mac/launch/07-quota.svg)
+
+开启「同时显示本周余量」，左边看当前周期，右边看这周。**省一道减法。**
 
 <details>
-<summary>查看原图 · 深色模式</summary>
-<br>
-<a href="docs/flavor-mac/bar-dark.png"><img src="docs/flavor-mac/bar-dark.png" alt="菜单栏，Codex 剩余 92%"></a>
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/zh/center-dark.png"><img src="docs/flavor-mac/zh/center-dark.png" alt="控制中心 · 深色"></a><br><a href="docs/flavor-mac/zh/devices-dark.png"><img src="docs/flavor-mac/zh/devices-dark.png" alt="外设 · 深色"></a></td>
-    <td width="50%" valign="top"><a href="docs/flavor-mac/zh/audio-dark.png"><img src="docs/flavor-mac/zh/audio-dark.png" alt="声音 · 深色"></a><br><a href="docs/flavor-mac/zh/bluetooth-dark.png"><img src="docs/flavor-mac/zh/bluetooth-dark.png" alt="蓝牙 · 深色"></a></td>
-  </tr>
-</table>
+<summary>看一段菜单栏演示，顺便查查耳机连上了没</summary>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/zh/menu.png">
+  <img src="docs/flavor-mac/menu-zh.gif" width="1152" alt="早期预览版的 Codex 余量、蓝牙、声音和外设电量菜单">
+</picture>
+
 </details>
 
-## 刚下好的文件，离手最近
+![08　刚下好的，趁热拿走](docs/flavor-mac/launch/08-download.svg)
 
-点一下「下载」，最近下好的文件就沿着弧线展开，最多 15 项。最新的那个离鼠标最近。**按住文件名或缩略图，就能直接拖到别的应用里。** 轻点打开，拖动时按 `Esc` 取消。
+下载图标跳了一下，文件到了。**拽住文件名或缩略图，直接拖进应用。** 改主意就按 `Esc`。
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/zh/downloads.png">
-    <img src="docs/flavor-mac/downloads-zh.gif" width="325" alt="下载叠放沿弧线展开和收起，椒盐海报离程序坞最近，最上方可在文件资源管理器中打开">
+    <img src="docs/flavor-mac/downloads-zh.gif" width="325" alt="程序坞里的下载列表沿弧线展开，最新的海报紧挨着下载图标">
   </picture>
 </p>
 
-下载时，图标上会出现进度环。浏览器没给出可靠的进度时，圆弧就转起来。文件下好，图标跳一下，再轻轻弹回原位。[查看进度环和充电提示](docs/flavor-mac/CHANGELOG.zh-CN.md)
+![09　本品内含虾条一只](docs/flavor-mac/launch/09-cat.svg)
 
-## 本品内含虾条一只
-
-没印错，量词就是「只」。虾条是那只戴墨镜的像素猫。它会在菜单栏的空当里溜达，偶尔停下来举个铁。
+量词没印错。包装上那只猫会跑到菜单栏散步，偶尔还举个铁。
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/xiatiao.png">
-    <img src="docs/flavor-mac/xiatiao.gif" width="520" alt="虾条走了几步，跳起来，眼睛变成爱心，走回来举铁">
+    <img src="docs/flavor-mac/xiatiao.gif" width="520" alt="像素猫虾条蹦起来，眼睛变成爱心，转身举铁">
   </picture>
 </p>
 
----
+![10　还有好多小心思](docs/flavor-mac/launch/10-more.svg)
 
-菜单由程序坞离屏绘制，字幕和指针为后期添加。Codex 余量为真实快照，设备名称、电量、音量、时间和文件名均为示例。下载动画放慢了速度，虾条的动作取自设置页。
+开会时，单独把浏览器拧小声。鼠标充电时，键盘旁边不会跟着亮闪电。想让常用的托盘图标留在外面，直接拖到菜单栏那一组。
 
-工蜂的飞行动画来自 Re-Logic 的《泰拉瑞亚》Honey Bee。蜂后、睡姿和三张横幅用 LibreSprite 制作。[美术来源](docs/flavor-mac/hive/README.md)
+**[翻翻蜂巢施工日志](docs/flavor-mac/updates.md)**，看看全局菜单、Mac 快捷键和通知这次都加了什么。
 
-感谢 [Cristian Olivera](https://github.com/CristianOlivera1) 和 [Muelle 的贡献者们](https://github.com/crafter-station/Muelle/graphs/contributors)。[上游项目](https://github.com/crafter-station/Muelle) · [MIT 许可](LICENSE)
+<a id="install"></a>
+## 拆包就能用
+
+1. 退出旧程序坞和设置窗口。旧版与本版共用 `%APPDATA%\Muelle`，先备份这个文件夹。
+2. 核对[发布页](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1)的 SHA-256，把 ZIP 完整解压到新目录，双击 `mac-flavor-windows.exe`。设置程序需 WebView2，请和主程序放在一起。
+3. 想看蜂群，打开菜单栏和「显示灵动岛」，给花田留点空位。要回退，退出本版后从保留的旧目录启动，必要时在两版都退出后还原备份。
+
+**分享屏幕前请留意任务名。** 蜂巢在本机读取 Codex 索引和会话事件，面板隐藏消息正文。AI 额度会使用已登录客户端的凭据向对应服务查询，天气也会联网。详见[隐私与关闭方法](docs/flavor-mac/PRIVACY.md)。
+
+<details>
+<summary>演示说明与美术来源</summary>
+
+程序坞演示在离屏合成树里使用透明模式。控制中心和蜂巢生活画面由程序用示例数据离屏绘制。蜂群动图演示汇报和交付，实际时机由任务决定。菜单动图来自早期预览版的离屏绘制，指针和字幕为后期添加。92% 来自一次实际快照。外设、文件名等使用示例数据，下载动画已放慢，虾条的动作来自设置页。
+
+工蜂飞行动画使用 Re-Logic《泰拉瑞亚》的 Honey Bee 素材。游戏美术版权归原权利人所有。[美术来源与分层原稿](docs/flavor-mac/hive/README.md)
+
+</details>
+
+基于 [Muelle 0.1.46](https://github.com/crafter-station/Muelle/tree/v0.1.46) 改作。感谢 [Cristian Olivera](https://github.com/CristianOlivera1) 和 [Muelle 的贡献者们](https://github.com/crafter-station/Muelle/graphs/contributors)。
+
+[改版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/flavor-mac) · [构建指南](docs/flavor-mac/BUILD.md) · [上游说明](README.upstream.md) · [代码许可 MIT](LICENSE)

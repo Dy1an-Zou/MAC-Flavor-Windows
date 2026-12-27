@@ -70,13 +70,13 @@ impl Director {
                     continue;
                 }
                 if e.from == m.path && !queen {
-                    if e.action == Action::Message
+                    if matches!(e.action, Action::Message | Action::Report)
                         || (self.previous != State::Done
                             && matches!(e.action, Action::Deliver | Action::Return))
                     {
                         visit = true
                     }
-                } else if matches!(e.action, Action::Deliver | Action::Message) {
+                } else if matches!(e.action, Action::Deliver | Action::Message | Action::Report) {
                     self.mail_until = now + 2200
                 }
             }

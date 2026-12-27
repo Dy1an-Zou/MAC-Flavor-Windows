@@ -361,8 +361,8 @@ impl MenuBar {
                     }
                 }
                 IslandAction::Refresh => {
-                    if let Some(usage) = &mut self.usage {
-                        usage.refresh_now();
+                    if let Some(usage) = &self.usage {
+                        usage.refresh(true);
                     }
                 }
                 IslandAction::Media(control) => {
@@ -566,11 +566,17 @@ impl MenuBar {
         self.button_at(Action::Notifications, x, y).is_some()
     }
 
-    /// Updates active Windows toast notifications and redraws only when the
-    /// bell's unread dot visibility changes.
-    pub fn set_notifications(&mut self, gfx: &Gfx, summary: ToastSummary) -> Result<()> {
+    /// Updates active Windows toast notifications and whether Windows holds
+    /// them back, and redraws only when the bell looks different.
+    pub fn set_notifications(
+        &mut self,
+        gfx: &Gfx,
+        summary: ToastSummary,
+        silenced: bool,
+    ) -> Result<()> {
         let changed = self.notifications != summary;
         self.notifications = summary;
+        self.notifications_silenced = silenced;
         if changed {
             self.status_inbox(gfx, summary.count)?;
         }
@@ -578,17 +584,29 @@ impl MenuBar {
             self.notifications_seen = 0;
         }
         let unread = has_unread_toasts(self.notifications, self.notifications_seen);
-        let shown = self.look.as_ref().map(|look| look.unread_notifications);
-        if self.widgets.notifications && shown != Some(unread) {
+        let shown = self
+            .look
+            .as_ref()
+            .map(|look| (look.unread_notifications, look.notifications_silenced));
+        if self.widgets.notifications && shown != Some((unread, silenced)) {
             self.refresh(gfx)?;
         }
         Ok(())
     }
 
+    pub(crate) fn inbox_seen(&self) -> i64 {
+        self.notifications_seen
+    }
+
     /// Clears the bell's unread dot once the user opens Notification Center;
     /// any newer toast notification will light it up again.
     pub fn mark_notifications_seen(&mut self, gfx: &Gfx) -> Result<()> {
-        self.notifications_seen = self.notifications_seen.max(self.notifications.latest_id);
+        if self.notifications.latest_id > self.notifications_seen {
+            self.notifications_seen = self.notifications.latest_id;
+            if self.mirror.is_none() {
+                crate::app::notify_inbox_seen();
+            }
+        }
         if self.widgets.notifications
             && self
                 .look
@@ -596,6 +614,46 @@ impl MenuBar {
                 .is_some_and(|look| look.unread_notifications)
         {
             self.refresh(gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn global_at(&self, x: f32, y: f32) -> Option<crate::app::global_menu::Request> {
+        use crate::app::global_menu::{Hit, Request};
+        if y < 0. || y >= (self.bounds.bottom - self.bounds.top) as f32 {
+            return None;
+        }
+        let selected = self
+            .heading_hits
+            .iter()
+            .position(|&(_, l, r)| x >= l && x < r)?;
+        let model = self.look.as_ref()?.global.clone()?;
+        let hits = self
+            .heading_hits
+            .iter()
+            .map(|&(index, l, r)| Hit {
+                index,
+                rect: RECT {
+                    left: self.bounds.left + l.round() as i32,
+                    right: self.bounds.left + r.round() as i32,
+                    ..self.bounds
+                },
+            })
+            .collect();
+        Some(Request {
+            model,
+            hits,
+            selected,
+        })
+    }
+
+    pub(crate) fn mark_heading(&mut self, gfx: &Gfx, selected: Option<usize>) -> Result<()> {
+        if self.global_marked != selected {
+            self.global_marked = selected;
+            self.refresh(gfx)?;
+            if selected.is_none() && self.auto_hide && self.revealed {
+                self.check_pointer(gfx)?;
+            }
         }
         Ok(())
     }
@@ -659,6 +717,7 @@ impl MenuBar {
 
     /// Renew the host sample without rebuilding an open island or its controls.
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        self.wallpaper.invalidate();
         gfx.refresh_window_backdrops(self.hwnd, &self.surface)?;
         for mirror in &self.mirrors {
             mirror.refresh_backdrops(gfx)?;
@@ -684,6 +743,7 @@ impl MenuBar {
                     look.panel = self.panel;
                     // And its own pressed button.
                     look.held = self.held;
+                    look.global_marked = self.global_marked;
                     look.shelf_dropping = self.shelf_dropping;
                     self.apply_look(gfx, look)
                 }
@@ -696,7 +756,7 @@ impl MenuBar {
         let shown = self.any_bar_shown();
         let active_providers = self
             .usage
-            .as_mut()
+            .as_ref()
             .map_or_else(ActiveProviders::default, |usage| usage.poll(shown));
         let track = self.current_track();
         self.panel = available_panel(
@@ -730,6 +790,8 @@ impl MenuBar {
             tint,
             contrast: super::flyout::contrast_color(),
             app_name: self.app_name.clone(),
+            global: self.global.clone(),
+            global_marked: self.global_marked,
             dim_app: !self.mirrors.is_empty()
                 && self
                     .active_display
@@ -741,17 +803,20 @@ impl MenuBar {
             widgets: self.widgets,
             usage: self
                 .usage
-                .as_ref()
+                .as_deref()
                 .map_or_else(Snapshot::default, UsageMonitor::snapshot),
             usage_enabled: self.usage.is_some() && active_providers.any(),
             active_providers,
             panel: self.panel,
             notice: self.notice.clone(),
-            usage_refreshing: self.usage.as_ref().is_some_and(UsageMonitor::is_refreshing),
+            usage_refreshing: self
+                .usage
+                .as_deref()
+                .is_some_and(UsageMonitor::is_refreshing),
             track,
             library: self
                 .media
-                .as_ref()
+                .as_deref()
                 .map_or_else(media::LibrarySnapshot::default, media::Watch::library),
             library_open: self.library_open,
             library_search: self.library_search.clone(),
@@ -760,6 +825,7 @@ impl MenuBar {
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
             unread_notifications: has_unread_toasts(self.notifications, self.notifications_seen),
+            notifications_silenced: self.notifications_silenced,
             shelf: if self.widgets.shelf {
                 crate::shelf::snapshot()
             } else {
@@ -770,11 +836,19 @@ impl MenuBar {
         self.apply_look(gfx, look)
     }
 
-    /// Samples only while the monitor is on and the bar shows; a hidden or
-    /// auto-hidden bar costs nothing (issue #64).
+    /// A visible Dock can borrow the primary bar's sampler even if the bar
+    /// itself is hidden. All displays use one set of network / CPU counters.
+    pub(crate) fn share_monitor(&mut self, shared: bool) -> muelle_shell::monitor::Reading {
+        if self.monitor_shared != shared {
+            self.monitor_shared = shared;
+            self.sync_monitor(self.any_bar_shown());
+        }
+        self.monitor_reading
+    }
+
     pub(super) fn sync_monitor(&mut self, shown: bool) {
-        // A copy shows the primary bar's readings.
-        let wanted = self.widgets.system_monitor && shown && self.mirror.is_none();
+        let wanted = self.mirror.is_none()
+            && (self.monitor_shared || (self.widgets.system_monitor && shown));
         if wanted == self.monitor.is_some() {
             return;
         }
@@ -849,6 +923,9 @@ impl MenuBar {
         unsafe {
             SetTimer(Some(self.hwnd), MONITOR_TIMER, MONITOR_EVERY_MS, None);
         }
+        if !self.widgets.system_monitor || !self.any_bar_shown() {
+            return Ok(());
+        }
         let Some(mut look) = self.look.clone() else {
             return self.refresh(gfx);
         };
@@ -896,7 +973,7 @@ impl MenuBar {
         let track = self.current_track();
         let library = self
             .media
-            .as_ref()
+            .as_deref()
             .map_or_else(media::LibrarySnapshot::default, media::Watch::library);
         let timeline_only = look.library == library
             && look
@@ -925,7 +1002,7 @@ impl MenuBar {
     /// The player's track, or the bar's last one while the player is between
     /// tracks for at most `TRACK_GAP`.
     fn current_track(&mut self) -> Option<Track> {
-        let track = self.media.as_ref().and_then(media::Watch::snapshot);
+        let track = self.media.as_deref().and_then(media::Watch::snapshot);
         let last = self.look.as_ref().and_then(|look| look.track.clone());
         if track.is_none()
             && self.media.is_some()
@@ -1019,7 +1096,9 @@ impl MenuBar {
         }
         self.hive
             .configure(self.hwnd, self.mirror.is_none(), look.widgets.island);
-        if self.look.as_ref() == Some(&look) {
+        let ink_changed = self.wallpaper.update(&look);
+        if !ink_changed && self.look.as_ref() == Some(&look) {
+            self.wallpaper.request(self.hwnd);
             self.sync_mirrors(gfx);
             self.sync_music_meter();
             return Ok(());
@@ -1038,6 +1117,8 @@ impl MenuBar {
             look.held = self.held;
             self.build(gfx, &look)?;
         }
+        // MonitorFromWindow is reliable only after build has positioned the bar.
+        self.wallpaper.request(self.hwnd);
         self.look = Some(look);
         self.sync_mirrors(gfx);
         self.sync_music_meter();

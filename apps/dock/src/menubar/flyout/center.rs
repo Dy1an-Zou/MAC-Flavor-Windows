@@ -15,6 +15,19 @@ use windows::Devices::Radios::RadioKind;
 
 const GAP: f32 = 8.;
 const UNIT: f32 = 58.;
+const MARGIN: f32 = 10.;
+const TILE_RADIUS: f32 = 17.;
+
+impl Flyout {
+    pub(super) fn panel_radius(&self) -> f32 {
+        if self.page == Page::Center && self.frame.palette.liquid {
+            // Keep the corner centers aligned along the outside of the grid.
+            MARGIN + TILE_RADIUS
+        } else {
+            15.
+        }
+    }
+}
 
 #[derive(Default)]
 struct Grid {
@@ -23,7 +36,7 @@ struct Grid {
 }
 impl Grid {
     fn place(&mut self, width: f32, base: f32, cols: usize, height: usize) -> Rect {
-        let step = (width - 20. + GAP) / 4.;
+        let step = (width - 2. * MARGIN + GAP) / 4.;
         loop {
             let y = self.cursor / 4;
             let x = self.cursor % 4;
@@ -40,7 +53,7 @@ impl Grid {
                 *row |= bits;
             }
             return Rect::new(
-                10. + step * x as f32,
+                MARGIN + step * x as f32,
                 base + (UNIT + GAP) * y as f32,
                 step * cols as f32 - GAP,
                 (UNIT + GAP) * height as f32 - GAP,
@@ -87,8 +100,8 @@ impl Flyout {
                 _ => (1, 1),
             };
             let r = grid.place(f.w, f.y, cols, rows);
-            f.fill(r, 17., p.tile);
-            f.rim(r.inset(0.4), 16.6, p.rim);
+            f.fill(r, TILE_RADIUS, p.tile);
+            f.rim(r.inset(0.4), TILE_RADIUS - 0.4, p.rim);
             match key {
                 "wifi" | "bluetooth" => {
                     let wifi = key == "wifi";
@@ -300,7 +313,7 @@ impl Flyout {
                         f.label(
                             Rect::new(r.x + 14., r.y + 3., r.w - 100., 24.),
                             title,
-                            Font::strong(13),
+                            module_title(p.liquid),
                             p.fg,
                         );
                         f.label(
@@ -430,7 +443,7 @@ impl Flyout {
                 }
             }
         } else {
-            f.hit(r, Cmd::Open("ms-settings:apps-volume"), 17.);
+            f.hit(r, Cmd::Open("ms-settings:apps-volume"), TILE_RADIUS);
             f.label(
                 Rect::new(r.x + 13., r.y + 81., r.w - 22., 24.),
                 f.t("音量合成器…", "Open mixer…"),
@@ -442,7 +455,7 @@ impl Flyout {
 }
 impl Frame {
     fn shortcut(&mut self, r: Rect, g: char, title: &str, cmd: Cmd, selected: bool) {
-        self.hit(r, cmd, 17.);
+        self.hit(r, cmd, TILE_RADIUS);
         self.icon(
             Rect::new(r.x, r.y + 6., r.w, 27.),
             g,
@@ -472,18 +485,23 @@ impl Frame {
         on: bool,
     ) {
         let p = self.palette;
-        self.hit(r, cmd, 17.);
+        self.hit(r, cmd, TILE_RADIUS);
         let disc = Rect::new(r.x + 9., r.y + 12., 34., 34.);
-        self.fill(disc, 17., if on { 0xfffafcff } else { p.hover });
+        let (background, symbol) = match (on, p.liquid) {
+            (true, true) => (0xff006fe8, 0xffffffff),
+            (true, false) => (0xfffafcff, 0xff0071ec),
+            (false, _) => (p.hover, p.fg),
+        };
+        self.fill(disc, 17., background);
         if let Some(toggle) = toggle {
             self.hit(disc, toggle, 17.);
         }
-        self.icon(disc, g, 18, if on { 0xff0071ec } else { p.fg });
+        self.icon(disc, g, 18, symbol);
         let room = r.w - 60.;
         self.label(
             Rect::new(r.x + 51., r.y + 8., room, 22.),
             title,
-            Font::strong(13),
+            module_title(p.liquid),
             p.fg,
         );
         self.label(
@@ -492,5 +510,13 @@ impl Frame {
             Font::regular(11),
             p.sub,
         );
+    }
+}
+
+fn module_title(liquid: bool) -> Font {
+    if liquid {
+        Font::regular(13)
+    } else {
+        Font::strong(13)
     }
 }

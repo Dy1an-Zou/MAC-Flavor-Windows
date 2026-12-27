@@ -188,6 +188,12 @@ pub struct Config {
     /// it always did; the clock opens notifications either way unless
     /// `menu_bar_clock_target` says otherwise.
     pub menu_bar_notifications: bool,
+    /// Menus of the foreground application, next to its name.
+    pub menu_bar_global_menus: bool,
+    /// Restyle live Windows banners. Never changes Notification Center history.
+    pub mac_notifications: bool,
+    /// Both Windows keys act as Command for recognized shortcuts only.
+    pub mac_shortcuts: bool,
     /// What clicking the clock opens: an app, a shortcut, a document or a URI
     /// (e.g. the Clock app or a calendar). `None` keeps the notification
     /// center and calendar, as on the Windows taskbar.
@@ -274,6 +280,24 @@ pub struct Config {
     /// The time and date in the Dock, beside the weather (issue #159). Off
     /// by default: the menu bar already shows them.
     pub dock_clock: bool,
+    /// A Now Playing media card at the Dock's end (issue #314). Off by
+    /// default; automatically hides when nothing is playing unless local music
+    /// is always visible.
+    pub dock_music: bool,
+    /// The AI plans' usage at the Dock's end (issue #314), apart from the menu
+    /// bar's (`ai_usage`). Off by default; it shows while an AI is running.
+    pub dock_usage: bool,
+    /// System status icons (network, volume, control center, hidden tray icons,
+    /// keyboard language, battery, privacy) grouped as a compact Control Center
+    /// card in the Dock (issue #314). Off by default.
+    pub dock_status: bool,
+    /// Live system monitor card (CPU %, RAM %, and network throughput) at the
+    /// Dock's end (issue #314). Off by default.
+    pub dock_system_monitor: bool,
+    /// The shelf as a card in the Dock (issue #314): files dropped on it are
+    /// copied there, to be dragged into another app later. The same shelf as
+    /// the menu bar's (`menu_bar_shelf`). Off by default.
+    pub dock_shelf: bool,
     /// The order of the cards at the Dock's end, as dragged there. See
     /// `Config::dock_widgets`.
     pub dock_widget_order: Vec<DockWidget>,
@@ -295,6 +319,8 @@ pub struct Config {
     pub separate_pinned: bool,
     /// Icons bounce while the app they open is starting.
     pub bounce_on_open: bool,
+    /// Peek and bounce only on a rising unread count, outside quiet hours.
+    pub bounce_on_unread: bool,
     /// The soft highlight that sweeps across the Dock's glass. On by default.
     pub dock_shimmer: bool,
     /// The mascot comes out for moments worth it (an AI plan resetting or
@@ -337,11 +363,34 @@ pub struct Config {
 }
 
 impl Config {
+    /// Whether Claude Code's notices have somewhere to show: the menu bar, or
+    /// the Dock's AI usage card without one.
+    #[must_use]
+    pub fn claude_notices(&self) -> bool {
+        self.menu_bar_island_ai_notices && (self.menu_bar || self.dock_usage)
+    }
+
+    /// Whether anything takes files for the shelf.
+    #[must_use]
+    pub fn shelf(&self) -> bool {
+        (self.menu_bar && self.menu_bar_shelf) || self.dock_shelf
+    }
+
     /// The cards shown at the Dock's end, in their saved order. A card the
     /// saved order lacks (added by a newer version, or never dragged) goes
     /// where it first appears; repeats and unknown cards are ignored.
     #[must_use]
     pub fn dock_widgets(&self) -> Vec<DockWidget> {
+        self.dock_widgets_showing(|_| true)
+    }
+
+    /// Same as [`Self::dock_widgets`], without the cards that have nothing to
+    /// show now: they reserve no Dock space (no music, no AI running).
+    #[must_use]
+    pub fn dock_widgets_showing(
+        &self,
+        has_content: impl Fn(DockWidget) -> bool,
+    ) -> Vec<DockWidget> {
         let mut order: Vec<DockWidget> = Vec::with_capacity(DockWidget::ALL.len());
         for &widget in &self.dock_widget_order {
             if widget != DockWidget::Unknown && !order.contains(&widget) {
@@ -353,10 +402,18 @@ impl Config {
                 order.insert(at.min(order.len()), widget);
             }
         }
-        order.retain(|widget| match widget {
-            DockWidget::Weather => self.weather,
-            DockWidget::Clock => self.dock_clock,
-            DockWidget::Unknown => false,
+        order.retain(|&widget| {
+            let on = match widget {
+                DockWidget::Weather => self.weather,
+                DockWidget::Clock => self.dock_clock,
+                DockWidget::Media => self.dock_music,
+                DockWidget::Usage => self.dock_usage,
+                DockWidget::Monitor => self.dock_system_monitor,
+                DockWidget::Shelf => self.dock_shelf,
+                DockWidget::Status => self.dock_status,
+                DockWidget::Unknown => false,
+            };
+            on && has_content(widget)
         });
         order
     }
@@ -597,6 +654,9 @@ impl Default for Config {
             menu_bar_island_style: IslandStyle::Notch,
             menu_bar_island_hover_expand: false,
             menu_bar_notifications: false,
+            menu_bar_global_menus: true,
+            mac_notifications: true,
+            mac_shortcuts: false,
             menu_bar_system_monitor: false,
             menu_bar_all_displays: true,
             menu_bar_dim_inactive: false,
@@ -633,6 +693,11 @@ impl Default for Config {
             weather_compact: false,
             weather_style: WeatherStyle::Sky,
             dock_clock: false,
+            dock_music: false,
+            dock_usage: false,
+            dock_system_monitor: false,
+            dock_shelf: false,
+            dock_status: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
             weather_location: None,
@@ -643,6 +708,7 @@ impl Default for Config {
             show_recents: true,
             separate_pinned: true,
             bounce_on_open: true,
+            bounce_on_unread: false,
             dock_shimmer: true,
             mascot: true,
             mascot_character: MascotCharacter::Xiatiao,

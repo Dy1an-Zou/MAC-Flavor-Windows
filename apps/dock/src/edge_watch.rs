@@ -1,7 +1,7 @@
-//! Observes screen edges on a dedicated timer thread while auto-hide is active.
+//! Watches only edges able to reveal a dock or bar. Sleeps with no eligible display.
 
 use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -10,11 +10,7 @@ use anyhow::Result;
 use muelle_core::frame::DockEdge;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-    System::Threading::GetCurrentThreadId,
-    UI::WindowsAndMessaging::{
-        GetCursorPos, GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
-        PostThreadMessageW, SetTimer, WM_APP, WM_QUIT, WM_TIMER,
-    },
+    UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_APP},
 };
 
 pub const CHANGED: u32 = WM_APP + 26;
@@ -59,21 +55,51 @@ struct Edges {
     tops: Vec<(isize, RECT)>,
     /// The displays a hidden dock can be revealed on, each with its own edge.
     screens: Vec<(RECT, DockEdge)>,
+    /// Fullscreen displays cannot reveal a dock, even on a stationary cursor.
+    blocked: Vec<RECT>,
     pointer_screen: Option<RECT>,
     target: Option<Target>,
     entered: Option<Instant>,
 }
 
+static CHANGED_EDGES: Condvar = Condvar::new();
 static EDGES: Mutex<Edges> = Mutex::new(Edges {
     window: 0,
     tops: Vec::new(),
     screens: Vec::new(),
+    blocked: Vec::new(),
     pointer_screen: None,
     target: None,
     entered: None,
 });
 
 impl Edges {
+    fn watching(&self) -> bool {
+        !self.tops.is_empty() || self.screens.iter().any(|(r, _)| !self.blocked.contains(r))
+    }
+
+    fn set_fullscreen(&mut self, displays: &[(RECT, bool)]) -> bool {
+        let blocked = displays.iter().filter(|(_, full)| *full).map(|(r, _)| *r);
+        if self.blocked.iter().copied().eq(blocked.clone()) {
+            return false;
+        }
+        self.blocked.clear();
+        self.blocked.extend(blocked);
+        if let Some(Target::Dock(screen)) = self.target
+            && self.blocked.contains(&screen)
+        {
+            self.target = None;
+            self.entered = None;
+        }
+        if self
+            .pointer_screen
+            .is_some_and(|r| self.blocked.contains(&r))
+        {
+            self.pointer_screen = None;
+        }
+        true
+    }
+
     fn at(&self, point: POINT, entry: Option<(RECT, DockEdge)>) -> Option<Target> {
         if let Some(&(bar, _)) = self.tops.iter().find(|(_, top)| {
             (top.left..top.right).contains(&point.x)
@@ -98,7 +124,8 @@ impl Edges {
             .iter()
             .any(|(_, top)| (top.left..top.right).contains(&point.x) && close(point.y, top.top))
             || self.screens.iter().any(|(screen, edge)| {
-                (screen.left..screen.right).contains(&point.x)
+                !self.blocked.contains(screen)
+                    && (screen.left..screen.right).contains(&point.x)
                     && (screen.top..screen.bottom).contains(&point.y)
                     && match edge {
                         DockEdge::Bottom => close(point.y, screen.bottom - 1),
@@ -110,7 +137,8 @@ impl Edges {
 
     fn observe(&mut self, point: POINT, now: Instant) -> bool {
         let entry = self.screens.iter().copied().find(|(screen, _)| {
-            (screen.left..screen.right).contains(&point.x)
+            !self.blocked.contains(screen)
+                && (screen.left..screen.right).contains(&point.x)
                 && (screen.top..screen.bottom).contains(&point.y)
         });
         let screen = entry.map(|(screen, _)| screen);
@@ -178,12 +206,33 @@ fn lock() -> MutexGuard<'static, Edges> {
 /// The top strip that reveals the hidden menu bar `bar`, or none while it
 /// shows or is gone.
 pub fn set_menu_bar(bar: HWND, top: Option<RECT>) {
-    lock().set_top(bar.0 as isize, top);
+    let mut edges = lock();
+    let bar = bar.0 as isize;
+    if edges
+        .tops
+        .iter()
+        .find(|(id, _)| *id == bar)
+        .map(|(_, rect)| *rect)
+        != top
+    {
+        edges.set_top(bar, top);
+        CHANGED_EDGES.notify_one();
+    }
 }
 
 /// The displays a hidden dock can come out on, each with its own edge.
 pub fn set_dock_monitors(screens: Vec<(RECT, DockEdge)>) {
-    lock().set_screens(screens);
+    let mut edges = lock();
+    if edges.screens != screens {
+        edges.set_screens(screens);
+        CHANGED_EDGES.notify_one();
+    }
+}
+
+pub fn set_fullscreen(displays: &[(RECT, bool)]) {
+    if lock().set_fullscreen(displays) {
+        CHANGED_EDGES.notify_one();
+    }
 }
 
 pub fn poll(point: POINT) -> Reveal {
@@ -210,58 +259,18 @@ pub fn retry_on_move(target: Target) {
     }
 }
 
-pub struct EdgeWatch {
-    thread: u32,
-    join: Option<JoinHandle<()>>,
-}
+pub struct EdgeWatch(Option<JoinHandle<()>>);
 
 impl EdgeWatch {
     pub fn start(window: HWND) -> Result<Self> {
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut edges = lock();
         let join = thread::Builder::new()
             .name("muelle-edge".into())
-            .spawn(move || {
-                // SAFETY: This thread owns the message queue and timer.
-                unsafe {
-                    let mut msg = MSG::default();
-                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                    let timer = SetTimer(None, 0, SAMPLE_MS, None);
-                    if timer == 0 {
-                        let _ = sender.send(Err(windows::core::Error::from_thread()));
-                        return;
-                    }
-                    let _ = sender.send(Ok(GetCurrentThreadId()));
-                    let mut every = SAMPLE_MS;
-                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-                        if msg.message == WM_TIMER {
-                            let wanted = if sample_cursor() {
-                                NEAR_SAMPLE_MS
-                            } else {
-                                SAMPLE_MS
-                            };
-                            if wanted != every {
-                                every = wanted;
-                                // The same id replaces this thread's timer.
-                                SetTimer(None, timer, every, None);
-                            }
-                        }
-                    }
-                    let _ = KillTimer(None, timer);
-                }
-            })?;
-        match receiver.recv() {
-            Ok(Ok(thread)) => {
-                lock().window = window.0 as isize;
-                Ok(Self {
-                    thread,
-                    join: Some(join),
-                })
-            }
-            result => {
-                let _ = join.join();
-                Err(anyhow::anyhow!("no se pudo observar el borde: {result:?}"))
-            }
-        }
+            .spawn(watch_edges)?;
+        // The worker first takes this same lock, so shutdown cannot be lost
+        // between publishing the receiver and the start of the first wait.
+        edges.window = window.0 as isize;
+        Ok(Self(Some(join)))
     }
 }
 
@@ -273,46 +282,115 @@ impl Drop for EdgeWatch {
             edges.pointer_screen = None;
             edges.target = None;
             edges.entered = None;
+            CHANGED_EDGES.notify_one();
         }
-        // SAFETY: Posting to the queue created before the thread reported ready.
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-        if let Some(join) = self.join.take() {
+        if let Some(join) = self.0.take() {
             let _ = join.join();
         }
     }
 }
 
-/// Reads the pointer; returns whether it is near a watched edge.
-fn sample_cursor() -> bool {
-    let mut point = POINT::default();
-    // SAFETY: The output is live and this thread only reads cursor position.
-    if unsafe { GetCursorPos(&mut point) }.is_err() {
-        return false;
-    }
-    let mut near = false;
-    let window = EDGES.try_lock().ok().and_then(|mut edges| {
-        near = edges.near(point);
-        (edges.window != 0 && edges.observe(point, Instant::now())).then_some(edges.window)
-    });
-    if let Some(window) = window {
-        // SAFETY: Post a scalar notification without waiting for the UI.
-        unsafe {
-            let _ = PostMessageW(Some(HWND(window as *mut _)), CHANGED, WPARAM(0), LPARAM(0));
+fn watch_edges() {
+    let mut edges = lock();
+    while edges.window != 0 {
+        if !edges.watching() {
+            // No reveal target, no sampling. A layout change or shutdown
+            // signals the same condition even when the cursor stays still.
+            edges = CHANGED_EDGES
+                .wait(edges)
+                .unwrap_or_else(PoisonError::into_inner);
+            continue;
         }
+        drop(edges);
+        let mut point = POINT::default();
+        // SAFETY: This thread only reads the pointer. No input hook or message pump.
+        let available = unsafe { GetCursorPos(&mut point) }.is_ok();
+        edges = lock();
+        if edges.window == 0 || !edges.watching() {
+            continue;
+        }
+        if available && edges.observe(point, Instant::now()) {
+            // SAFETY: Post only scalars, never wait for the UI thread.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(edges.window as *mut _)),
+                    CHANGED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+        let delay = if available && edges.near(point) {
+            NEAR_SAMPLE_MS
+        } else {
+            SAMPLE_MS
+        };
+        (edges, _) = CHANGED_EDGES
+            .wait_timeout(edges, Duration::from_millis(u64::from(delay)))
+            .unwrap_or_else(PoisonError::into_inner);
     }
-    near
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn fullscreen_parks_all_covered_edges_and_restarts_dwell_after_return() {
+        let left = RECT {
+            left: -1600,
+            top: 0,
+            right: 0,
+            bottom: 900,
+        };
+        let right = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let point = POINT { x: 20, y: 1079 };
+        let mut e = Edges::default();
+        assert!(!e.watching());
+        e.set_screens(vec![(left, DockEdge::Bottom), (right, DockEdge::Bottom)]);
+        let start = Instant::now();
+        assert!(matches!(e.dwell(point, start), Reveal::Wait(_)));
+        assert!(e.set_fullscreen(&[(right, true)]));
+        assert!(e.watching());
+        assert_eq!(e.entered, None);
+        assert_eq!(e.target, None);
+        assert!(!e.near(point));
+        assert!(matches!(e.dwell(point, start + DWELL), Reveal::Idle));
+        assert!(e.set_fullscreen(&[(left, true), (right, true)]));
+        assert!(!e.watching());
+        assert!(!e.set_fullscreen(&[(left, true), (right, true)]));
+        e.set_top(
+            17,
+            Some(RECT {
+                left: 1920,
+                right: 3840,
+                top: 0,
+                bottom: 30,
+            }),
+        );
+        assert!(e.watching());
+        e.set_top(17, None);
+        assert!(!e.watching());
+        assert!(e.set_fullscreen(&[]));
+        assert!(e.watching());
+        assert!(matches!(e.dwell(point, start + DWELL), Reveal::Wait(_)));
+        assert!(
+            matches!(e.dwell(point, start + DWELL * 2), Reveal::Ready(Target::Dock(r)) if r == right)
+        );
+    }
+
+    #[test]
     #[ignore = "Requires a Windows desktop and a stationary pointer"]
     fn watcher_detects_a_pointer_already_at_the_edge() -> Result<()> {
         use windows::{
-            Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, PM_REMOVE, WS_POPUP},
+            Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WS_POPUP,
+            },
             core::w,
         };
         // SAFETY: A test-owned hidden receiving window. The test reads the

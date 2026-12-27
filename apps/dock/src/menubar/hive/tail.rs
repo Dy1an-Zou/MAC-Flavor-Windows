@@ -1,6 +1,10 @@
 //! A bounded, incremental reader for one rollout. Everything used by the
 //! animation is derived from public event types, never from response text.
-use super::model::{Action, Activity, Member, State};
+mod start;
+use super::{
+    links::delegation,
+    model::{Action, Activity, Member, State},
+};
 use muelle_shell::codex::{Thread, trusted_rollout as trusted};
 use serde_json::Value;
 use std::{
@@ -41,6 +45,8 @@ pub(super) struct Tail {
     partial: Vec<u8>,
     skipping: bool,
     turn: String,
+    // Binding comes from the child's verified create_thread envelope.
+    controller: Option<(String, String)>,
     pub events: Vec<Activity>,
     event_sequence: u64,
     #[cfg(test)]
@@ -48,10 +54,11 @@ pub(super) struct Tail {
 }
 
 impl Tail {
-    pub fn new(row: &Thread, sessions: &Path, root: bool) -> Self {
+    pub fn new(row: &Thread, sessions: &Path, root: bool, controller: Option<String>) -> Self {
         let mut t = Self {
             location: trusted(&row.rollout, sessions, &row.id).unwrap_or_default(),
             member: Member::from_row(row, root),
+            controller: controller.map(|path| (row.parent.clone(), path)),
             ..Self::default()
         };
         t.refresh();
@@ -150,11 +157,20 @@ impl Tail {
     }
 
     fn recover_start(&mut self, file: &mut File, mut cursor: u64) -> std::io::Result<()> {
+        if cursor > 2 * 1024 * 1024 && self.find_turn_start(file, cursor)? {
+            return Ok(());
+        }
         let mut buf = Vec::new();
         let mut suffix = Vec::new();
         // Long primary turns can contain many images. Bound the one-off
         // backward search more tightly for the (possibly many) children.
-        let mib = if self.member.queen { 32 } else { 8 };
+        let mib = if self.member.queen {
+            96
+        } else if self.member.independent() {
+            32
+        } else {
+            8
+        };
         let stop = cursor.saturating_sub(mib * 1024 * 1024);
         // Include the partial first record of the forward slice.
         let mut rest = [0u8; 8192];
@@ -205,7 +221,10 @@ impl Tail {
                 let p = &v["payload"];
                 match p["type"].as_str() {
                     Some("task_started") if self.turn.is_empty() || p["turn_id"] == self.turn => {
-                        if !self.member.queen && p["turn_attribution"]["parent_turn_id"].is_null() {
+                        if !self.member.queen
+                            && !self.member.independent()
+                            && p["turn_attribution"]["parent_turn_id"].is_null()
+                        {
                             return Ok(());
                         }
                         self.turn = p["turn_id"].as_str().unwrap_or_default().to_owned();
@@ -284,10 +303,21 @@ impl Tail {
         if v["type"] != "event_msg" {
             return;
         }
-        let member = &mut self.member;
         let turn = p["turn_id"].as_str().unwrap_or_default();
+        if kind == "item_completed"
+            && p["thread_id"] == self.member.id
+            && let Some(event) = self.control(ts, &p["item"])
+        {
+            self.event_sequence = self.event_sequence.wrapping_add(1);
+            self.events.push(event);
+            self.trim();
+        }
+        let member = &mut self.member;
         if kind == "task_started" {
-            if !member.queen && p["turn_attribution"]["parent_turn_id"].is_null() {
+            if !member.queen
+                && !member.independent()
+                && p["turn_attribution"]["parent_turn_id"].is_null()
+            {
                 return;
             }
             self.turn = turn.to_owned();
@@ -333,9 +363,12 @@ impl Tail {
                     Some("ImageView") => "查看图片",
                     Some("Extension") if item["kind"] == "web.search" => "查阅公开资料",
                     Some("SubAgentActivity") => {
-                        if let Some(path) = item["agent_path"].as_str().filter(|s| {
-                            s.starts_with("/root/") && s.len() < 192 && *s != member.path
-                        }) {
+                        if let Some(path) = item["agent_path"]
+                            .as_str()
+                            .filter(|s| s.starts_with("/root/"))
+                            .and_then(|s| member.local_path(s))
+                            .filter(|s| s != &member.path)
+                        {
                             let action = match item["kind"].as_str() {
                                 Some("started") => Action::Assign,
                                 Some("completed") => Action::Return,
@@ -345,9 +378,9 @@ impl Tail {
                                 _ => return,
                             };
                             let (from, to) = if action == Action::Assign {
-                                (member.path.as_str(), path)
+                                (member.path.as_str(), path.as_str())
                             } else {
-                                (path, member.path.as_str())
+                                (path.as_str(), member.path.as_str())
                             };
                             self.event_sequence = self.event_sequence.wrapping_add(1);
                             self.events.push(Activity::new(ts, action, from, to));
@@ -364,14 +397,41 @@ impl Tail {
         }
         self.trim()
     }
+    // Read both directions on the independent child's side only. A successful
+    // send is a report, never evidence of acceptance or task completion.
+    fn control(&self, ts: i64, item: &Value) -> Option<Activity> {
+        let (id, path) = self.controller.as_ref()?;
+        let child = &self.member.path;
+        if delegation(item, "send_message_to_thread") == Some(id.as_str()) {
+            return Some(Activity::new(ts, Action::Guide, path, child));
+        }
+        if item["type"] != "McpToolCall"
+            || item["server"] != "codex_app"
+            || item["tool"] != "send_message_to_thread"
+            || item["status"] != "completed"
+            || item["arguments"]["threadId"] != id.as_str()
+            || item["arguments"]
+                .get("hostId")
+                .is_some_and(|v| v != "local")
+            || item["result"]["isError"] != false
+        {
+            return None;
+        }
+        let ack =
+            serde_json::from_str::<Value>(item["result"]["content"][0]["text"].as_str()?).ok()?;
+        (ack["threadId"] == id.as_str()).then(|| Activity::new(ts, Action::Report, child, path))
+    }
     fn mail(&mut self, ts: i64, p: &Value) {
-        let Some(from) = p["author"]
-            .as_str()
-            .filter(|s| s.len() < 192 && s.starts_with("/root"))
-        else {
+        let Some(from) = p["author"].as_str().and_then(|s| self.member.local_path(s)) else {
             return;
         };
-        if p["recipient"] != self.member.path || from == self.member.path {
+        if p["recipient"]
+            .as_str()
+            .and_then(|s| self.member.local_path(s))
+            .as_ref()
+            != Some(&self.member.path)
+            || from == self.member.path
+        {
             return;
         }
         let Some(plain) = p["content"]
@@ -389,7 +449,7 @@ impl Tail {
         };
         self.event_sequence = self.event_sequence.wrapping_add(1);
         self.events
-            .push(Activity::new(ts, action, from, &self.member.path));
+            .push(Activity::new(ts, action, &from, &self.member.path));
         self.trim()
     }
     fn trim(&mut self) {
@@ -413,6 +473,79 @@ mod tests {
             ..Tail::default()
         }
     }
+    #[test]
+    fn real_controller_envelopes_give_direction_without_claiming_completion() {
+        use serde_json::json;
+        let mut t = toy();
+        let parent = "01a21234-1111-2222-3333-444444444444";
+        let stranger = "01a21234-1111-2222-3333-555555555555";
+        t.member.queen = false;
+        t.member.path = "/task/a".into();
+        t.controller = Some((parent.into(), "/root".into()));
+        let event = |item: Value| {
+            json!({"timestamp":"2026-12-26T01:00:00Z","type":"event_msg",
+            "payload":{"type":"item_completed","turn_id":"t","thread_id":"a","item":item}})
+        };
+        let inbound = |id: &str| {
+            json!({"type":"FunctionCallOutput","name":"send_message_to_thread",
+            "namespace":"codex_app","kind":"delegation",
+            "output":format!("<codex_delegation>\n  <source_thread_id>{id}</source_thread_id>\n  <input>hello</input>\n</codex_delegation>")})
+        };
+        let outbound = json!({"type":"McpToolCall","server":"codex_app","tool":"send_message_to_thread",
+            "status":"completed","arguments":{"hostId":"local","threadId":parent,"message":"private"},
+            "result":{"isError":false,"content":[{"type":"text","text":json!({"threadId":parent}).to_string()}]}});
+        let apply = |t: &mut Tail, v: Value| t.line(v.to_string().as_bytes());
+        apply(
+            &mut t,
+            json!({"timestamp":"2026-12-26T00:59:59Z","type":"event_msg",
+            "payload":{"type":"task_started","turn_id":"t"}}),
+        );
+        assert_eq!(t.member.state, State::Working);
+        apply(&mut t, event(inbound(stranger)));
+        let mut foreign = event(inbound(parent));
+        foreign["payload"]["thread_id"] = json!(stranger);
+        apply(&mut t, foreign);
+        for (key, bad) in [
+            ("/arguments/hostId", json!("remote")),
+            ("/arguments/hostId", json!(42)),
+            ("/arguments/threadId", json!(stranger)),
+            ("/server", json!("other")),
+            ("/status", json!("failed")),
+            ("/result/isError", json!(true)),
+            ("/tool", json!("read_thread")),
+            (
+                "/result/content/0/text",
+                json!(json!({"threadId":stranger}).to_string()),
+            ),
+        ] {
+            let mut item = outbound.clone();
+            *item.pointer_mut(key).expect("fixture key") = bad;
+            apply(&mut t, event(item));
+            assert!(t.events.is_empty(), "{key}");
+        }
+        apply(&mut t, event(inbound(parent)));
+        apply(&mut t, event(outbound));
+        assert_eq!(t.events.len(), 2);
+        let e = &t.events[0];
+        assert_eq!(e, &Activity::new(e.at, Action::Guide, "/root", "/task/a"));
+        let e = &t.events[1];
+        assert_eq!(e, &Activity::new(e.at, Action::Report, "/task/a", "/root"));
+        assert_eq!(t.member.state, State::Working);
+        assert_eq!(t.member.end, 0);
+        apply(
+            &mut t,
+            event(json!({"type":"SubAgentActivity","agent_path":"/root/review","kind":"started"})),
+        );
+        let e = t.events.last().expect("subagent");
+        assert_eq!(
+            e,
+            &Activity::new(e.at, Action::Assign, "/task/a", "/task/a/review")
+        );
+        t.controller = None;
+        apply(&mut t, event(inbound(parent)));
+        assert_eq!(t.events.len(), 3);
+    }
+
     #[test]
     fn fragmented_utf8_foreign_members_and_untrusted_payloads() {
         let mut t = toy();

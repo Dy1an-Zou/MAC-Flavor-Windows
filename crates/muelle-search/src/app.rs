@@ -268,6 +268,7 @@ struct App {
     /// The shortcut currently in effect.
     hotkey: Option<Hotkey>,
     hotkey_suspended: bool,
+    mac_shortcuts: bool,
     /// The wallpaper behind the launcher, while it is open over one.
     mirror: Option<Mirror>,
     /// Set while the Windows key opens the launcher.
@@ -388,6 +389,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
     let strings = strings::for_language(config.language);
     let appearance = config.appearance;
     let tiles = chosen_tiles(&config);
+    let mac_shortcuts = config.mac_shortcuts;
     let dock_pins = config.pinned;
     let config = config.search;
     let look = look(&config, appearance, tiles);
@@ -453,6 +455,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         max_panel: MAX_PANEL,
         hotkey: None,
         hotkey_suspended: false,
+        mac_shortcuts,
         mirror: None,
         win_key: None,
         scale: 1.0,
@@ -604,20 +607,25 @@ impl App {
             .config
             .launchpad()
             .then_some(search_link::SHOW_LAUNCHPAD);
-        let search_msg = search.then_some(search_link::HOTKEY);
+        let command = self.mac_shortcuts && !self.hotkey_suspended;
+        let search_msg =
+            (search || (command && self.config.spotlight())).then_some(search_link::HOTKEY);
+        // Respect any shortcut successfully registered by this worker. The
+        // default Win+S is the only shortcut replaced by Command+Space.
+        let reserved = self.hotkey.filter(|_| command && !search);
         if tap.is_none() && search_msg.is_none() {
             self.win_key = None;
             return;
         }
-        if self
-            .win_key
-            .as_ref()
-            .is_some_and(|hook| !hook.watches(tap, search_msg))
-        {
+        if self.win_key.as_ref().is_some_and(|hook| {
+            !hook.watches(tap, search_msg)
+                || hook.command_enabled() != command
+                || hook.reserved() != reserved
+        }) {
             self.win_key = None;
         }
         if self.win_key.is_none() {
-            self.win_key = WinKey::watch_with_search(self.window, tap, search_msg);
+            self.win_key = WinKey::watch_shortcuts(self.window, tap, search_msg, command, reserved);
         }
     }
 
@@ -626,12 +634,13 @@ impl App {
         let shortcut = self.config.shortcut();
         let search =
             !self.hotkey_suspended && self.config.spotlight() && shortcut == Hotkey::WINDOWS_SEARCH;
-        self.watch_win_key(search);
         if self.hotkey_suspended {
             hotkey::unregister(self.window);
             self.hotkey = None;
+            self.watch_win_key(false);
         } else if search {
             hotkey::unregister(self.window);
+            self.watch_win_key(true);
             let tap = self
                 .config
                 .launchpad()
@@ -641,12 +650,17 @@ impl App {
                 .as_ref()
                 .is_some_and(|hook| hook.watches(tap, Some(search_link::HOTKEY)))
             {
-                Some(shortcut)
+                if self.mac_shortcuts {
+                    Hotkey::new(muelle_config::MOD_WIN, 0x20)
+                } else {
+                    Some(shortcut)
+                }
             } else {
                 hotkey::fallback(self.window)
             };
         } else {
             self.hotkey = hotkey::claim(self.window, &self.config);
+            self.watch_win_key(false);
         }
     }
 
@@ -658,6 +672,7 @@ impl App {
         self.appearance = config.appearance;
         self.tiles = chosen_tiles(&config);
         self.dock_pins = config.pinned;
+        self.mac_shortcuts = config.mac_shortcuts;
         self.config = config.search;
         self.sync_hotkey();
         if language_changed {
@@ -1581,6 +1596,7 @@ fn reload(window: HWND) {
     let changed = with_app(|app| {
         app.config_stamp = stamp;
         let same = config.search == app.config
+            && config.mac_shortcuts == app.mac_shortcuts
             && config.appearance == app.appearance
             && chosen_tiles(&config) == app.tiles
             && std::ptr::eq(strings::for_language(config.language), app.strings)

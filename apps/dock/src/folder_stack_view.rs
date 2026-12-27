@@ -147,6 +147,7 @@ impl StackLayout {
 
 struct CellVisual {
     root: ContainerVisual,
+    picture: SpriteVisual,
     highlight: SpriteVisual,
     label: Option<SpriteVisual>,
 }
@@ -331,9 +332,36 @@ impl FolderStackView {
     }
 
     pub(crate) fn supply_downloads(&mut self, gfx: &Gfx, snapshot: Arc<Snapshot>) -> Result<()> {
-        if self.kind == Kind::Downloads && self.snapshot.is_none() {
+        if self.kind != Kind::Downloads {
+            return Ok(());
+        }
+        let Some(current) = &mut self.snapshot else {
             self.snapshot = Some(snapshot);
-            self.reload_current_folder(gfx)?;
+            return self.reload_current_folder(gfx);
+        };
+        // The fan may be under a pressed mouse or clipped to the screen.
+        // Keep its order, hit targets, animation and final Explorer arrow intact.
+        let current = Arc::make_mut(current);
+        for i in std::mem::take(&mut current.missing) {
+            let Some(j) = snapshot
+                .entries
+                .iter()
+                .position(|e| e == &current.entries[i])
+                .filter(|j| !snapshot.missing.contains(j))
+            else {
+                current.missing.push(i);
+                continue;
+            };
+            current.images[i] = snapshot.images[j].clone();
+            if self.nav_stack.len() == 1
+                && !matches!(&self.layout, StackLayout::Fan(fan) if i + 1 == fan.count)
+                && let Some(cell) = self.loaded_cells.get(&i)
+                && let Some(image) = current.images[i].as_deref()
+            {
+                let side = cell.picture.Size()?.X.round().max(32.) as u32;
+                cell.picture
+                    .SetBrush(&gfx.icon_brush(image, side.min(image.width))?)?;
+            }
         }
         Ok(())
     }
@@ -538,6 +566,7 @@ impl FolderStackView {
                         index,
                         CellVisual {
                             root: cell,
+                            picture,
                             highlight,
                             label: Some(name),
                         },
@@ -851,6 +880,7 @@ impl FolderStackView {
                 idx,
                 CellVisual {
                     root: cell,
+                    picture,
                     highlight,
                     label: None,
                 },
@@ -1853,6 +1883,7 @@ mod tests {
                 15,
             )?,
             images: vec![None; 3],
+            missing: Vec::new(),
             unavailable: false,
         });
         let mut downloads = FolderStackView::downloads(

@@ -25,6 +25,7 @@ pub(super) const TEXT: Strings = Strings {
     tile_colors: [
         "Weiß", "Graphit", "Rot", "Orange", "Gelb", "Grün", "Türkis", "Blau", "Violett", "Rosa",
     ],
+    volume_mixer: "Lautstärkemixer…",
     sound_output: "Ausgabe",
     sound_input: "Eingabe",
     sound_settings: "Soundeinstellungen…",
@@ -55,6 +56,8 @@ pub(super) const TEXT: Strings = Strings {
     task_manager: "Task-&Manager",
     windows_settings: "&Windows-Einstellungen",
     usage_title: "Verbleibendes KI-Kontingent",
+    usage_session: "Sitzung",
+    usage_weekly: "Woche",
     usage_refresh: "Aktualisieren",
     claude_permission: "Claude benötigt eine Berechtigung",
     claude_question: "Claude hat eine Frage",

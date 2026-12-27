@@ -11,6 +11,7 @@ mod display_page;
 mod frame;
 mod inbox;
 mod input;
+pub(super) use input::BarTrayDrag;
 mod native;
 mod network;
 mod pages;
@@ -112,7 +113,7 @@ impl Page {
 enum Slider {
     Master,
     Input(String),
-    Session(String),
+    Session(Vec<String>),
     Brightness(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,6 +415,7 @@ impl MenuBar {
     }
     pub(super) fn drop_status(&mut self) {
         self.status_pressed = None;
+        self.bar_tray_drag = None;
         if let Some(popup) = self.flyout.take() {
             if self.held == Some(popup.owner) {
                 self.held = None;
@@ -562,6 +564,7 @@ impl MenuBar {
         self.held = Some(action);
         self.panel = Some(Island::Status);
         self.status_pressed = None;
+        self.bar_tray_drag = None;
         self.status_commit(gfx)?;
         if self.flyout.is_none() {
             return Ok(true);
@@ -597,9 +600,8 @@ impl MenuBar {
             if f.ui.tray_drag.is_some() {
                 return self.release_status(gfx, None);
             }
-            f.switch_to = None;
-            f.tray_context = Some(tray_page::ContextMenu::new());
-            if !tray.invoke(*id, true) {
+            let id = *id;
+            if f.begin_tray_menu(self.hwnd).is_err() || !tray.invoke(id, true) {
                 self.tray_action_failed(gfx)?;
             }
             return Ok(true);

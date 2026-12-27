@@ -27,7 +27,7 @@ export type GenieSpeed = "normal" | "fast" | "faster";
 /** Which apps open their window previews while hovered. */
 export type WindowPreviews = "always" | "multiple" | "never";
 /** A card at the Dock's end, after the apps. */
-export type DockWidget = "weather" | "clock";
+export type DockWidget = "weather" | "clock" | "media" | "usage" | "monitor" | "shelf" | "status";
 export type MascotCharacter =
   | "crab"
   | "cat"
@@ -214,6 +214,9 @@ export interface Config {
   menuBarIslandHoverExpand?: boolean;
   /** A bell at the right end of the menu bar that opens the notification center. */
   menuBarNotifications: boolean;
+  menuBarGlobalMenus: boolean;
+  macNotifications: boolean;
+  macShortcuts: boolean;
   /** What the clock opens (an app, shortcut or URI); null for the notification center. */
   menuBarClockTarget: string | null;
   accessoryBattery: boolean;
@@ -223,6 +226,15 @@ export interface Config {
   weatherStyle?: WeatherStyle;
   /** The time and date in the Dock, beside the weather (issue #159). */
   dockClock?: boolean;
+  /** A Now Playing media card in the Dock (issue #314). */
+  dockMusic?: boolean;
+  dockUsage?: boolean;
+  /** Live system monitor card (CPU, RAM, network speed) in the Dock (issue #314). */
+  dockSystemMonitor?: boolean;
+  /** Compact system status controls card in the Dock (issue #314). */
+  dockStatus?: boolean;
+  /** A card that keeps copies of the files dropped on it (issue #314). */
+  dockShelf?: boolean;
   /** The cards' order, as dragged in the Dock. */
   dockWidgetOrder?: string[];
   weatherTemperatureUnit?: WeatherTemperatureUnit;
@@ -279,6 +291,7 @@ export interface Config {
   /** A divider between pinned apps and running apps that are not pinned. */
   separatePinned?: boolean;
   bounceOnOpen: boolean;
+  bounceOnUnread?: boolean;
   /** The soft highlight that sweeps across the Dock's glass. */
   dockShimmer?: boolean;
   mascot: boolean;

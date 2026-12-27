@@ -7,6 +7,13 @@ use crate::{
 };
 use muelle_shell::icons::IconImage;
 use std::sync::Arc;
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+        SetWindowPos,
+    },
+};
 
 const ROW: f32 = 31.;
 const SECTION: f32 = 29.;
@@ -334,14 +341,75 @@ impl Frame {
 pub(super) struct ContextMenu {
     requested: std::time::Instant,
     owner: Option<isize>,
+    // The bar and its whole dropdown share this window. An app can use a
+    // regular popup instead of TrackPopupMenu, so yield before invoking UIA.
+    host: Option<HWND>,
+    native_seen: bool,
 }
+
+fn order_bar(host: HWND, after: HWND) -> windows::core::Result<()> {
+    // SAFETY: Only the bar on this UI thread is moved in the Z order. Neither
+    // the foreground window nor the app's popup is activated or repositioned.
+    unsafe {
+        SetWindowPos(
+            host,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+        )
+    }
+}
+
+impl Drop for ContextMenu {
+    fn drop(&mut self) {
+        // MenuBar::drop releases its flyout before destroying the HWND.
+        // A failed dispatch, next press, page switch and dismissal all end here.
+        if let Some(host) = self.host {
+            let _ = order_bar(host, HWND_TOPMOST);
+        }
+    }
+}
+
 impl ContextMenu {
     pub fn new() -> Self {
         Self {
             requested: std::time::Instant::now(),
             owner: None,
+            host: None,
+            native_seen: false,
         }
     }
+
+    fn begin(&mut self, host: HWND) -> windows::core::Result<()> {
+        if self.host.is_none() {
+            order_bar(host, HWND_NOTOPMOST)?;
+            self.host = Some(host);
+        }
+        self.requested = std::time::Instant::now();
+        self.owner = None;
+        self.native_seen = false;
+        Ok(())
+    }
+
+    // A native menu has a reliable end signal. Custom popups do not, so
+    // never use a timeout to raise the dropdown over an app still being read.
+    pub(super) fn observe_native(&mut self, open: Option<bool>) {
+        match open {
+            Some(true) => self.native_seen = true,
+            Some(false) if self.native_seen => {
+                if let Some(host) = self.host
+                    && order_bar(host, HWND_TOPMOST).is_ok()
+                {
+                    self.host = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn accepts(&mut self, foreground: isize, previous: isize, native: bool) -> bool {
         if foreground == 0 || foreground == previous || self.owner == Some(foreground) {
             return true;
@@ -356,7 +424,7 @@ impl ContextMenu {
     }
 }
 
-pub(super) fn native_menu_open() -> bool {
+fn native_menu_state() -> Option<bool> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetGUIThreadInfo,
     };
@@ -366,14 +434,37 @@ pub(super) fn native_menu_open() -> bool {
     };
     // SAFETY: 0 selects the foreground thread. No remote window is messaged.
     unsafe {
-        GetGUIThreadInfo(0, &mut gui).is_ok()
-            && (gui.flags.contains(GUI_INMENUMODE)
-                || gui.flags.contains(GUI_POPUPMENUMODE)
-                || !gui.hwndMenuOwner.is_invalid())
+        GetGUIThreadInfo(0, &mut gui).ok()?;
     }
+    Some(
+        gui.flags.contains(GUI_INMENUMODE)
+            || gui.flags.contains(GUI_POPUPMENUMODE)
+            || !gui.hwndMenuOwner.is_invalid(),
+    )
 }
 
 impl Flyout {
+    pub(super) fn begin_tray_menu(&mut self, host: HWND) -> windows::core::Result<()> {
+        self.switch_to = None;
+        // Reuse a pending handoff on a second right click. Dropping the old
+        // guard after a new one had started would raise the bar again.
+        self.tray_context
+            .get_or_insert_with(ContextMenu::new)
+            .begin(host)
+    }
+
+    pub(in crate::menubar) fn yielding_to_tray_menu(&self) -> bool {
+        self.page == Page::Tray && self.tray_context.as_ref().is_some_and(|c| c.host.is_some())
+    }
+
+    pub(super) fn check_tray_menu_layer(&mut self) {
+        if let Some(context) = &mut self.tray_context
+            && context.host.is_some()
+        {
+            context.observe_native(native_menu_state());
+        }
+    }
+
     pub(in crate::menubar) fn tray_handoff(&mut self, foreground: isize) -> bool {
         if self.page != Page::Tray {
             return false;
@@ -381,11 +472,11 @@ impl Flyout {
         let Some(context) = &mut self.tray_context else {
             return false;
         };
-        let native = context.owner != Some(foreground) && native_menu_open();
+        let native = context.owner != Some(foreground) && native_menu_state() == Some(true);
         context.accepts(foreground, self.foreground, native)
     }
     pub(in crate::menubar) fn tray_popup_open(&self) -> bool {
-        self.page == Page::Tray && self.tray_context.is_some() && native_menu_open()
+        self.page == Page::Tray && self.tray_context.is_some() && native_menu_state() == Some(true)
     }
 }
 

@@ -46,6 +46,7 @@ pub struct Roster {
     groups: Vec<Group>,
     extra: Vec<String>,
     running: Vec<String>,
+    tray_only: Vec<String>,
     recent: Vec<String>,
 }
 
@@ -118,13 +119,31 @@ impl Roster {
     pub fn sync_with_recent<'a>(
         &mut self,
         running: impl IntoIterator<Item = &'a str>,
+        remember_recent: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.sync_with_tray(running, &[], remember_recent)
+    }
+
+    /// A tray app keeps its running state and position, but needs a window
+    /// (including a minimized one) to occupy an unpinned slot.
+    pub fn sync_with_tray<'a>(
+        &mut self,
+        windows: impl IntoIterator<Item = &'a str>,
+        hidden: &[&str],
         mut remember_recent: impl FnMut(&str) -> bool,
     ) -> bool {
         let before = (self.apps(), self.recent.clone());
 
         let mut now: Vec<String> = Vec::new();
-        for id in running {
+        for id in windows {
             if !now.iter().any(|seen| seen == id) {
+                now.push(id.to_owned());
+            }
+        }
+        self.tray_only.clear();
+        for &id in hidden {
+            if !now.iter().any(|seen| seen == id) {
+                self.tray_only.push(id.to_owned());
                 now.push(id.to_owned());
             }
         }
@@ -445,7 +464,7 @@ impl Roster {
     pub fn apps(&self) -> Vec<DockApp> {
         self.pinned
             .iter()
-            .chain(&self.extra)
+            .chain(self.extra.iter().filter(|id| !self.tray_only.contains(id)))
             .map(|id| DockApp {
                 id: id.clone(),
                 running: match self.group(id) {
@@ -633,6 +652,37 @@ mod tests {
         let mut roster = roster();
         roster.sync(["editor", "browser"]);
         assert_eq!(ids(&roster), ["explorer", "browser", "editor"]);
+    }
+
+    #[test]
+    fn hiding_the_last_window_removes_the_slot_without_creating_a_recent() {
+        let mut roster = Roster::new(vec!["pin".into()], vec!["previous".into()]);
+        roster.sync(["chat", "editor"]);
+        // A hidden helper is not enough to hide an app with a remaining window.
+        assert!(!roster.sync_with_tray(["editor", "chat"], &["chat"], |_| true));
+        assert_eq!(ids(&roster), ["pin", "chat", "editor"]);
+
+        assert!(roster.sync_with_tray(["editor"], &["chat"], |_| true));
+        assert_eq!(ids(&roster), ["pin", "editor"]);
+        assert_eq!(roster.recent(), ["previous"]);
+        assert!(!roster.sync_with_tray(["editor"], &["chat"], |_| true));
+        assert!(roster.sync(["editor", "chat"]));
+        assert_eq!(ids(&roster), ["pin", "chat", "editor"]);
+
+        roster.sync_with_tray(["editor"], &["chat"], |_| true);
+        assert!(roster.sync(["editor"]));
+        assert_eq!(roster.recent(), ["chat", "previous"]);
+    }
+
+    #[test]
+    fn unpinning_a_tray_app_does_not_leave_a_running_icon() {
+        let mut roster = Roster::new(vec!["chat".into()], vec![]);
+        roster.sync_with_tray([], &["chat"], |_| true);
+        assert!(roster.apps()[0].running);
+        roster.unpin("chat");
+        assert!(roster.apps().is_empty());
+        assert!(roster.sync(["chat"]));
+        assert_eq!(ids(&roster), ["chat"]);
     }
 
     #[test]

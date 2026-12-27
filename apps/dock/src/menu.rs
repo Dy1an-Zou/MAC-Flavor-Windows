@@ -116,6 +116,41 @@ pub fn show(
     show_at(gfx, owner, items, anchor, look, placement, None)
 }
 
+/// Reserved for navigation in an application-menu strip. Row identifiers
+/// start at one and are bounded by the current page.
+pub(crate) const SWITCH_HEADING: u32 = 0x10000;
+
+pub(crate) fn show_across(
+    gfx: &Gfx,
+    owner: HWND,
+    items: &[MenuItem],
+    anchor: POINT,
+    tabs: &[RECT],
+    selected: usize,
+) -> Option<u32> {
+    let look = crate::appearance::menu_bar();
+    if !needs_native_menu()
+        && let Ok(popup) = Popup::open(gfx, owner, items, anchor, look, Placement::Heading, None)
+    {
+        return popup.run_across(tabs, selected);
+    }
+    show_native(owner, items, anchor, !look.light, Placement::Heading)
+}
+
+fn heading_move(tabs: &[RECT], selected: usize, point: POINT, step: i32) -> Option<u32> {
+    if tabs.is_empty() {
+        return None;
+    }
+    let next = if step == 0 {
+        tabs.iter().position(|r| {
+            point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom
+        })?
+    } else {
+        (selected as i32 + step).rem_euclid(tabs.len() as i32) as usize
+    };
+    (next != selected).then_some(SWITCH_HEADING + next as u32)
+}
+
 pub fn show_below(
     gfx: &Gfx,
     owner: HWND,
@@ -154,6 +189,8 @@ pub fn show_springing(
 pub enum Placement {
     Above,
     Below,
+    /// A global menu hangs from the leading edge of its highlighted heading.
+    Heading,
     Right,
     Left,
 }
@@ -165,6 +202,7 @@ impl Placement {
         match self {
             Self::Above => TPM_CENTERALIGN | TPM_BOTTOMALIGN,
             Self::Below => TPM_CENTERALIGN | TPM_TOPALIGN,
+            Self::Heading => TPM_LEFTALIGN | TPM_TOPALIGN,
             Self::Right => TPM_LEFTALIGN | TPM_VCENTERALIGN,
             Self::Left => TPM_RIGHTALIGN | TPM_VCENTERALIGN,
         }
@@ -176,6 +214,7 @@ impl Placement {
         match self {
             Self::Above => (anchor.x - w / 2, anchor.y - h),
             Self::Below => (anchor.x - w / 2, anchor.y),
+            Self::Heading => (anchor.x, anchor.y),
             Self::Right => (anchor.x, anchor.y - h / 2),
             Self::Left => (anchor.x - w, anchor.y - h / 2),
         }
@@ -305,24 +344,58 @@ struct Popup {
     spring: Option<ContainerVisual>,
 }
 
-impl Popup {
-    fn open(
+/// Composition and measurement do not require a window, focus, or a mouse grab.
+struct Panel {
+    menu: ContainerVisual,
+    rows: Vec<Row>,
+    selection: ShapeVisual,
+    width: f32,
+    height: f32,
+    pad: f32,
+}
+impl Panel {
+    fn highlight(
+        rows: &[Row],
+        selection: &ShapeVisual,
+        scale: f32,
+        previous: Option<usize>,
+        hot: Option<usize>,
+    ) {
+        if hot == previous {
+            return;
+        }
+        let show = |row: &Row, selected: bool| {
+            if let (Some(normal), Some(on)) = (&row.normal, &row.selected) {
+                let _ = normal.SetIsVisible(!selected);
+                let _ = on.SetIsVisible(selected);
+            }
+        };
+        if let Some(old) = previous.and_then(|index| rows.get(index)) {
+            show(old, false);
+        }
+        match hot.and_then(|index| rows.get(index)) {
+            Some(row) => {
+                show(row, true);
+                let inset = (INSET * scale).round();
+                let _ = selection.SetOffset(Vector3::new(inset, row.top, 0.0));
+                let _ = selection.SetIsVisible(true);
+            }
+            None => {
+                let _ = selection.SetIsVisible(false);
+            }
+        }
+    }
+
+    fn compose(
         gfx: &Gfx,
-        owner: HWND,
         items: &[MenuItem],
-        anchor: POINT,
         look: Look,
-        placement: Placement,
-        origin: Option<POINT>,
+        scale: f32,
+        spring: bool,
+        heading: bool,
     ) -> Result<Self> {
         let c = &gfx.compositor;
         let dark = !look.light;
-        let scale = muelle_shell::system::monitor_at(anchor)
-            .map(|monitor| monitor.scale)
-            .unwrap_or_else(|| {
-                // SAFETY: Read-only query on our own window.
-                unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0
-            });
         let px = |logical: f32| (logical * scale).round();
         let ink = if dark { Ink::Light } else { Ink::Dark };
 
@@ -330,6 +403,7 @@ impl Popup {
         struct Label {
             normal: LabelBrush,
             selected: LabelBrush,
+            hint: Option<(LabelBrush, LabelBrush)>,
         }
         let mut labels: Vec<Option<Label>> = Vec::with_capacity(items.len());
         let mut headers: Vec<Option<LabelBrush>> = Vec::with_capacity(items.len());
@@ -346,11 +420,32 @@ impl Popup {
             labels.push(match item {
                 MenuItem::Separator | MenuItem::Header(_) => None,
                 MenuItem::Action { label, .. } => {
-                    let (text, _) = strip_mnemonic(label);
-                    let normal = gfx.text_brush_sized(&text, scale, FONT, false, ink)?;
-                    let selected = gfx.text_brush_sized(&text, scale, FONT, false, Ink::Light)?;
-                    text_width = text_width.max(normal.width);
-                    Some(Label { normal, selected })
+                    let (main, tail) = label.split_once('\t').unwrap_or((label.as_str(), ""));
+                    let (text, _) = strip_mnemonic(main);
+                    let draw = |ink| {
+                        if heading {
+                            gfx.text_brush_fitted(&text, scale, FONT, false, ink, px(410.))
+                        } else {
+                            gfx.text_brush_sized(&text, scale, FONT, false, ink)
+                        }
+                    };
+                    let normal = draw(ink)?;
+                    let selected = draw(Ink::Light)?;
+                    let hint = if tail.is_empty() {
+                        None
+                    } else {
+                        Some((
+                            gfx.text_brush_fitted(tail, scale, 13., false, ink, px(145.))?,
+                            gfx.text_brush_fitted(tail, scale, 13., false, Ink::Light, px(145.))?,
+                        ))
+                    };
+                    text_width = text_width
+                        .max(normal.width + hint.as_ref().map_or(0., |(h, _)| h.width + px(32.)));
+                    Some(Label {
+                        normal,
+                        selected,
+                        hint,
+                    })
                 }
             });
         }
@@ -370,17 +465,13 @@ impl Popup {
         }
 
         let size = Vector2::new(width, height);
-        let pad = if origin.is_some() {
-            px(SPRING_PAD)
-        } else {
-            0.0
-        };
+        let pad = if spring { px(SPRING_PAD) } else { 0.0 };
         // What holds the menu's rows; a springing menu moves it.
         let menu = c.CreateContainerVisual()?;
         menu.SetSize(size)?;
         let layers = menu.Children()?;
         draw_popup_background(gfx, &layers, look, width, height, scale)?;
-        if origin.is_some() {
+        if spring {
             // Without Windows' frame, the shadow is drawn under the panel.
             let radius = px(SPRING_RADIUS);
             let mask = c.CreateNineGridBrush()?;
@@ -403,7 +494,14 @@ impl Popup {
         selection_shape
             .SetCornerRadius(Vector2::new(px(SELECTION_RADIUS), px(SELECTION_RADIUS)))?;
         let fill = c.CreateSpriteShapeWithGeometry(&selection_shape)?;
-        fill.SetFillBrush(&c.CreateColorBrushWithColor(accent())?)?;
+        // A consistent blue behind white labels on both light and dark surfaces.
+        // The other dock menus continue using their configured system accent.
+        let tint = if heading {
+            rgba(8, 104, 211, 255)
+        } else {
+            accent()
+        };
+        fill.SetFillBrush(&c.CreateColorBrushWithColor(tint)?)?;
         selection.Shapes()?.Append(&fill)?;
         selection.SetSize(Vector2::new(width, px(ROW)))?;
         selection.SetOffset(Vector3::new(px(INSET), 0.0, 0.0))?;
@@ -448,6 +546,23 @@ impl Popup {
                     let normal = place(&brushes.normal)?;
                     let selected = place(&brushes.selected)?;
                     selected.SetIsVisible(false)?;
+                    if let Some((muted, white)) = &brushes.hint {
+                        for (parent, b, alpha) in [(&normal, muted, 0.68), (&selected, white, 1.0)]
+                        {
+                            let group: ContainerVisual = parent.cast()?;
+                            let tail = c.CreateContainerVisual()?;
+                            tail.SetOpacity(alpha)?;
+                            add_sprite(
+                                &tail.Children()?,
+                                b.brush.cast()?,
+                                width - px(16.) - b.width,
+                                top + ((row_height - b.height) * 0.5).round(),
+                                b.width,
+                                b.height,
+                            )?;
+                            group.Children()?.InsertAtTop(&tail)?;
+                        }
+                    }
                     if let Some(icon) = icon {
                         let side = px(ICON);
                         // A white glyph made for a dark taskbar (Edge's tasks)
@@ -552,6 +667,45 @@ impl Popup {
             }
         }
 
+        Ok(Self {
+            menu,
+            rows,
+            selection,
+            width,
+            height,
+            pad,
+        })
+    }
+}
+
+impl Popup {
+    fn open(
+        gfx: &Gfx,
+        owner: HWND,
+        items: &[MenuItem],
+        anchor: POINT,
+        look: Look,
+        placement: Placement,
+        origin: Option<POINT>,
+    ) -> Result<Self> {
+        let scale = muelle_shell::system::monitor_at(anchor)
+            .map(|monitor| monitor.scale)
+            .unwrap_or_else(|| {
+                // SAFETY: Read-only query on our own window.
+                unsafe { GetDpiForWindow(owner) }.max(96) as f32 / 96.0
+            });
+        let c = &gfx.compositor;
+        let px = |logical: f32| (logical * scale).round();
+        let heading = placement == Placement::Heading;
+        let Panel {
+            menu,
+            rows,
+            selection,
+            width,
+            height,
+            pad,
+        } = Panel::compose(gfx, items, look, scale, origin.is_some(), heading)?;
+
         // Placed from the anchor, and inside its monitor.
         let mut monitor = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -582,6 +736,15 @@ impl Popup {
         root.SetSize(Vector2::new(width + pad * 2.0, height + pad * 2.0))?;
         menu.SetOffset(Vector3::new(pad, pad, 0.0))?;
         root.Children()?.InsertAtTop(&menu)?;
+        if heading && muelle_shell::system::animations_enabled() {
+            // Keep the hit rectangle fixed. A short fade also works when the pointer
+            // crosses several headings without waiting between them.
+            let fade = c.CreateScalarKeyFrameAnimation()?;
+            fade.InsertKeyFrame(0., 0.78)?;
+            fade.InsertKeyFrame(1., 1.)?;
+            fade.SetDuration(TimeSpan { Duration: 780_000 })?;
+            menu.StartAnimation(h!("Opacity"), &fade)?;
+        }
         let spring = match origin {
             Some(origin) => {
                 // It grows from, and shrinks towards, the point it came from.
@@ -644,7 +807,11 @@ impl Popup {
 
     /// The modal loop: input for the menu is handled here; everything else
     /// is dispatched, so the dock keeps animating.
-    fn run(mut self) -> Option<u32> {
+    fn run(self) -> Option<u32> {
+        self.run_across(&[], 0)
+    }
+    fn run_across(mut self, tabs: &[RECT], selected: usize) -> Option<u32> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
         let mut chosen = None;
         let mut msg = MSG::default();
         loop {
@@ -660,6 +827,20 @@ impl Popup {
                     unsafe { PostQuitMessage(msg.wParam.0 as i32) };
                 }
                 break;
+            }
+            if !tabs.is_empty() && msg.hwnd == self.hwnd {
+                let step = match msg.message {
+                    WM_MOUSEMOVE => Some(0),
+                    WM_KEYDOWN if msg.wParam.0 == VK_LEFT.0 as usize => Some(-1),
+                    WM_KEYDOWN if msg.wParam.0 == VK_RIGHT.0 as usize => Some(1),
+                    _ => None,
+                };
+                if let Some(next) =
+                    step.and_then(|delta| heading_move(tabs, selected, msg.pt, delta))
+                {
+                    chosen = Some(next);
+                    break;
+                }
             }
             match self.handle(&msg) {
                 Handled::No => {
@@ -852,30 +1033,8 @@ impl Popup {
     }
 
     fn set_hot(&mut self, hot: Option<usize>) {
-        if hot == self.hot {
-            return;
-        }
-        let show = |row: &Row, selected: bool| {
-            if let (Some(normal), Some(on)) = (&row.normal, &row.selected) {
-                let _ = normal.SetIsVisible(!selected);
-                let _ = on.SetIsVisible(selected);
-            }
-        };
-        if let Some(old) = self.hot.and_then(|index| self.rows.get(index)) {
-            show(old, false);
-        }
+        Panel::highlight(&self.rows, &self.selection, self.scale, self.hot, hot);
         self.hot = hot;
-        match hot.and_then(|index| self.rows.get(index)) {
-            Some(row) => {
-                show(row, true);
-                let inset = (INSET * self.scale).round();
-                let _ = self.selection.SetOffset(Vector3::new(inset, row.top, 0.0));
-                let _ = self.selection.SetIsVisible(true);
-            }
-            None => {
-                let _ = self.selection.SetIsVisible(false);
-            }
-        }
     }
 
     fn close(self) {
@@ -1240,6 +1399,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn app_menu_left_edge_follows_its_heading_and_keeps_the_native_fallback_aligned() {
+        let anchor = POINT { x: -1012, y: 56 };
+        for width in [180, 480, 830] {
+            assert_eq!(Placement::Heading.corner(anchor, width, 280), (-1012, 56));
+            assert_eq!(
+                Placement::Below.corner(anchor, width, 280),
+                (-1012 - width / 2, 56)
+            );
+        }
+        assert_eq!(
+            Placement::Heading.native_flags(),
+            TPM_LEFTALIGN | TPM_TOPALIGN
+        );
+    }
+
+    #[test]
+    #[ignore = "A synthetic menu on an offscreen composition visual. No window or input."]
+    fn app_menu_panel_pixels() -> Result<()> {
+        use crate::{
+            appearance::{Glass, Material},
+            gfx::visual_test,
+        };
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        // SAFETY: Dedicated fixture thread. No HWND, input, or foreground change.
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let items = [
+            MenuItem::action(1, "新建窗口\t⌘N"),
+            MenuItem::action(2, "新建标签页\t⌘T"),
+            MenuItem::action(3, "新建文件夹\t⇧⌘N"),
+            MenuItem::Separator,
+            MenuItem::action(4, "重命名\tF2"),
+            MenuItem::action(5, "显示简介\t⌘I"),
+            MenuItem::Separator,
+            MenuItem::action(6, "关闭标签页\t⌘W"),
+        ];
+        for light in [true, false] {
+            let look = Look {
+                material: Material::LiquidGlass,
+                light,
+                glass: Glass::Solid,
+            };
+            let face = Panel::compose(&gfx, &items, look, 2., false, true)?;
+            assert_eq!(face.rows.len(), items.len());
+            assert!(face.width >= MIN_WIDTH * 2.);
+            Panel::highlight(&face.rows, &face.selection, 2., None, Some(1));
+            assert!(face.selection.IsVisible()?);
+            assert_eq!(face.selection.Offset()?.Y, face.rows[1].top);
+            let (w, h, pixels) = visual_test::pixels(&gfx, &face.menu)?;
+            assert_eq!((w, h), (face.width as u32, face.height as u32));
+            assert!(pixels.chunks_exact(4).filter(|p| p[3] > 200).count() > (w * h / 2) as usize);
+            Panel::highlight(&face.rows, &face.selection, 2., Some(1), None);
+            assert!(!face.selection.IsVisible()?);
+            if let Some(dir) = std::env::var_os("MAC_FLAVOR_FIXTURES") {
+                let path = std::path::Path::new(&dir).join(if light {
+                    "file-light.png"
+                } else {
+                    "file-dark.png"
+                });
+                let mut png = png::Encoder::new(std::fs::File::create(path)?, w, h);
+                png.set_color(png::ColorType::Rgba);
+                png.set_depth(png::BitDepth::Eight);
+                png.write_header()?.write_image_data(&pixels)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Private compositor surfaces only; no visible menu, focus or settings changes"]
     fn native_context_menu_materials_keep_one_backdrop_and_honor_solid_fallbacks() -> Result<()> {
         use crate::appearance::Material;
@@ -1443,5 +1680,34 @@ mod tests {
             ("Show Desktop".to_owned(), Some('d'))
         );
         assert_eq!(strip_mnemonic("A && B"), ("A & B".to_owned(), None));
+    }
+}
+
+#[cfg(test)]
+mod headings_test {
+    use super::*;
+    #[test]
+    fn activation_keeps_top_edges_and_keyboard_wraps() {
+        let r = [
+            RECT {
+                left: -220,
+                top: -80,
+                right: -148,
+                bottom: -52,
+            },
+            RECT {
+                left: -148,
+                top: -80,
+                right: -35,
+                bottom: -52,
+            },
+        ];
+        let p = POINT { x: -148, y: -80 };
+        assert_eq!(heading_move(&r, 0, p, 0), Some(SWITCH_HEADING + 1));
+        assert_eq!(heading_move(&r, 1, p, 0), None);
+        assert_eq!(heading_move(&r, 0, POINT { x: -148, y: -52 }, 0), None);
+        assert_eq!(heading_move(&r, 0, p, -1), Some(SWITCH_HEADING + 1));
+        assert_eq!(heading_move(&r, 1, p, 1), Some(SWITCH_HEADING));
+        assert_eq!(heading_move(&[], 0, p, 1), None);
     }
 }
