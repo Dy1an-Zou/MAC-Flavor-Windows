@@ -2,9 +2,9 @@
 
 # Now with… · MAC-Flavor Windows 蜂巢画集
 
-三幅横幅都用 LibreSprite 绘制。每张原稿是 392 × 112 像素、10 个图层。首页用的是放大四倍的 PNG。打开分层文件，可以单独修改文字、蜜蜂、场景和光点。
+三幅横幅都用 LibreSprite 绘制。每张原稿是 392 × 112 像素、10 个图层。预览版 2 首页用的是放大四倍的 PNG。打开分层文件，可以单独修改文字、蜜蜂、场景和光点。
 
-The three banners were drawn in LibreSprite. Each layered original is 392 × 112 pixels with ten layers. The homepage uses 4× PNG exports. The lettering, bees, scenery and highlights are editable separately.
+The three banners were drawn in LibreSprite. Each layered original is 392 × 112 pixels with ten layers. The Preview 2 homepage used 4× PNG exports. The lettering, bees, scenery and highlights are editable separately.
 
 [![Now with Codex Hive · 蜂巢里的来信](codex-hive.png)](codex-hive.png)
 
