@@ -10,8 +10,8 @@ Five workers set out across the meadow at daybreak. Who’s bringing the Queen h
 
 [![小葵、栗子、薄荷、蓝莓、芒果和蜂王 · Meet the five workers and the Queen](cast/lineup.webp)](cast/README.md)
 
-**[翻开角色设定集，看看蜂王什么时候举起权杖 →](cast/README.md)**<br>
-[Meet the cast and see the Queen raise her honeycomb sceptre →](cast/README.md)
+**[翻开角色设定集，看看蜂王的红宝石 →](cast/README.md)**<br>
+[Meet the cast and see the Queen’s ruby light up →](cast/README.md)
 
 ## 01　花田里的信使 · Bee Mail
 
@@ -39,9 +39,9 @@ Five workers set out across the meadow at daybreak. Who’s bringing the Queen h
 
 ## 分层原稿 · Layered artwork
 
-横幅原稿为 392 × 112 像素，每张保留 10 个图层。用 LibreSprite 打开后，选择第六层就能单独编辑角色。网页上的 PNG 按四倍尺寸导出。
+用 LibreSprite 打开原稿，选择第六层就能单独编辑角色。三张横幅各有 10 层。Codex Hive 在 1568 × 448 像素的画布上直接放入蜂王原画，另外两张从 392 × 112 像素放大四倍导出。
 
-Each 392 × 112 banner has ten layers. Open layer 6 in LibreSprite to edit the characters. The PNGs are exported at 4×.
+Each banner has ten layers. Open layer 6 in LibreSprite to edit the characters. Codex Hive places the Queen’s portrait on a 1568 × 448 canvas. Bee Mail and Paid Naps use 392 × 112 canvases exported at 4×.
 
 | 场景 · Scene | 原稿 · Source | 导出 · Export |
 | --- | --- | --- |
