@@ -11,7 +11,7 @@
 
 **[下载 Windows x64 便携包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
 
-![蜂巢里的七件新鲜事，点击图片看大图](launch/highlights.svg)
+![蜂巢里的七件新鲜事，点击图片看大图](launch/highlights.png)
 
 这次换了包装，程序也正式改名 **MAC-Flavor Windows**。老用户的设置和固定项目还在。
 
@@ -50,7 +50,7 @@
 <a id="preview-2"></a>
 ## 0.1.46 预览版 2 · 2026 年 12 月 25 日
 
-![工蜂交活，回巢睡觉](launch/preview-2.svg)
+![工蜂交活，回巢睡觉](launch/preview-2.png)
 
 - **Codex 蜂巢登场。** 蜂后代表主任务，工蜂代表子任务。可以切换任务、固定面板、跟拍一只工蜂，或重看刚才的汇报。
 - **托盘可整理。** 在「菜单栏」与「已收纳」之间拖动图标，两组都能单独排序。修复了右键菜单容易失去响应的问题。
