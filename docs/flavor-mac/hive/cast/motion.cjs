@@ -1,164 +1,117 @@
-// Original 40 x 36 pixel poses. No raster input. Each animation has its own 1x strip.
-// Run from an empty folder with Node.js and FFmpeg on PATH.
+// Render the unmodified, right-facing royal portrait as a single moving layer.
+// node motion.cjs [path to the approved queen.png]  |  requires Node.js 22+ and FFmpeg on PATH
+const fs = require('node:fs')
+const path = require('node:path')
 const {execFileSync} = require('node:child_process')
-const palette = {
- K:'351316', C:'54232b', V:'733225', X:'9c4520', A:'df7814', B:'ffa712', Y:'ffcc28', D:'ffdf42', L:'fff189', I:'fff2bf',
- H:'fee56a', P:'ff8383', r:'7c072b', s:'aa0733', t:'da1044', u:'570e29', F:'fff7df', f:'ffd9ab', W:'fffffc', m:'eff9ff', n:'d5e8fb',o:'abcfe9',g:'f3c561', h:'ffe9a1',
- Q:'ac0737', J:'f31652', j:'ff6582', R:'ffb2a4', e:'feb53e',Z:'6c3022'
-}
-const rgb=Object.fromEntries(Object.entries(palette).map(([k,h])=>[k,Buffer.from(h+'ff','hex')]))
-const w=40, h=36, fps=12
-function render(i) {
- const f=Buffer.alloc(w*h*4)
- const special=i>=53&&i<83
- const phase = [0,1,2,3,2,1][i%6]
- const lift=[0,0,-1,-1,-1,-1,0,0,1,1,1,1][Math.floor(i/2)%12]
- const lean=special ? (i===53||i===82?1:2) : 0
- const dip= i<22||i>34 ? 0 : [0,0,1,1,2,2,2,2,1,1,1,0,0][i-22]
- const glint=i>=26&&i<=32
- const off=5-lean
- const put=(x,y,c)=>{
-   const a=x+off,b=y+4+lift
-   if(a<0||a>=w||b<0||b>=h||!rgb[c]) throw Error([x,y,c,i])
-   rgb[c].copy(f,(b*w+a)*4)
+const source=process.argv[2] || path.join(__dirname,'queen.png')
+const out=path.join(__dirname,'royal.gif')
+const src=fs.readFileSync(source)
+const sw=src.readUInt32BE(16),sh=src.readUInt32BE(20)
+if(sw!==1254 || sh!==1254)throw Error('Expected the 1254 square approved portrait')
+const run=(args,input)=>execFileSync('ffmpeg',['-hide_banner','-nostdin','-loglevel','error','-y',...args],{input,maxBuffer:64*1024*1024})
+const W=500, N=48, fps=12, D=492
+const layer=run(['-i',source,'-vf','scale='+D+':'+D+':flags=neighbor','-frames:v','1','-pix_fmt','rgba','-f','rawvideo','pipe:1'])
+const {round,sin,cos,PI,abs}=Math,TAU=2*PI
+const gold=[244,166,41],light=[255,224,111],white=[255,254,230]
+function frame(i){
+ const t=i/N,v=TAU*t
+ const dx=4+round(4*sin(v)),dy=4+round(8*cos(v*2))
+ const f=Buffer.alloc(W*W*4)
+ // Integer translations only. Even at the height of the levitation cycle
+ // the source's transparent margin keeps every visible pixel on screen.
+ for(let y=0;y<D;y++){
+  const yy=y+dy
+  if(yy<0 || yy>=W)continue
+  layer.copy(f,4*(yy*W+dx),y*D*4,(y+1)*D*4)
  }
- const span=(x,k,y,c)=>{for(let j=x;j<=k;j++)put(j,y,c)}
- const stamp=(x,y,rows)=>rows.forEach((row,b)=>[...row].forEach((c,a)=>{if(c!=='.')put(x+a,y+b,c)}))
- function star(x,y,k){
-   if(k<0||k>5)return
-   put(x,y,'W')
-   if(k>0&&k<5){put(x+1,y,'h');put(x-1,y,'h');put(x,y-1,'h');put(x,y+1,'h')}
-   if(k===2||k===3){put(x,y-2,'g');put(x,y+2,'g');put(x,y-1,'W');put(x,y+1,'W')}
+ function box(x,y,w,h,color){
+  for(let j=y;j<y+h;j++)for(let k=x;k<x+w;k++){
+   const off=(j*W+k)*4
+   f[off]=color[0];f[off+1]=color[1];f[off+2]=color[2];f[off+3]=255
+  }
  }
- // Each wing folds at its root, with hand-drawn flight silhouettes.
- function wing(x0,y0,rows,mirror){
-  rows.forEach(([l,r],y)=>{
-    const prev=rows[y-1],next=rows[y+1]
-    for(let x=l;x<=r;x++){
-     const edge=x===l||x===r||!prev||!next||x<prev[0]||x>prev[1]||x<next[0]||x>next[1]
-     const a=(x-l)/(r-l+1)
-     const col=edge?(y===0?'h':'g'):a<0.23?'n':a>0.77?'n':(x-y===1||x-y===0)&&y>3?'n':(x+y<9?'W':'m')
-     put(x0+(mirror?-x:x),y0+y,col)
-    }
-  })
+ function star(x,y,p,g=4){
+  if(p<=0||p>=1)return
+  const n=round(3.6*sin(PI*p)),c=round(x)-g/2,b=round(y)-g/2
+  for(let l=-n;l<=n;l++){
+   const col=abs(l)===n?gold:abs(l)>1?light:white
+   box(c,b+l*g,g,g,col)
+   if(abs(l)<n)box(c+l*g,b,g,g,col)
+  }
+  if(n>=3)for(let d of [-1,1])for(let e of [-1,1])box(c+g*d,b+g*e,g,g,light)
+  box(c,b,g,g,n===0?gold:white)
  }
- const near=[
-  [3,0,[[2,5],[1,6],[0,7],[0,8],[0,8],[0,9],[0,9],[0,10],[1,10],[1,10],[2,11],[3,11],[4,11],[5,11],[7,10]]],
-  [1,2,[[2,6],[1,8],[0,9],[0,10],[0,11],[0,11],[1,12],[1,12],[2,13],[3,13],[4,13],[6,13],[8,12]]],
-  [0,5,[[2,6],[1,9],[0,11],[0,12],[0,13],[1,13],[2,14],[3,14],[5,14],[8,13]]],
-  [-1,8,[[3,8],[1,11],[0,13],[0,14],[1,15],[3,15],[7,14]]]
- ][phase]
- const far=[
-  [24,0,[[1,4],[0,5],[0,6],[0,7],[0,8],[1,9],[1,10],[2,11],[3,11],[4,12],[5,12],[7,12],[9,11]]],
-  [23,1,[[2,5],[1,6],[0,8],[0,9],[0,9],[1,10],[1,11],[2,11],[3,12],[4,12],[6,12],[8,11]]],
-  [20,3,[[2,6],[1,7],[0,8],[0,9],[1,9],[1,10],[2,10],[3,10],[5,10],[6,9]]],
-  [16,5,[[2,6],[1,7],[0,7],[0,8],[0,8],[1,8],[2,8],[2,8],[3,7]]]
- ][phase]
- wing(...far,true);wing(...near,false)
- if(i>=9&&i<15) star(3,3,i-9)
- if(i>=89&&i<95) star(5,4,i-89)
- // Tiny feet, striped abdomen and sting.
- stamp(4,24,['..KK..KK..KK.....KK','.KK..KK..KK.....KK.','KK..KK..KK......KK.','K...K...K.......K..'])
- stamp(0,14,[
- '.......KKKKKKKKKKKKK',
- '.....KKVVAAACCXXXVVKK',
- '....KCYBCCYYBCCYYBCCCK',
- '...KCBYBCCYYBCCYYBCCCK',
- '..KCCBYBCCDYBCCYYBCCCCK',
- '.KKCCBYBCCDYBCCYYBCCCCK',
- 'KKCCCBYBCCYYBCCYYBCCCCK',
- '.KKCCBYBCCYYBCCYYBCCCCK',
- '...KCCYACCYYBCCYYBCCCCK',
- '....KCBACCBYACCBYACCCK',
- '.....KKACCCBACCCBACCK',
- '.......KKKKKKKKKKKKK'
- ])
- // Individual fur-trimmed hem positions.
- const cape=[
-  ['.......KKKKKKK','.....KKtttsssrK','...KKttsssssrrK','..KttsssssrrrFK','.KssssssrrrFFfK','.KFFrrrrrFFfKK','..KKFFFFFfKK','....KKKKKK'],
-  ['.......KKKKKKK','.....KKttsssssK','..KKKttssssrrrK','.KttsssssrrrFFK','.KFsssssrrFFfK','..KFFrrrFFfKK','...KKFFFfKK','.....KKKK'],
-  ['.......KKKKKKK','....KKKttsssssK','.KKKttsssssrrrK','KttsssssrrrrFFK','KFFssrrrFFFFfK','.KKFFFFFfKKKK','...KKKKKK']
- ][[0,1,2,2,1,0][Math.floor(i/2)%6]]
- stamp(1,12,cape)
- // The cheek and crown dip together, retaining the full dark separator.
- const nod=i>=25&&i<32
- const dx=dip===2?1:0
- const face=(x,y,grid)=>stamp(x+dx,y+dip,grid)
- face(22,10,['...KK.','..KK..','.KK...','KK....','K.....'])
- face(10,12,[
- '.....KKKKKKK.....',
- '...KKYYDDDDYKK...',
- '..KYDDDDDDDDDYK..',
- '.KYDDDDHHHHDDDYK.',
- '.KDDDDHHHHHHDDDK.',
- 'KDDDDDDHHHHHHDDDK',
- 'KDDDDDDHHHHHHDDDK',
- 'KDDDDDDDHHHHHDDDK',
- 'KDDDDDDDDDDDDDDDK',
- '.KDDDDDDDDDDDDDK.',
- '.KYYDDDDDDDDDDYK.',
- '..KYYYYDDDDYYYYK.',
- '...KBBYYYYYYYBK..',
- '....KKBBBBBBKK...',
- '......KKKKKK.....'
- ])
- const closed=nod||i===17||i===44||i===84
- const eye=closed?['...','...','KKK']:['KKK','KK.','KK.']
- face(14,17,eye);face(21,17,eye)
- face(12,20,['PPP........PPP'])
- face(17,20,['K.K','.K.'])
- face(12,4,[
- '......K......',
- '.....KLK.....',
- 'KK..KYYDK..KK',
- 'KLKKYDDDYKKLK',
- 'KYYKYYJYYKYDK',
- '.KYYYJjJYDYK.',
- '.KBYJQWQJYBK.',
- '.KABYQJQYBAK.',
- '..KBYDQDYBK..',
- '..KKKKKKKKK..'
- ])
- if(glint){
-   face(17,9,['jWj','WWW','jWj'])
-   star(18+dx,10+dip,i-26)
- }
- // The special pose raises a honeycomb sceptre, then lowers it completely.
- if(special){
-  const p= i-53, rise=Math.min(8,p,29-p)
-  const y=17-rise
-  const x=29
-  const prism=[
-   '..KKK..',
-   '.KLLYK.',
-   'KLIYYBK',
-   'KLYBBBK',
-   'KYBBBAK',
-   '.KBBAK.',
-   '..KKK..',
-   '.KYDYK.',
-   '..KAK..'
-  ]
-  stamp(x,y,prism)
-  for(let k=y+9;k<27;k++)stamp(x+2,k,['KYK'])
-  stamp(x+2,27,['KBK','.K.'])
-  stamp(24,22,['.....KKKKK','..KKKCCKCK','.KKKKKKKKK'])
-  star(30,y+2,p-11)
+ const sparkle=(x,y,start,count,g)=>star(x,y-4*sin(v),(i-start+N)%N/count,g)
+ sparkle(61,211,40,21,6)
+ sparkle(87,236,2,13,4)
+ sparkle(439,90,25,20,6)
+ sparkle(462,117,34,11,4)
+ sparkle(35,306,20,16,4)
+ sparkle(453,353,5,16,4)
+ // Catch light at the white reflection of the existing ruby, leaving the
+ // crown outline, antennae, eyes and smile completely unobstructed.
+ const p=(i-10)/12
+ if(p>0&&p<1){
+  const x=dx+round(775*D/sw), y=dy+round(451*D/sh)
+  const amp=sin(p*PI)
+  const radius=round(amp*8)*4
+  for(let d=-radius;d<=radius;d+=4){
+   const c=abs(d)>radius*.7?light:white
+   box(x-2,y+d-2,4,4,c)
+   box(x+d-2,y-2,4,4,c)
+  }
+  if(amp>.72)for(const j of [-1,1])for(const k of [-1,1]){
+   box(x+j*7-2,y+k*7-2,5,5,white)
+   if(amp>.93)box(x+j*12-2,y+k*12-2,4,4,light)
+  }
  }
  return f
 }
-const still=[0,28,67]
-const frames=Array.from({length:96},(_,i)=>render(i))
-function sprites(indices,cols) {
- const result=Buffer.alloc(w*h*4*cols*Math.ceil(indices.length/cols))
- indices.forEach((num,j)=>{
-  for(let row=0;row<h;row++)frames[num].copy(result,(((Math.floor(j/cols)*h+row)*cols+j%cols)*w*4),row*w*4,(row+1)*w*4)
- })
- return result
+if(!process.argv.includes('--sheets-only'))run(['-f','rawvideo','-pixel_format','rgba','-video_size',W+'x'+W,'-framerate',String(fps),'-i','pipe:0','-filter_complex','split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=full:max_colors=155[p];[b][p]paletteuse=dither=none:alpha_threshold=128','-loop','0','-map_metadata','-1',out],Buffer.concat(Array.from({length:N},(_,i)=>frame(i))))
+console.log(path.basename(out), W,N,N/fps, fs.statSync(out).size)
+
+// The GIF already has a shared 155-color palette. Decode as displayed (including
+// frame disposal), lay out the complete frames, and store indexed transparent PNGs.
+// Pass --sheets-only after the input path to leave an existing GIF untouched.
+const zlib=require('node:zlib')
+const raw=run(['-i',out,'-fps_mode','passthrough','-f','rawvideo','-pix_fmt','rgba','pipe:1'])
+if(raw.length!==W*W*N*4)throw Error('Unexpected number of decoded GIF frames')
+const palette=new Map([[0,0]])
+const colors=[255,255,255]
+const indexed=Buffer.alloc(raw.length/4)
+for(let n=0;n<indexed.length;n++){
+ if(!raw[n*4+3])continue
+ const rgba=raw.readUInt32BE(n*4)
+ if(!palette.has(rgba)){
+  if(palette.size>=256)throw Error('Expected a single global GIF palette')
+  palette.set(rgba,palette.size)
+  colors.push(raw[n*4],raw[n*4+1],raw[n*4+2])
+ }
+ indexed[n]=palette.get(rgba)
 }
-function encode(buffer,cols,rows,filter,file,extra=['-frames:v','1']){
-  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-n','-f','rawvideo','-pixel_format','rgba','-video_size',w*cols+'x'+h*rows,'-framerate',String(fps),'-i','pipe:0','-filter_complex',filter,...extra,file],{input:buffer})
+function u32(n){const b=Buffer.alloc(4);b.writeUInt32BE(n);return b}
+function chunk(name,data) {
+ const payload=Buffer.concat([Buffer.from(name),data])
+ return Buffer.concat([u32(data.length),payload,u32(zlib.crc32(payload))])
 }
-encode(sprites(still,3),3,1,'scale=1080:324:flags=neighbor','poses.png')
-encode(sprites(frames.map((_,i)=>i),12),12,8,'format=rgba','queen-frames.png')
-encode(Buffer.concat(frames),1,1,'scale=400:360:flags=neighbor,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none','royal.gif',['-loop','0'])
+function sheet(name,cols,rows,select) {
+ const target=path.join(__dirname,name)
+ const w=W*cols,h=W*rows
+ const pixels=Buffer.alloc((w+1)*h)
+ for(let cell=0;cell<cols*rows;cell++){
+  const src=select?select[cell]:cell
+  for(let y=0;y<W;y++){
+   const from=(src*W+y)*W,to=(Math.floor(cell/cols)*W+y)*(w+1)+1+cell%cols*W
+   indexed.copy(pixels,to,from,from+W)
+  }
+ }
+ fs.writeFileSync(target,Buffer.concat([
+  Buffer.from('89504e470d0a1a0a','hex'),
+  chunk('IHDR',Buffer.concat([u32(w),u32(h),Buffer.from([8,3,0,0,0])])),
+  chunk('PLTE',Buffer.from(colors)),chunk('tRNS',Buffer.from([0])),
+  chunk('IDAT',zlib.deflateSync(pixels,{level:9})),chunk('IEND',Buffer.alloc(0))
+ ]))
+ console.log(name,w,h,fs.statSync(target).size)
+}
+sheet('queen-frames.png',8,6)
+sheet('poses.png',3,1,[3,16,34])

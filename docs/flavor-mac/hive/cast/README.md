@@ -8,29 +8,29 @@
 
 In the top row, Xiaokui, Lizi and Mint are first to the meadow. Below, Blueberry is still waking up and Mango is already laughing. The ruby crown belongs to the Queen.
 
-## 蜂王的一天 · A royal round
+## 蜂王的回信 · A flash from the Queen
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="queen.png">
-    <img src="royal.gif" width="300" alt="蜂王巡视、点头、举起蜂蜜权杖 · The Queen patrols, nods and raises her honey sceptre">
+    <img src="royal.gif" width="320" alt="蜂王轻轻浮起，金冠上的红宝石闪了一下 · The Queen hovers and her ruby catches the light">
   </picture>
 </p>
 
-平时她只披一件酒红色小披风。听完汇报，轻轻一点头，皇冠上的红宝石就亮一下。只有特别的日子，她才会举起那柄镶着六边形琥珀的权杖。
+小葵把信送到了。蜂王笑了笑，金冠上的红宝石一闪，小葵就知道她收到了。
 
-Most days, she wears her short burgundy cape. When a worker finishes a report, she nods and the ruby flashes once. She saves the amber honeycomb sceptre for special occasions.
+Xiaokui delivers the letter. The Queen smiles, and a flash from her ruby tells Xiaokui the message got through.
 
-![巡视、点头和举杖三种姿势 · Three poses](poses.png)
-
-[透明六人合图 / Transparent lineup](lineup.png) · [蜂王原图 / Queen](queen.png) · [像素动画帧 / Sprite sheet](queen-frames.png) · [动画源码 / Animation source](motion.cjs)
+[透明六人合图 / Transparent lineup](lineup.png) · [蜂王原画 / Queen portrait](queen.png) · [看小葵送信 / Watch Bee Mail](../README.md)
 
 <details>
-<summary>动画帧说明 · Animation frames</summary>
+<summary>角色原画与动画帧 · Artwork and animation frames</summary>
 
-图集共 12 列、8 行。每帧 40 × 36 像素，从左至右、从上至下排列。每秒播放 12 帧，循环一次 8 秒。从第 0 帧起算，22–34 帧是点头回应，53–82 帧是举杖。放大时用最近邻采样。
+海报和动画都直接使用朝右的 [queen.png](queen.png)，等比缩放，保留微笑、金冠底部的深色描边和酒红披风的白绒边。图集每行 8 帧，共 6 行，每帧 500 × 500 像素，从左到右、从上到下播放。每秒 12 帧，4 秒循环一次。
 
-The sheet contains 96 frames of 40 × 36 pixels in 12 columns and 8 rows. Read left to right, top to bottom at 12 fps. Counting from zero, frames 22–34 show the nod and frames 53–82 the sceptre. Use nearest-neighbor scaling.
+Posters and animations use the right-facing [queen.png](queen.png) at its original proportions. The smile, dark line at the base of the crown and white trim on the burgundy cape stay intact. The sheet has 8 columns and 6 rows of 500 × 500 frames. Read left to right, top to bottom at 12 fps for a four-second loop.
+
+[三帧选图 / Three stills](poses.png) · [完整图集 / Sprite sheet](queen-frames.png) · [动画源码 / Animation source](motion.cjs) · Node.js 22+ & FFmpeg
 
 </details>
 
