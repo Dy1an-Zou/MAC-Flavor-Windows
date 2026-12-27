@@ -2,9 +2,9 @@
 
 # MAC-Flavor Windows
 
-本页对应 **0.2.0-alpha.1** 的 Windows x64 便携包。只想使用程序，可以直接[下载 ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1)。发布包未签名，不含安装器。下方命令按版本标签取源码。要跟进开发，把标签换成 `flavor-mac`。`main` 保留上游程序和双语介绍。复现旧版请看 [Preview 2 原构建说明](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/flavormac-0.1.46-preview.2/docs/flavor-mac/BUILD.md)。
+本页对应 **0.2.0-alpha.2** 的 Windows x64 便携包。只想使用程序，可以直接[下载 ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2)。发布包未签名，不含安装器。本版只重新编译了主程序。设置程序沿用 alpha.1 便携包中经过 SHA-256 核对的原文件。下方命令按版本标签取源码，完整构建两个程序。要跟进开发，把标签换成 `flavor-mac`。`main` 保留上游程序和双语介绍。复现旧版请看 [Preview 2 原构建说明](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/flavormac-0.1.46-preview.2/docs/flavor-mac/BUILD.md)。
 
-For **0.2.0-alpha.1**, you can [download the unsigned Windows x64 portable ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) without building an installer. The commands below check out the release tag. Substitute `flavor-mac` for the latest development sources. The `main` branch preserves the upstream application and bilingual tour. Use the [original Preview 2 build guide](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/flavormac-0.1.46-preview.2/docs/flavor-mac/BUILD.md) to reproduce the older release.
+For **0.2.0-alpha.2**, you can [download the unsigned Windows x64 portable ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) without building an installer. Only the Dock was rebuilt for this ZIP. The unchanged Settings executable comes from the alpha.1 portable ZIP and was checked against its SHA-256 digest. The commands below check out the release tag and rebuild both applications. Substitute `flavor-mac` for the latest development sources. The `main` branch preserves the upstream application and bilingual tour. Use the [original Preview 2 build guide](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/flavormac-0.1.46-preview.2/docs/flavor-mac/BUILD.md) to reproduce the older release.
 
 ## 准备环境 · Prerequisites
 
@@ -17,7 +17,7 @@ Windows x64 · Git · Rust MSVC (`rust-toolchain.toml`) · Visual Studio C++ Bui
 Start in a fresh directory in PowerShell. Build the Settings frontend first so Tauri can embed it in the executable.
 
 ```powershell
-git clone --branch mac-flavor-windows-0.2.0-alpha.1 --depth 1 https://github.com/Dy1an-Zou/MAC-Flavor-Windows.git MAC-Flavor-Windows
+git clone --branch mac-flavor-windows-0.2.0-alpha.2 --depth 1 https://github.com/Dy1an-Zou/MAC-Flavor-Windows.git MAC-Flavor-Windows
 Set-Location MAC-Flavor-Windows
 Push-Location apps/settings
 pnpm install --frozen-lockfile
@@ -28,9 +28,9 @@ $release = Join-Path ((cargo metadata --format-version 1 --no-deps | ConvertFrom
 Write-Output $release
 ```
 
-从上面输出的 `release` 目录把下面两个文件复制到同一个新文件夹。退出已运行的 Muelle 或 MAC-Flavor Windows 和设置窗口，备份共用的 `%APPDATA%\Muelle`，启动 `mac-flavor-windows.exe`。窗口动画使用进程外事件通知，不需要旧版的窗口动画 DLL。[更新与回退](CHANGELOG.zh-CN.md#alpha-1)
+从上面输出的 `release` 目录把下面两个文件复制到同一个新文件夹。退出已运行的 Muelle 或 MAC-Flavor Windows 和设置窗口，备份共用的 `%APPDATA%\Muelle`，启动 `mac-flavor-windows.exe`。窗口动画使用进程外事件通知，不需要旧版的窗口动画 DLL。[更新与回退](CHANGELOG.zh-CN.md#alpha-2)
 
-Copy the two files below from the printed `release` directory to the same fresh folder. Quit Muelle or MAC-Flavor Windows and Settings, back up the shared `%APPDATA%\Muelle` folder, then start `mac-flavor-windows.exe`. Window animations use out-of-process event notifications. Leave the old animation DLL behind. [Upgrade and rollback](CHANGELOG.en.md#alpha-1)
+Copy the two files below from the printed `release` directory to the same fresh folder. Quit Muelle or MAC-Flavor Windows and Settings, back up the shared `%APPDATA%\Muelle` folder, then start `mac-flavor-windows.exe`. Window animations use out-of-process event notifications. Leave the old animation DLL behind. [Upgrade and rollback](CHANGELOG.en.md#alpha-2)
 
 | 文件 · File | 用途 · Purpose |
 | --- | --- |

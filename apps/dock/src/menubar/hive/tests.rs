@@ -708,11 +708,13 @@ fn real_hover_bridge_member_click_switch_and_retained_animations() -> Result<()>
     let inside = capture(2020, "Bed")?;
     assert_ne!(approach, door);
     assert_ne!(door, inside);
-    let tuck = capture(2590, "Fold")?;
-    let yawning = capture(2910, "Yawn")?;
+    let dive = capture(2310, "Dive")?;
+    let hidden = capture(2600, "Turn")?;
+    let peek = capture(2920, "Peek")?;
     let quiet = capture(3450, "Quiet")?;
-    assert_ne!(approach, tuck);
-    assert_ne!(tuck, yawning);
+    assert_ne!(inside, dive);
+    assert_ne!(dive, hidden);
+    assert_ne!(hidden, peek);
     // Badge changes must not restart the sleep animation.
     f.mail = true;
     stage.update(&gfx, &mut art, f)?;
@@ -723,7 +725,7 @@ fn real_hover_bridge_member_click_switch_and_retained_animations() -> Result<()>
         px.chunks_exact(4)
             .enumerate()
             .filter(|(i, col)| {
-                (108..216).contains(&(i % 560)) && i / 560 < 57 && col[..3] == [66, 69, 105]
+                (344..452).contains(&(i % 560)) && i / 560 < 57 && col[..3] == [66, 69, 105]
             })
             .count()
     };
@@ -731,7 +733,7 @@ fn real_hover_bridge_member_click_switch_and_retained_animations() -> Result<()>
     assert!(count_letters(&napping) > 35);
     let actor = |px: &[u8]| -> Vec<u8> {
         px.chunks_exact(560 * 4)
-            .flat_map(|row| row[216 * 4..296 * 4].iter().copied())
+            .flat_map(|row| row[264 * 4..344 * 4].iter().copied())
             .collect()
     };
     assert_eq!(actor(&napping), actor(&quiet));

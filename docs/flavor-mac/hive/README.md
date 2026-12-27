@@ -51,8 +51,8 @@ Each banner has ten layers. Open layer 6 in LibreSprite to edit the characters. 
 
 ## 插画与程序画面 · Art and app previews
 
-这套插画和动画为 GitHub 画集创作，取材于程序里的花田、宿舍和蜂巢生活。下载版 0.2.0-alpha.1 使用早期角色，工蜂飞行动作采用 Re-Logic《泰拉瑞亚》的 [Honey Bee 精灵图](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3)，蜂后和睡姿在此基础上制作。原游戏美术归其权利人所有，不在本项目的 MIT 代码许可范围内。
+这套插画和动画为 GitHub 画集创作，取材于程序里的花田、宿舍和蜂巢生活。下载版 0.2.0-alpha.2 沿用原来的蜂形，菜单栏里的入睡动作与《下班以后》相同。工蜂飞行动作采用 Re-Logic《泰拉瑞亚》的 [Honey Bee 精灵图](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3)，蜂后和睡姿在此基础上制作。原游戏美术归其权利人所有，不在本项目的 MIT 代码许可范围内。
 
-The illustrations and animated shorts were made for this gallery. The 0.2.0-alpha.1 app uses earlier characters. Its worker flight uses the [Honey Bee sprite](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3) from Terraria by Re-Logic. The in-app queen and sleeping poses adapt that artwork. The original game art belongs to its respective rights holders and is outside the project’s MIT code license.
+The illustrations and animated shorts were made for this gallery. Version 0.2.0-alpha.2 keeps the original in-app sprites and follows the bedtime sequence from *Paid Naps* in the menu bar. Its worker flight uses the [Honey Bee sprite](https://terraria.wiki.gg/images/Honey_Bee.gif?5f25b3) from Terraria by Re-Logic. The in-app queen and sleeping poses adapt that artwork. The original game art belongs to its respective rights holders and is outside the project’s MIT code license.
 
 [存档面板 / Archived panel](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png) · [切换任务 / Task picker](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/picker.png) · [生活画面 / Life](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/launch/visit.png)

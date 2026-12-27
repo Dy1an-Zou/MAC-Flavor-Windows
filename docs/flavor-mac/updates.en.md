@@ -2,14 +2,32 @@
 
 # Hive log
 
-[Current build](#alpha-1) · [Preview 2](#preview-2) · [Preview 1](#preview-1) · [In development](#development) · [Detailed release notes](CHANGELOG.en.md)
+[Current build](#alpha-2) · [Alpha 1](#alpha-1) · [Preview 2](#preview-2) · [Preview 1](#preview-1) · [In development](#development) · [Detailed release notes](CHANGELOG.en.md)
+
+<a id="alpha-2"></a>
+## 0.2.0-alpha.2 · Under the starry quilt
+
+**[Download the portable ZIP for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.2/MAC-Flavor-Windows-0.2.0-alpha.2-windows-x64.zip)** · [Release and SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) · [Source for this version](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.2)
+
+After a delivery, a bee dives headfirst under the quilt. Watch the little bump travel across the bed and back. Once the bee turns around, a face peeks out beside the pillow.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="hive/dorm.png">
+    <img src="hive/dorm.gif" width="752" alt="Blueberry dives under a green quilt, turns around and peeks out beside the pillow in the illustrated short">
+  </picture>
+</p>
+
+Workers get a green quilt and the queen gets a berry-red one. The bees can fly in from either side. The hem stays put, even at wake-up time. With animations off, you’ll see the bee already asleep.
+
+The menu bar uses the same moves as the short, with the original in-app sprites. The bedroom in Life is unchanged. [Setup and rollback](../../README.en.md#install)
 
 <a id="alpha-1"></a>
 ## 0.2.0-alpha.1 · Public prerelease
 
 ![Hive log. The Dock picks up wallpaper colors and each end of the menu bar adapts to its background.](launch/updates.en.svg)
 
-**[Download the portable ZIP for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [Release and SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [Source for this version](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
+[Download the alpha.1 archive](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip) · [Release and SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [Source for this version](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
 
 ![Seven updates from the hive](launch/highlights.en.png)
 

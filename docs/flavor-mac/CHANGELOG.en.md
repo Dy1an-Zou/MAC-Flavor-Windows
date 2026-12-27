@@ -2,7 +2,18 @@
 
 # MAC-Flavor Windows release notes
 
-[Illustrated Hive Log](updates.en.md) · [This release](#alpha-1) · [In development](#unreleased) · [Build instructions](BUILD.md) · [Privacy](PRIVACY.md#english)
+[Illustrated Hive Log](updates.en.md) · [This release](#alpha-2) · [Alpha 1](#alpha-1) · [In development](#unreleased) · [Build instructions](BUILD.md) · [Privacy](PRIVACY.md#english)
+
+<a id="alpha-2"></a>
+## 0.2.0-alpha.2 · Under the starry quilt
+
+[Download the Windows x64 portable ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.2/MAC-Flavor-Windows-0.2.0-alpha.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) · [Source for this build](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.2)
+
+- Bees can fly in from either side of the menu bar. They dive headfirst under the quilt, turn around underneath and peek out beside the pillow.
+- Workers get a green starry quilt and the queen gets a berry-red one. A little bump follows the bee under the covers. The hem stays in place, even when the bee gets up.
+- With animations off, the bee appears already asleep. The app keeps its original sprites and follows the bedtime sequence from the [illustrated short](hive/dorm.gif). The bedroom in Life is unchanged.
+
+This is an unsigned Windows x64 portable ZIP. Quit the old build and back up `%APPDATA%\Muelle` before switching. [Setup and rollback](../../README.en.md#install)
 
 <a id="alpha-1"></a>
 ## 0.2.0-alpha.1 · Public prerelease

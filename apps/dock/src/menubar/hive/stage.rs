@@ -1,7 +1,7 @@
 //! A retained 140 x 23 camera. Windows Composition advances the wing strip,
 //! parallax and reply bubbles. Neither the bar nor Rust runs a frame timer.
 use super::{
-    art::{Art, Part},
+    art::{Art, Bed, Part},
     director::{Frame, Scene, TRIP},
     model::State,
 };
@@ -386,102 +386,89 @@ impl Line<'_> {
         Ok(sprite.cast()?)
     }
     fn fly(&mut self, queen: bool, right: bool, x: f32, y: f32) -> Result<Visual> {
-        self.strip(Part::Flight(queen, right), x, y, true)
+        self.strip(Part::Flight(queen, right), x, y, 20., true)
     }
-    fn strip(&mut self, part: Part, x: f32, y: f32, looping: bool) -> Result<Visual> {
+    fn strip(&mut self, part: Part, x: f32, y: f32, width: f32, looping: bool) -> Result<Visual> {
         let c = &self.gfx.compositor;
         let actor = c.CreateContainerVisual()?;
-        actor.SetSize(Vector2::new(20., 20.))?;
+        actor.SetSize(Vector2::new(width, 20.))?;
         actor.SetOffset(position(x, y))?;
         actor.SetClip(&c.CreateInsetClip()?)?;
         let strip = self.art.sprite(self.gfx, part)?;
         actor.Children()?.InsertAtTop(&strip)?;
-        let steps = (strip.Size()?.X / 20.) as i32 - 1;
+        let steps = (strip.Size()?.X / width) as i32 - 1;
         drift(
             c,
             &strip.cast()?,
             i64::from(steps) * 50,
             steps,
             looping.then_some(0),
-            &[(0., 0., 0.), (1., -20. * steps as f32, 0.)],
+            &[(0., 0., 0.), (1., -width * steps as f32, 0.)],
         )?;
         self.layers.InsertAtTop(&actor)?;
         Ok(actor.cast()?)
     }
-    fn room(&mut self, right: bool, path: RoomMove) -> Result<()> {
-        let wall = self.add(Part::Dorm(right), 0., 0.)?;
-        path.track(&self.gfx.compositor, &wall, right, 0., 0.)
-    }
-    fn tuck(&mut self, queen: bool, right: bool, path: RoomMove) -> Result<()> {
+    // Travel determines the camera and the doorway. The pillow is on the
+    // near side, so the sleeping bee looks back towards the entrance.
+    fn room(&mut self, queen: bool, right: bool, path: RoomMove) -> Result<()> {
         let c = &self.gfx.compositor;
-        let x = if right { 52. } else { 48. };
-        let clip = c.CreateContainerVisual()?;
-        clip.SetSize(Vector2::new(40., 10.))?;
-        clip.SetOffset(position(x, 10.))?;
-        clip.SetClip(&c.CreateInsetClip()?)?;
-        let quilt = self.art.sprite(self.gfx, Part::Quilt(queen, right))?;
-        clip.Children()?.InsertAtTop(&quilt)?;
-        self.layers.InsertAtTop(&clip)?;
-        path.track(c, &clip.cast()?, right, x, 10.)?;
-        let cloth = quilt.cast::<Visual>()?;
-        match path {
-            RoomMove::Still => {}
-            RoomMove::Arrive => drift(
-                c,
-                &cloth,
-                3200,
-                0,
-                None,
-                &[
-                    (0., 0., 8.),
-                    (46. / 64., 0., 8.),
-                    (50. / 64., 0., 5.),
-                    (57. / 64., 0., 2.),
-                    (1., 0., 0.),
-                ],
-            )?,
-            RoomMove::Leave => drift(c, &cloth, 400, 8, None, &[(0., 0., 0.), (1., 0., 8.)])?,
-        }
+        let wall = self.add(Part::Dorm(!right), 0., 0.)?;
+        path.track(c, &wall, right, 0., 0.)?;
+        let x = if right { 48. } else { 52. };
+        let motion = match path {
+            RoomMove::Still => Bed::Asleep,
+            RoomMove::Arrive => Bed::Burrow,
+            RoomMove::Leave => Bed::Wake,
+        };
+        let part = Part::Bedding(queen, !right, motion);
+        let bedding = match path {
+            RoomMove::Still => self.add(part, x, 0.)?,
+            _ => self.strip(part, x, 0., 40., false)?,
+        };
+        path.track(c, &bedding, right, x, 0.)
+    }
+    fn door(&mut self, right: bool, path: RoomMove) -> Result<()> {
+        let c = &self.gfx.compositor;
         let x = if right { -24. } else { 128. };
         let doorway = self.add(Part::Door(right), x, 0.)?;
         path.track(c, &doorway, right, x, 0.)
     }
     fn nap(&mut self, frame: Frame, landing: bool) -> Result<()> {
         let c = &self.gfx.compositor;
-        let sign = if frame.right { 1. } else { -1. };
+        let sign = if frame.right { -1. } else { 1. };
         let x = 60. + 6. * sign;
         let room = if landing {
             RoomMove::Arrive
         } else {
             RoomMove::Still
         };
-        self.room(frame.right, room)?;
+        self.room(frame.queen, frame.right, room)?;
         if landing {
-            let bee = self.strip(Part::Settle(frame.queen, frame.right), 60., 1., false)?;
+            let bee = self.strip(
+                Part::Approach(frame.queen, frame.right),
+                60.,
+                1.,
+                20.,
+                false,
+            )?;
             drift(
                 c,
                 &bee,
-                3200,
+                2000,
                 0,
                 None,
                 &[
                     (0., 60., 1.),
-                    (10. / 64., 60. + 2. * sign, 0.),
-                    (21. / 64., 60. + 2. * sign, 1.),
-                    (34. / 64., 60. + 7. * sign, 0.),
-                    (46. / 64., x, 0.),
-                    (50. / 64., x, 1.),
-                    (53. / 64., x, -1.),
-                    (61. / 64., x, -1.),
-                    (1., x, 0.),
+                    (0.25, 60. - 2. * sign, 0.),
+                    (0.52, 60. - 2. * sign, 1.),
+                    (0.8, 60. + 7. * sign, 0.),
+                    (1., 60. + 12. * sign, 0.),
                 ],
             )?;
-        } else {
-            self.add(Part::Pose(frame.queen, frame.right, 8), x, 0.)?;
         }
-        self.tuck(frame.queen, frame.right, room)?;
+        self.door(frame.right, room)?;
         for (i, (offset, y)) in [(7., 8.), (15., 5.), (24., 1.)].into_iter().enumerate() {
-            let x = if frame.right {
+            let x = if !frame.right {
                 x + 20. + offset - 6. - i as f32
             } else {
                 x - offset
@@ -520,10 +507,8 @@ impl Line<'_> {
     fn wake(&mut self, queen: bool, right: bool) -> Result<()> {
         let c = &self.gfx.compositor;
         let d = if right { 1. } else { -1. };
-        let x = 60. - 6. * d;
-        self.room(!right, RoomMove::Leave)?;
-        let awake = self.add(Part::Pose(queen, !right, 11), x, 0.)?;
-        show(c, &awake, 400, None, &[(0., 1.), (0.995, 1.), (1., 0.)])?;
+        let x = 60. + 12. * d;
+        self.room(queen, !right, RoomMove::Leave)?;
         let fly = self.fly(queen, right, x, 1.)?;
         show(c, &fly, 400, None, &[(0., 0.), (0.995, 0.), (1., 1.)])?;
         drift(
@@ -539,7 +524,7 @@ impl Line<'_> {
                 (1., 60., 1.),
             ],
         )?;
-        self.tuck(queen, !right, RoomMove::Leave)
+        self.door(!right, RoomMove::Leave)
     }
     fn trip(&mut self, delivery: bool) -> Result<()> {
         let c = &self.gfx.compositor;

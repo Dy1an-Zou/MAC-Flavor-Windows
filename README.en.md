@@ -1,6 +1,6 @@
 # MAC-Flavor Windows
 
-[简体中文](README.md) · **English** · [Seven updates in one image](docs/flavor-mac/launch/highlights.en.png) · [Hive log](docs/flavor-mac/updates.en.md) · [Meet the bees](docs/flavor-mac/hive/README.md)
+[简体中文](README.md) · **English** · [Alpha 1 highlights](docs/flavor-mac/launch/highlights.en.png) · [Hive log](docs/flavor-mac/updates.en.md) · [Meet the bees](docs/flavor-mac/hive/README.md)
 
 ![A new look for the bag. Xiatiao takes the stage in sunglasses, flanked by bees.](docs/flavor-mac/launch/hero.webp)
 
@@ -9,9 +9,9 @@ Now with honey for a smoother finish.
 
 A Dock, a menu bar and a crew of pixel bees to keep an eye on your Codex tasks, all on Windows.
 
-**[Download the portable ZIP for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [Setup and rollback](#install) · [Privacy](docs/flavor-mac/PRIVACY.md#english)
+**[Download the portable ZIP for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.2/MAC-Flavor-Windows-0.2.0-alpha.2-windows-x64.zip)** · [Release and checksums](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) · [Setup and rollback](#install) · [Privacy](docs/flavor-mac/PRIVACY.md#english)
 
-0.2.0-alpha.1 · Unsigned community prerelease. Quit the old Dock and back up your shared settings before switching.
+0.2.0-alpha.2 · Unsigned community prerelease. Quit the old Dock and back up your shared settings before switching.
 
 > **Xiatiao**　“I’m the face on the bag. Today I’ll hand the mic to the bees who made the honey.”
 
@@ -50,7 +50,7 @@ Move a window behind the Dock and Windows blurs it in real time. The curve at th
 
 We also checked icon spacing against a Mac mini. At 2× scale, the icons we measured on both machines were about 104 pixels wide with their centers 136 pixels apart. We used those proportions to tune the tiles around the apps’ own Windows icons.
 
-Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/apps/dock/src/scene/refraction.rs) and [tile renderer](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/crates/muelle-shell/src/tiles.rs). We compared approaches in the [Windows desktop composition samples](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples), [liquid-glass](https://github.com/ziuus/liquid-glass) and [Dual Kawase Blur](https://github.com/alex47/Dual-Kawase-Blur).
+Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.2/apps/dock/src/scene/refraction.rs) and [tile renderer](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.2/crates/muelle-shell/src/tiles.rs). We compared approaches in the [Windows desktop composition samples](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples), [liquid-glass](https://github.com/ziuus/liquid-glass) and [Dual Kawase Blur](https://github.com/alex47/Dual-Kawase-Blur).
 
 </details>
 
@@ -65,7 +65,7 @@ Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/
   </picture>
 </p>
 
-After a report, it’s back to the flowers. After delivery?
+After a report, it’s back to the flowers. After delivery? Headfirst under the quilt, a quick turn, then a peek from the pillow.
 
 <p align="center">
   <picture>
@@ -129,13 +129,13 @@ A bounce means your file is ready. **Drag its name or thumbnail straight into an
 
 Turn down just the browser during a call. Charge the mouse and only its battery gets a lightning bolt. Drag your favorite tray icons into the menu bar group to keep them in sight.
 
-**[Open the hive log](docs/flavor-mac/updates.en.md)** for global app menus, Mac keyboard shortcuts and notifications.
+**[Open the hive log](docs/flavor-mac/updates.en.md)** for the new bedtime animation and earlier updates to app menus, Mac keyboard shortcuts and notifications.
 
 <a id="install"></a>
 ## Open the bag
 
 1. Quit the running Dock and Settings. Back up `%APPDATA%\Muelle`, the folder these editions share.
-2. Check the ZIP’s SHA-256 against the [release](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1). Extract the entire ZIP to a new folder and run `mac-flavor-windows.exe`. Keep the Settings app beside it. Settings requires WebView2.
+2. Check the ZIP’s SHA-256 against the [release](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2). Extract the entire ZIP to a new folder and run `mac-flavor-windows.exe`. Keep the Settings app beside it. Settings requires WebView2.
 3. To see the hive, enable the menu bar and **Show the island**, leaving room for the meadow. To roll back, quit this version and launch the old one from its own folder. Restore your backup with both versions closed if needed.
 
 **Task titles may be visible during screen sharing.** Hive reads local Codex indexes and session events. The panel hides message bodies. Quota checks can contact providers with your signed-in clients’ credentials. Weather also goes online. [Privacy and opt-outs](docs/flavor-mac/PRIVACY.md#english)
@@ -145,7 +145,7 @@ Turn down just the browser during a call. Charge the mouse and only its battery 
 
 The Dock animation uses translucent mode in a private composition tree. The app renders Control Center offscreen with sample data. The hive shorts use the new gallery characters. Codex events determine when the bees report and deliver work in the app. The menu demo uses offscreen renders from an earlier preview with captions and a pointer added. The 92% reading came from a real snapshot. Other details such as devices and filenames are examples. Downloads plays in slow motion. Xiatiao’s routine comes from Settings.
 
-Worker flight in the 0.2.0-alpha.1 app uses the Honey Bee sprite from Terraria by Re-Logic. The original game art belongs to its respective rights holders. [Art credits and layered source files](docs/flavor-mac/hive/README.md)
+Version 0.2.0-alpha.2 keeps the original in-app sprites. The menu bar follows the same bedtime sequence as the short. Worker flight uses the Honey Bee sprite from Terraria by Re-Logic. The original game art belongs to its respective rights holders. [Art credits and layered source files](docs/flavor-mac/hive/README.md)
 
 </details>
 

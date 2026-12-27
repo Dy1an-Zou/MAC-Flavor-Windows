@@ -2,14 +2,32 @@
 
 # 蜂巢施工日志
 
-[本版](#alpha-1) · [预览版 2](#preview-2) · [预览版 1](#preview-1) · [开发中](#development) · [详细更新记录](CHANGELOG.zh-CN.md)
+[本版](#alpha-2) · [Alpha 1](#alpha-1) · [预览版 2](#preview-2) · [预览版 1](#preview-1) · [开发中](#development) · [详细更新记录](CHANGELOG.zh-CN.md)
+
+<a id="alpha-2"></a>
+## 0.2.0-alpha.2 · 一头钻进星星被
+
+**[下载 Windows x64 便携包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.2/MAC-Flavor-Windows-0.2.0-alpha.2-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.2) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.2)
+
+交完活，小蜜蜂一头钻进被窝。被面鼓起一个小包，往里挪了挪，又折回来。等它掉好头，小脸才从枕头边探出来。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="hive/dorm.png">
+    <img src="hive/dorm.gif" width="752" alt="画集里的蓝莓钻进绿被子，在被窝里掉头，从枕头边探出脸">
+  </picture>
+</p>
+
+工蜂盖绿被，蜂后盖莓红被。从哪边飞来都能钻进去，起床时被边也留在原位。关闭动画后，直接显示安睡的样子。
+
+画集和菜单栏里的蜜蜂学会了同一套动作。程序沿用原来的蜂形，「生活」里的卧室照旧。 [安装与回退](../../README.md#install)
 
 <a id="alpha-1"></a>
 ## 0.2.0-alpha.1 · 公开预发布版
 
 ![蜂巢施工日志 · 新版。程序坞玻璃映出壁纸，菜单栏左右两端独立调节字色。](launch/updates.svg)
 
-**[下载 Windows x64 便携包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [发布说明与 SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
+[下载 alpha.1 历史包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [本版源码](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
 
 ![蜂巢里的七件新鲜事，点击图片看大图](launch/highlights.png)
 

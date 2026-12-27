@@ -1,7 +1,10 @@
 //! The atlas is authored in LibreSprite. Each source pixel becomes one
 //! logical pixel before nearest-neighbour display scaling.
+mod bed;
+mod quilt;
 use crate::gfx::Gfx;
 use anyhow::{Result, ensure};
+pub(super) use bed::Bed;
 use muelle_shell::icons::IconImage;
 use std::{collections::HashMap, io::Cursor};
 use windows::UI::Composition::{
@@ -13,12 +16,12 @@ use windows_numerics::Vector2;
 pub(super) enum Part {
     Field(usize),
     Flight(bool, bool), // crown, facing right
-    Settle(bool, bool),
+    Approach(bool, bool),
     Pose(bool, bool, usize),
     Item(usize),
     Dorm(bool),
     Door(bool),
-    Quilt(bool, bool),
+    Bedding(bool, bool, Bed),
     Z(usize),
 }
 
@@ -151,22 +154,18 @@ impl Art {
             Part::Item(index) => region(&self.things, index * 16, 0, 16, 16, false),
             Part::Dorm(right) => region(&self.dorm, 0, 0, 140, 23, right),
             Part::Door(right) => region(&self.dorm, 80, 23, 36, 23, right),
-            Part::Quilt(queen, right) => {
-                region(&self.dorm, usize::from(queen) * 40, 23, 40, 10, right)
-            }
+            Part::Bedding(queen, right, motion) => motion.strip(self, queen, right),
             Part::Z(i) => region(&self.things, 16 + 16 * i, 16, 6 + i, 6 + i, false),
             Part::Flight(queen, right) => self.strip(queen, right, &[0, 1, 2, 3, 4, 5, 6, 7, 0]),
-            // A single finite 20 Hz strip. The last frame holds without a
-            // hidden looping flight animation or a CPU-side transition timer.
-            Part::Settle(queen, right) => self.strip(
-                queen,
-                right,
-                &[
-                    6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7,
-                    0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 6, 7, 7, 0, 10, 10, 10, 11, 11,
-                    11, 11, 11, 12, 12, 12, 13, 13, 13, 13, 13, 12, 12, 12, 8,
-                ],
-            ),
+            // A transparent last cell hands the actor to the bed at the camera stop.
+            Part::Approach(queen, right) => {
+                let poses: [usize; 41] = std::array::from_fn(|i| (i + 6) % 8);
+                let mut flight = self.strip(queen, right, &poses);
+                for row in flight.bgra.chunks_exact_mut(41 * 80) {
+                    row[40 * 80..].fill(0);
+                }
+                flight
+            }
         }
     }
 
