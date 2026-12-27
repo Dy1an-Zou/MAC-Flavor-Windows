@@ -31,7 +31,7 @@ Five workers set out across the meadow at daybreak. Who’s bringing the Queen h
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="dorm.png">
-    <img width="752" src="dorm.gif" alt="工蜂收起翅膀回宿舍 · A worker settles in for the night">
+    <img width="752" src="dorm.gif" alt="蓝莓钻进被窝，掉头睡下 · Blueberry slips under the quilt, turns around and falls asleep">
   </picture>
 </p>
 

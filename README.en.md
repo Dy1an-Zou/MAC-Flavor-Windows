@@ -58,8 +58,6 @@ Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/
 
 **The queen in the crown is your main Codex task. Each worker represents a subtask.** Hover over the meadow and click a worker’s name to follow it. What will it bring the queen this time? A progress report, or a jar of honey?
 
-**Hive shorts**　[Meet the five workers and their queen](docs/flavor-mac/hive/cast/README.md) · [See the app as shipped](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/mac-flavor-windows-0.2.0-alpha.1/docs/flavor-mac/hive/panel.png)
-
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/report.png">
@@ -72,7 +70,7 @@ After a report, it’s back to the flowers. After delivery?
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/flavor-mac/hive/dorm.png">
-    <img src="docs/flavor-mac/hive/dorm.gif" width="752" alt="A worker tucks in for a nap in the hive">
+    <img src="docs/flavor-mac/hive/dorm.gif" width="752" alt="Blueberry burrows under the quilt, turns around and falls asleep on the pillow">
   </picture>
 </p>
 
