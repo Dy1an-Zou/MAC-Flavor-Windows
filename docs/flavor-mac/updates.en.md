@@ -11,7 +11,7 @@
 
 **[Download the portable ZIP for Windows x64](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.1/MAC-Flavor-Windows-0.2.0-alpha.1-windows-x64.zip)** · [Release and SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.1) · [Source for this version](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/tree/mac-flavor-windows-0.2.0-alpha.1)
 
-![Seven updates from the hive](launch/highlights.en.svg)
+![Seven updates from the hive](launch/highlights.en.png)
 
 Fresh packaging, a new name and the same preferences. **MAC-Flavor Windows** keeps your pinned apps.
 
@@ -50,7 +50,7 @@ To roll back, disable startup for this edition, quit it and launch the older cop
 <a id="preview-2"></a>
 ## 0.1.46 Preview 2 · December 25, 2026
 
-![A hive of their own](launch/preview-2.en.svg)
+![A hive of their own](launch/preview-2.en.png)
 
 - **Codex Hive arrives.** The queen represents your main task. Each worker represents a subtask. Pick a task, pin the panel, follow a worker or replay its last report.
 - **Tray organizing.** Drag icons between the menu bar and the overflow list. Reorder either group. This release also fixed unresponsive context menus.

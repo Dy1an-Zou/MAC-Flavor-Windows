@@ -1,6 +1,6 @@
 # MAC-Flavor Windows
 
-**简体中文** · [English](README.en.md) · [一图看懂七项更新](docs/flavor-mac/launch/highlights.svg) · [蜂巢施工日志](docs/flavor-mac/updates.md) · [角色画集](docs/flavor-mac/hive/README.md)
+**简体中文** · [English](README.en.md) · [一图看懂七项更新](docs/flavor-mac/launch/highlights.png) · [蜂巢施工日志](docs/flavor-mac/updates.md) · [角色画集](docs/flavor-mac/hive/README.md)
 
 ![全新包装。虾条戴上墨镜，和小蜜蜂们一起登台。](docs/flavor-mac/launch/hero.webp)
 
@@ -54,7 +54,7 @@
 
 </details>
 
-![05　你的 AI 正在辛勤采蜜](docs/flavor-mac/launch/05-hive.svg)
+![05　你的 AI 正在辛勤采蜜](docs/flavor-mac/launch/05-hive.png)
 
 **戴皇冠的蜂后代表 Codex 主任务，每只工蜂代表一个子任务。** 鼠标停在花田上，点一下成员的名字，跟着它飞。它去见蜂后时，带的是一条消息，还是一罐蜂蜜？
 

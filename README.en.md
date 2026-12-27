@@ -1,6 +1,6 @@
 # MAC-Flavor Windows
 
-[简体中文](README.md) · **English** · [Seven updates in one image](docs/flavor-mac/launch/highlights.en.svg) · [Hive log](docs/flavor-mac/updates.en.md) · [Meet the bees](docs/flavor-mac/hive/README.md)
+[简体中文](README.md) · **English** · [Seven updates in one image](docs/flavor-mac/launch/highlights.en.png) · [Hive log](docs/flavor-mac/updates.en.md) · [Meet the bees](docs/flavor-mac/hive/README.md)
 
 ![A new look for the bag. Xiatiao takes the stage in sunglasses, flanked by bees.](docs/flavor-mac/launch/hero.webp)
 
@@ -54,7 +54,7 @@ Read our [refraction code](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/blob/
 
 </details>
 
-![05　Your AI is out gathering nectar](docs/flavor-mac/launch/05-hive.en.svg)
+![05　Your AI is out gathering nectar](docs/flavor-mac/launch/05-hive.en.png)
 
 **The queen in the crown is your main Codex task. Each worker represents a subtask.** Hover over the meadow and click a worker’s name to follow it. What will it bring the queen this time? A progress report, or a jar of honey?
 
