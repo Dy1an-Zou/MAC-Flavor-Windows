@@ -18,7 +18,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetForegroundWindow,
 };
 
-fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
+pub(in crate::app) fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
     let metrics = Metrics::DEFAULT;
     let mut layout = layout(&[ItemKind::Icon; 2], &metrics);
     crate::weather::reserve(&mut layout, &metrics, edge);
@@ -38,6 +38,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             scale: 1.0,
             frame: local,
             shimmer_enabled: true,
+            holiday_theme: true,
             remove_label: None,
         },
     )?;
@@ -81,6 +82,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             top_inset: 0,
             scale: 1.0,
             look,
+            holiday_theme: true,
             bin_full: false,
             auto_hide: app.config.auto_hide,
             smart_hide: app.config.smart_hide,
@@ -91,6 +93,8 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             widgets: vec![muelle_config::DockWidget::Weather],
             card_sizes: crate::weather::Sizes::default(),
             tiles: None,
+            explorer_icon: muelle_config::ExplorerIcon::Native,
+            start_icon: muelle_config::StartIcon::Logo,
             entries: Vec::new(),
         },
         window_zone: zone,
@@ -112,6 +116,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
         hover_zone: zone,
         edge_zone: zone,
         slide_distance: layout.height + 40.0,
+        depth: 0,
         layout,
     });
     // No native network subscription or location: this replay only needs input.

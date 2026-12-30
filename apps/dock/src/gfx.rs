@@ -3,12 +3,18 @@
 
 #[path = "gfx/backdrop.rs"]
 mod backdrop;
+#[path = "gfx/caption.rs"]
+pub(crate) mod caption;
 #[path = "gfx/fitness.rs"]
 pub(crate) mod fitness;
 #[path = "gfx/media.rs"]
 pub(crate) mod media;
 #[path = "gfx/menu_canvas.rs"]
 pub(crate) mod menu_canvas;
+#[path = "gfx/paragraph.rs"]
+mod paragraph;
+#[path = "gfx/start.rs"]
+mod start;
 #[cfg(test)]
 #[path = "gfx/startup_tests.rs"]
 mod startup_tests;
@@ -57,8 +63,8 @@ use windows::{
     UI::{
         Color,
         Composition::{
-            CompositionDrawingSurface, CompositionGraphicsDevice, CompositionSurfaceBrush,
-            Compositor,
+            CompositionDrawingSurface, CompositionGraphicsDevice, CompositionStretch,
+            CompositionSurfaceBrush, Compositor,
         },
     },
     Win32::{
@@ -105,18 +111,6 @@ use windows::{
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
-/// Static coating for a cached group tile. The scene supplies its own palette;
-/// drawing also stays usable by diagnostics without app/theme globals.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GroupStyle {
-    pub fill: Color,
-    pub sheen: Color,
-    pub rim_top: Color,
-    pub rim_bottom: Color,
-    pub slot: Color,
-    pub ink: Color,
-}
-
 fn color_float(color: Color) -> D2D1_COLOR_F {
     rgb(
         f32::from(color.R) / 255.0,
@@ -160,17 +154,23 @@ const WHITE: D2D1_COLOR_F = D2D1_COLOR_F {
     a: 1.0,
 };
 
+/// Static coating for a cached group tile. The scene supplies its own palette;
+/// drawing also stays usable by diagnostics without app/theme globals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroupStyle {
+    pub fill: Color,
+    pub sheen: Color,
+    pub rim_top: Color,
+    pub rim_bottom: Color,
+    pub slot: Color,
+    pub ink: Color,
+}
+
 /// Shared font glyphs belong to drawing code, which is also used by the
 /// standalone diagnostics without a menu bar or application lifecycle.
 pub(crate) mod network_glyph {
     pub const WIFI: [char; 4] = ['\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'];
     pub const WIFI_FULL: char = '\u{E701}';
-}
-
-pub struct LabelBrush {
-    pub brush: CompositionSurfaceBrush,
-    pub width: f32,
-    pub height: f32,
 }
 
 pub struct EditableTextBrush {
@@ -179,6 +179,12 @@ pub struct EditableTextBrush {
     pub height: f32,
     pub caret_x: f32,
     pub selection: Option<(f32, f32)>,
+}
+
+pub struct LabelBrush {
+    pub brush: CompositionSurfaceBrush,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Clone)]
@@ -330,9 +336,67 @@ impl Gfx {
     }
 
     pub fn icon_brush(&self, icon: &IconImage, side: u32) -> Result<CompositionSurfaceBrush> {
-        self.draw(side, side, |dc| {
+        self.picture_brush(icon, side, side)
+    }
+
+    /// `image` smoothly resized to `width` x `height`.
+    pub fn picture_brush(
+        &self,
+        image: &IconImage,
+        width: u32,
+        height: u32,
+    ) -> Result<CompositionSurfaceBrush> {
+        self.draw(width, height, |dc| {
             let quality = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
-            draw_image(dc, icon, side as f32, side as f32, quality)
+            draw_image(dc, image, width as f32, height as f32, quality)
+        })
+    }
+
+    /// A white ellipse that fills `width` x `height` and fades to nothing at
+    /// its rim, from `core` of the way out on.
+    pub fn soft_dot(&self, width: u32, height: u32, core: f32) -> Result<CompositionSurfaceBrush> {
+        let (width, height) = (width.max(1), height.max(1));
+        self.draw(width, height, |dc| {
+            let radius = Vector2 {
+                X: width as f32 / 2.0,
+                Y: height as f32 / 2.0,
+            };
+            let stop = |position, alpha| D2D1_GRADIENT_STOP {
+                position,
+                color: rgb(0.95, 0.98, 1.0, alpha),
+            };
+            let half = core + (1.0 - core) * 0.5;
+            // SAFETY: The brush lives for the duration of the drawing call.
+            unsafe {
+                let stops = dc.CreateGradientStopCollection(
+                    &[stop(core, 1.0), stop(half, 0.36), stop(1.0, 0.0)],
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                )?;
+                let brush = dc.CreateRadialGradientBrush(
+                    &windows::Win32::Graphics::Direct2D::D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: radius,
+                        gradientOriginOffset: Vector2::default(),
+                        radiusX: radius.X,
+                        radiusY: radius.Y,
+                    },
+                    None,
+                    &stops,
+                )?;
+                dc.FillRectangle(
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: width as f32,
+                        bottom: height as f32,
+                    },
+                    &brush,
+                );
+            }
+            Ok(())
         })
     }
 
@@ -351,12 +415,13 @@ impl Gfx {
         })
     }
 
-    /// Creates a minimal opaque rounded rectangle (side `2·radius + 2`). A
-    /// *nine-grid* brush stretches it to any width without repainting or
-    /// distorting its corners during magnification.
+    /// Creates a minimal opaque rounded rectangle sized for `radius.ceil() + 1`
+    /// nine-grid insets (leaving a 2 px center strip) with `Stretch::Fill` so
+    /// a `CompositionNineGridBrush` drop-shadow mask stretches across the full
+    /// dock on Windows 10 instead of collapsing to a centered square.
     pub fn rounded_mask(&self, radius: f32) -> Result<CompositionSurfaceBrush> {
-        let side = (2.0 * radius).ceil() + 2.0;
-        self.draw(side as u32, side as u32, |dc| {
+        let side = (radius.ceil() + 1.0) * 2.0 + 2.0;
+        let brush = self.draw(side as u32, side as u32, |dc| {
             let shape = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.0,
@@ -373,7 +438,9 @@ impl Gfx {
                 dc.FillRoundedRectangle(&shape, &brush);
             }
             Ok(())
-        })
+        })?;
+        brush.SetStretch(CompositionStretch::Fill)?;
+        Ok(brush)
     }
 
     /// Opaque island silhouette with curved shoulders at the screen edge.
@@ -2079,8 +2146,6 @@ fn image_bitmap(
     }
 }
 
-/// The interface font: Segoe UI Variable on Windows 11, Segoe UI on
-/// Windows 10, which does not have it.
 fn text_font() -> windows::core::PCWSTR {
     if muelle_shell::system::is_windows_11() {
         w!("Segoe UI Variable Text")

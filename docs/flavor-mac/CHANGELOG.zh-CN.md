@@ -2,7 +2,21 @@
 
 # MAC-Flavor Windows 更新记录
 
-[蜂巢施工日志](updates.md) · [本版](#alpha-2) · [Alpha 1](#alpha-1) · [开发中](#unreleased) · [构建方法](BUILD.md) · [隐私说明](PRIVACY.md)
+[蜂巢施工日志](updates.md) · [本版](#alpha-3) · [Alpha 2](#alpha-2) · [Alpha 1](#alpha-1) · [开发中](#unreleased) · [构建方法](BUILD.md) · [隐私说明](PRIVACY.md)
+
+<a id="alpha-3"></a>
+## 0.2.0-alpha.3 · 虾条，点火。
+
+[EXE 安装包](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64-setup.exe) · [便携 ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.3) · [安装与回退](../../README.md#install)
+
+- **安装**　从仅提供 ZIP 到同时提供当前用户的 EXE 安装包。安装向导支持简体中文、英语、西班牙语和法语。新配置可一次关闭更新检查、AI 额度和天气，升级保留已有选择。
+- **菜单栏**　等宽时钟和输入法标签可以单独更新。两条离屏菜单栏对照 1,000 次，整栏重绘从 1,000 次降到 0 次，1,000 对画面逐像素一致。文字宽度或布局变化时仍会整栏重绘。
+- **程序坞**　相同的图标属性不再每帧重写。24 个图标、100% 缩放、横扫 240 帧时，位置、大小、透明度合计从 17,280 次写入降至 3,814 次，减少 77.9%。隐藏和恢复时核对主副屏卡片的可见性。[测试与复现](BUILD.md#replay)
+- **声音**　右键喇叭直达应用混音器，左键保留设备列表。把某个应用的音量拉到零后，更容易看清它的静音状态。
+- **桌面**　添加可锁定的桌面日期、短句卡、受支持配件的电量卡和吉祥物创作工具。
+- **Antigravity**　先查可用的桌面会话。命令行回退仅执行额度读取，并为这次调用禁用 CLI 自更新，避免更新程序另开终端。
+
+本次同时重建程序坞和设置程序。两个下载均为未签名的 Windows x64 社区预发布包。请先退出旧版并备份 `%APPDATA%\Muelle`。
 
 <a id="alpha-2"></a>
 ## 0.2.0-alpha.2 · 一头钻进星星被

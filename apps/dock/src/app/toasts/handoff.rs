@@ -1,8 +1,8 @@
 //! The Windows notification tray can be above every normal topmost HWND.
 //! Show only a confirmed text preview. A committed, unoccluded surface, a
-//! restore-capable guard and a free edge are all required. Yield to the
-//! original shell HWND *before* interaction; never proxy a button press.
-use super::{known_banner, shell_identity, skin, visible_rect};
+//! restore-capable guard and a free edge are all required. Hover never
+//! hands off the preview. Restore the shell before any explicit action.
+use super::{Action, known_banner, shell_identity, skin, visible_rect};
 use muelle_shell::system;
 use std::time::{Duration, Instant};
 use windows::{
@@ -115,18 +115,21 @@ pub(crate) fn recover(pid: u32) {
     }
 }
 
-pub(super) fn close_to(r: RECT, point: POINT, scale: f32) -> bool {
-    // Begin native hover while approaching the card, not after a click. Once
-    // yielded, it stays native so a stationary pointer cannot toggle styles.
-    let d = (42. * scale).round() as i32;
-    point.x >= r.left - d && point.x < r.right + d && point.y >= r.top - d && point.y < r.bottom + d
+pub(super) fn native_for(focus: bool, cursor: Option<POINT>, accessibility: bool) -> bool {
+    focus || cursor.is_none() || accessibility
 }
 
-pub(super) fn nearby(hwnd: HWND, r: RECT, scale: f32) -> bool {
+pub(super) fn requires_native(hwnd: HWND) -> bool {
     let mut pt = POINT::default();
-    // SAFETY: read-only. On a locked/secure desktop the native UI wins.
+    // SAFETY: Only test input desktop availability. Never use the cursor's
+    // coordinates to decide which appearance the user should see.
     unsafe {
-        GetForegroundWindow() == hwnd || GetCursorPos(&mut pt).is_err() || close_to(r, pt, scale)
+        let cursor = GetCursorPos(&mut pt).ok().map(|_| pt);
+        native_for(
+            GetForegroundWindow() == hwnd,
+            cursor,
+            crate::menu::needs_native_menu(),
+        )
     }
 }
 
@@ -182,10 +185,14 @@ impl Preview {
         self.home
     }
 
+    pub(super) fn take_action(&self) -> Option<Action> {
+        self.surface.take_action()
+    }
+
     /// Wait for an actual compositor commit. Never set aside a banner on
     /// another monitor, on failure, or if a competing window covers us.
-    pub(super) fn advance(&mut self, r: RECT, near: bool) -> bool {
-        if near
+    pub(super) fn advance(&mut self, r: RECT, yield_native: bool) -> bool {
+        if yield_native
             || !self.same_size(r)
             || self.edge != right_edge()
             || self.home.right > self.edge

@@ -12,11 +12,14 @@ mod frame;
 mod inbox;
 mod input;
 pub(super) use input::BarTrayDrag;
+mod focus;
 mod native;
 mod network;
+mod network_page;
 mod pages;
 mod render;
 mod search;
+mod sound;
 #[cfg(test)]
 mod tests;
 mod tray_page;
@@ -53,6 +56,7 @@ enum Page {
     Vpn,
     Bluetooth,
     Sound,
+    Focus,
     Center,
     Display,
     Power,
@@ -88,6 +92,7 @@ impl Page {
             Self::Network => &[Source::Network, Source::Wifi],
             Self::Details | Self::Vpn => &[Source::Network],
             Self::Bluetooth => &[Source::Bluetooth],
+            Self::Focus => &[Source::Focus],
             Self::Sound => &[Source::Audio],
             Self::Center => &[
                 Source::Wifi,
@@ -143,6 +148,8 @@ enum Command {
     Mute,
     Media(MediaControl),
     Mixer,
+    EditControls,
+    OtherNetworks,
     Known,
     Nearby,
 }
@@ -171,6 +178,7 @@ pub(super) struct Flyout {
     display_id: Option<String>,
     mixer: bool,
     known: bool,
+    other_networks: bool,
     bus: Bus,
     accessories: Arc<AccessorySnapshot>,
     frame: Frame,
@@ -186,6 +194,7 @@ pub(super) struct Flyout {
     sprite: Option<SpriteVisual>,
     thumb: Option<render::Thumb>,
     group: Option<ContainerVisual>,
+    tile_layer: Option<ContainerVisual>,
     switch_to: Option<(Action, Instant)>,
     /// Opening from the volume wheel neither takes focus nor pins the popup.
     transient: bool,
@@ -234,6 +243,7 @@ impl Flyout {
             display_id: None,
             mixer: false,
             known: false,
+            other_networks: false,
             bus: Bus::new(hwnd),
             accessories,
             frame: Frame::new(320., false, Palette::new(false, false)),
@@ -249,6 +259,7 @@ impl Flyout {
             sprite: None,
             thumb: None,
             group: None,
+            tile_layer: None,
             switch_to: None,
             transient: false,
             foreground: unsafe { GetForegroundWindow().0 as isize },
@@ -314,6 +325,7 @@ impl Flyout {
     fn arm_refresh(&self, hwnd: windows::Win32::Foundation::HWND) {
         use windows::Win32::UI::WindowsAndMessaging::SetTimer;
         let interval = match self.page {
+            Page::Focus => 5000,
             Page::Sound | Page::Privacy => self.input_refresh_interval(),
             Page::Notifications
                 if matches!(self.bus.data.inbox, Some(inbox::Inbox::Allowed(_))) =>
@@ -370,6 +382,15 @@ impl Flyout {
 }
 
 impl MenuBar {
+    pub(super) fn status_uses_labels(&self, clock: bool, input: bool) -> bool {
+        self.flyout.as_ref().is_some_and(|f|
+            (input && f.page == Page::Input) || (clock && f.page == Page::Calendar))
+    }
+
+    pub(super) fn status_focus(&self) -> Option<usize> {
+        self.flyout.as_ref().and_then(|f| f.ui.focus)
+    }
+
     pub(super) fn status_high_contrast(&self) -> bool {
         self.flyout.as_ref().is_some_and(|p| p.high_contrast)
     }
@@ -490,6 +511,10 @@ impl MenuBar {
         action: Action,
         explicit: bool,
     ) -> Result<bool> {
+        if action == Action::InputLanguage && !self.input_ready() {
+            // The pending badge reserves its normal width but is inert.
+            return Ok(true);
+        }
         let Some(page) = Page::from_button(action) else {
             return Ok(false);
         };
@@ -606,6 +631,11 @@ impl MenuBar {
             }
             return Ok(true);
         }
+        // The regular click keeps the device list. Right-click opens the per-app mixer.
+        if self.status_at(x, y) == Some(Action::Sound) && self.flyout.is_none() {
+            self.open_volume_panel(gfx)?;
+            return Ok(true);
+        }
         if let Some(a) = self.status_at(x, y)
             && Page::from_button(a).is_some()
         {
@@ -614,6 +644,10 @@ impl MenuBar {
         Ok(false)
     }
     fn status_at(&self, x: f32, y: f32) -> Option<Action> {
+        self.raw_status_at(x, y)
+            .filter(|a| *a != Action::InputLanguage || self.input_ready())
+    }
+    fn raw_status_at(&self, x: f32, y: f32) -> Option<Action> {
         if y < 0. || y >= (self.bounds.bottom - self.bounds.top) as f32 {
             return None;
         }
@@ -638,6 +672,11 @@ impl MenuBar {
                         && self.visible
                     {
                         f.arm_refresh(self.hwnd);
+                    }
+                    if choosing && f.pending.is_none() {
+                        // A choice on a mirror also invalidates the primary,
+                        // even with the periodic label timer disabled.
+                        self.input_feed.notify();
                     }
                     if choosing && f.pending.is_none() && f.feedback.is_none() {
                         self.dismiss_island(gfx)?;
@@ -686,6 +725,12 @@ impl MenuBar {
                     && !f.bus.busy(Source::Audio)
                 {
                     f.bus.read(Source::Audio, f.detail(Source::Audio));
+                }
+                if f.page == Page::Focus
+                    && !f.bus.loading(Source::Focus)
+                    && !f.bus.busy(Source::Focus)
+                {
+                    f.bus.read(Source::Focus, false);
                 }
                 if f.page == Page::Notifications && !f.bus.loading(Source::Inbox) {
                     f.bus.read(Source::Inbox, true);

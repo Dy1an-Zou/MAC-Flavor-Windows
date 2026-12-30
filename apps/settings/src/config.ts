@@ -7,13 +7,15 @@ export type Language =
   | "fr"
   | "de"
   | "zh"
+  | "zh-TW"
   | "hi"
   | "ar"
   | "bn"
   | "pt"
   | "ru"
   | "ko"
-  | "fa";
+  | "fa"
+  | "tr";
 export type IslandStyle = "notch" | "bubble";
 export type PlayerStyle = "classic" | "card";
 export type IslandPosition = "left" | "center" | "right";
@@ -21,14 +23,25 @@ export type IslandPosition = "left" | "center" | "right";
 export type UsageGrouping = "together" | "capsules";
 /** What the menu bar clock shows. */
 export type ClockFormat = "full" | "day" | "time";
+/** When the bar moves on to the next of the user's phrases. */
+export type QuoteChange = "never" | "hourly" | "daily";
 /** How a quota's percentage is drawn. */
 export type UsageGauge = "classic" | "ring" | "border";
 export type GenieSpeed = "normal" | "fast" | "faster";
 /** Which apps open their window previews while hovered. */
 export type WindowPreviews = "always" | "multiple" | "never";
 /** A card at the Dock's end, after the apps. */
-export type DockWidget = "weather" | "clock" | "media" | "usage" | "monitor" | "shelf" | "status";
+export type DockWidget = "weather" | "clock" | "media" | "usage" | "monitor" | "shelf" | "quote" | "accessories" | "status";
+/** The user's own mascot, as `muelle_config::MascotDesign` saves it. */
+export type MascotDesign = { name: string } & Record<string, unknown>;
+export type MascotMaker = "claude" | "codex";
+/** Mirrors `mascot_maker::Problem`. */
+export type MascotProblem = "signin" | "limit" | "failed" | "drawing" | "reference" | "cancelled" | "gallery" | "missing" | "refused" | "busy" | "key";
+/** Its poses side by side, and one pose's size in cells. */
+export interface MascotArt { src: string; width: number; height: number }
+export interface MadeMascot { design: MascotDesign; art: MascotArt }
 export type MascotCharacter =
+  | "custom"
   | "crab"
   | "cat"
   | "xiatiao"
@@ -47,6 +60,10 @@ export type DockHidingMode = "visible" | "automatic" | "intelligent";
 export type IconTileStyle = "light" | "dark" | "tinted";
 /** Icons as they are, or on tiles (`iconTiles`), on the Dock and Launchpad. */
 export type IconStyle = "original" | IconTileStyle;
+/** File Explorer on the Dock: Windows' icon or macOS's Finder. */
+export type ExplorerIcon = "native" | "finder";
+/** Start on the Dock: the logo on a blue tile, or the logo alone. */
+export type StartIcon = "tile" | "logo";
 /** `auto` follows Windows' light or dark mode. */
 export type Appearance =
   | "auto"
@@ -134,6 +151,30 @@ export type MenuBarIcon = "ring" | "windows" | "macos" | "custom";
 /** Why a picture was refused: `muelle_shell::menu_icon::Problem` codes. */
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
+/** `muelle-config`'s `DesktopDate`. */
+export interface DesktopDate {
+  enabled: boolean;
+  size: number;
+  color: "auto" | "wallpaper" | "light" | "dark" | "custom";
+  customColor: string;
+  opacity: number;
+  shadow: boolean;
+  font: "futuristic" | "modern" | "file";
+  fontFile: string | null;
+  spacing: number;
+  align: "left" | "center" | "right";
+  uppercase: boolean;
+  showDate: boolean;
+  format: "styled" | "regional";
+  showTime: boolean;
+  locked: boolean;
+}
+/** In ten-thousandths of its display. */
+export interface DesktopDatePlace { x: number; y: number; monitor: string | null }
+export interface DesktopDatePreview { words: { day: string; date: string; time: string }; color: string; light: boolean }
+/** Data URIs. */
+export interface DateFonts { display: string; text: string; own: string | null }
+
 /** Mirrors `muelle_config::Config`. */
 export interface MenuBarLayout {
   order: string[];
@@ -177,6 +218,8 @@ export interface Config {
   /** Every app, folder and the Trash on the same rounded tile (#195). */
   iconTiles?: boolean;
   iconTileStyle?: IconTileStyle;
+  explorerIcon?: ExplorerIcon;
+  startIcon?: StartIcon;
   /** `#rrggbb` for tinted tiles; empty follows Windows' accent. */
   iconTint?: string;
   /** Tiles chosen by hand from an icon's menu: `#rrggbb`, or `none` to keep
@@ -201,6 +244,8 @@ export interface Config {
   menuBar: boolean;
   menuBarAutoHide: boolean;
   menuBarSmartHide?: boolean;
+  /** Independent of the Dock card, with the same weather location and unit. */
+  menuBarWeather?: boolean;
   aiUsage: boolean;
   menuBarMusic: boolean;
   /** Recent default-output levels beside the track title; enabled by default, without PCM capture. */
@@ -231,12 +276,18 @@ export interface Config {
   dockUsage?: boolean;
   /** Live system monitor card (CPU, RAM, network speed) in the Dock (issue #314). */
   dockSystemMonitor?: boolean;
+  /** The accessories' charge as a card in the Dock (issue #339). */
+  dockAccessories?: boolean;
   /** Compact system status controls card in the Dock (issue #314). */
   dockStatus?: boolean;
   /** A card that keeps copies of the files dropped on it (issue #314). */
   dockShelf?: boolean;
+  /** One of the user's own phrases as a card. */
+  dockQuote?: boolean;
   /** The cards' order, as dragged in the Dock. */
   dockWidgetOrder?: string[];
+  /** The menu bar's tray icons, as dragged there. */
+  menuBarTrayOrder?: string[];
   weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;
   weatherAutoCity?: WeatherCity | null;
@@ -269,6 +320,11 @@ export interface Config {
   menuBarIconSpacing?: number;
   menuBarClockFormat?: ClockFormat;
   menuBarClockSize?: number;
+  /** One of the user's own phrases beside the bar's status icons. */
+  menuBarQuote?: boolean;
+  /** The phrases, for the bar and the Dock's card. */
+  quotes?: string[];
+  quoteChange?: QuoteChange;
   /** The two AI spacings below apply; off, the bar keeps its own. */
   menuBarUsageManualSpacing?: boolean;
   /** Pixels between one AI and the next. */
@@ -294,8 +350,14 @@ export interface Config {
   bounceOnUnread?: boolean;
   /** The soft highlight that sweeps across the Dock's glass. */
   dockShimmer?: boolean;
+  /** The Santa hat and the snow on the Dock; the frost on its glass stays. */
+  holidayTheme?: boolean;
+  /** The day, the date and the time on the desktop. */
+  desktopDate?: DesktopDate;
+  desktopDatePlace?: DesktopDatePlace;
   mascot: boolean;
   mascotCharacter?: MascotCharacter;
+  mascotDesign?: MascotDesign | null;
   mascotAlwaysVisible?: boolean;
   mascotBreakReminder?: boolean;
   checkUpdates: boolean;
@@ -304,7 +366,7 @@ export interface Config {
   appearance: Appearance;
   /** The menu bar's own theme; null (or missing) gives it the dock's. */
   menuBarAppearance: Appearance | null;
-  /** The folder shown at the right of the dock, whose contents open as a menu. */
+  /** A folder to add to the dock, which keeps it with its other folders; reads back as null. */
   shortcutsFolder: string | null;
   search: SearchConfig;
   menuBarCircle?: boolean;
@@ -371,7 +433,43 @@ export const pickClockTarget = (
 /** The kept copy of the picture chosen; null if the user cancels. */
 export const pickMenuIcon = (current: string | null, images: string) =>
   invoke<string | null>("pick_menu_icon", { current, images });
+export const DESKTOP_DATE: DesktopDate = {
+  enabled: false, size: 100, color: "auto", customColor: "#ffd27a", opacity: 100, shadow: true,
+  font: "futuristic", fontFile: null, spacing: 24, align: "center", uppercase: true,
+  showDate: true, format: "styled", showTime: true, locked: false,
+};
+export const DESKTOP_DATE_PLACE: DesktopDatePlace = { x: 5000, y: 2400, monitor: null };
+/** `area`: the text's left, top, right and bottom, from 0 to 1 of the display. */
+export const desktopDatePreview = (settings: DesktopDate, aspect: number, area: number[]) =>
+  invoke<DesktopDatePreview>("desktop_date_preview", { settings, aspect, area });
+/** The kept copy of the font chosen; null if the user cancels. */
+export const pickDateFont = (current: string | null, fonts: string) =>
+  invoke<string | null>("pick_date_font", { current, fonts });
+export const dateFonts = (file: string | null) => invoke<DateFonts>("date_fonts", { file });
 export const menuIconPreview = (path: string) => invoke<string | null>("menu_icon_preview", { path });
+/** The AIs on this PC that can draw a mascot at once, with the user's plan. */
+export const mascotMakers = () => invoke<MascotMaker[]>("mascot_makers");
+export const createMascot = (maker: MascotMaker, description: string, version: number) =>
+  invoke<MadeMascot>("create_mascot", { maker, description, version });
+export const cancelMascot = () => invoke<void>("cancel_mascot");
+export const readMascot = (text: string) => invoke<MadeMascot>("read_mascot", { text });
+/** How a mascot is doing in the gallery, and whether this Muelle sent it. */
+export interface MascotPlace {
+  id: string;
+  mine: boolean;
+  /** Null when the gallery did not say. */
+  status: "pending" | "approved" | "rejected" | null;
+  feedback: string | null;
+}
+export const publishMascot = (design: MascotDesign) => invoke<MascotPlace>("publish_mascot", { design });
+export const unpublishMascot = (id: string) => invoke<void>("unpublish_mascot", { id });
+export const publishedMascot = (design: MascotDesign) => invoke<MascotPlace | null>("published_mascot", { design });
+export const openMascotGallery = (id?: string) => invoke<void>("open_mascot_gallery", { id: id ?? null });
+/** The link of "Use in Muelle" on the site, once. */
+export const linkedMascot = () => invoke<string | null>("linked_mascot");
+export const mascotInstructions = (description: string) => invoke<string>("mascot_instructions", { description });
+/** What to tell the AI that gave a drawing with mistakes. */
+export const mascotCorrection = (text: string) => invoke<string | null>("mascot_correction", { text });
 export interface UpdateInfo {
   version: string;
   /** Release page with the notes, if the manifest has one. */

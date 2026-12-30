@@ -33,16 +33,24 @@ impl App {
     }
     pub(in crate::app) fn weather_suspended(&mut self, sleeping: bool) {
         self.weather.sleeping = sleeping;
+        self.sync_dock_session();
         if sleeping {
+            if self.weather.from_bar.is_some() {
+                self.close_weather_popup();
+            }
             self.suspend_weather_view();
-            self.sync_clock();
+            self.arm_weather(None);
+            self.sync_cards();
         }
     }
     pub(in crate::app) fn weather_resumed(&mut self) -> Result<()> {
         // Wake, unlock and system time changes must recover the Dock clock
         // even when the weather card itself is disabled.
         self.clock_resumed();
-        if !self.config.weather {
+        self.focus_tick()?;
+        self.dock_quote_tick()?;
+        if !self.config.shows_weather() {
+            self.sync_cards();
             return Ok(());
         }
         self.close_weather_popup();
@@ -58,7 +66,8 @@ impl App {
         }
         // Reuse the reader once for this actual system event, not each frame.
         self.weather_network()?;
-        if self.config.weather_location_mode == WeatherLocationMode::Auto
+        if self.config.weather
+            && self.config.weather_location_mode == WeatherLocationMode::Auto
             && self.config.weather_coordinates().is_none()
             && !self.weather.location_pending
         {

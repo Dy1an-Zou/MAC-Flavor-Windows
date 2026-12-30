@@ -11,13 +11,57 @@ use windows::Win32::{
 
 pub(super) const STARTUP_TIMER: usize = super::BACKDROP_STARTUP_TIMER;
 #[derive(Default)]
-pub(super) struct StartupRecovery(u8);
+pub(super) struct StartupRecovery {
+    checks: u8,
+    locked_bar: bool,
+}
 impl StartupRecovery {
     fn next_delay(&mut self) -> Option<u32> {
-        let delay = [1_500, 4_000, 10_000].get(usize::from(self.0)).copied()?;
-        self.0 += 1;
+        let delay = [1_500, 4_000, 10_000].get(usize::from(self.checks)).copied()?;
+        self.checks += 1;
         Some(delay)
     }
+
+    pub(super) fn creating_menu_bar(&mut self) {
+        // Capture this at HWND creation, including an Explorer restart. A
+        // normal lock/unlock must not discard an existing bar or its panels.
+        self.locked_bar = muelle_shell::system::host_backdrop_capable()
+            && foreground_locked() == Some(true);
+    }
+
+    fn take_locked_bar(&mut self, locked: impl FnOnce() -> Option<bool>) -> bool {
+        // No foreground window during the desktop handoff is not an unlock.
+        if !self.locked_bar || locked() != Some(false) {
+            return false;
+        }
+        self.locked_bar = false;
+        true
+    }
+}
+
+fn system_lock_app(image: &str, windows: &str) -> bool {
+    image.eq_ignore_ascii_case(&format!(
+        r"{windows}\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"
+    ))
+}
+
+pub(super) fn foreground_locked() -> Option<bool> {
+    use windows::Win32::{
+        System::SystemInformation::GetSystemWindowsDirectoryW,
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    let mut pid = 0;
+    // SAFETY: Read-only foreground query. The foreground can disappear at sign-in.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let image = muelle_shell::tracker::process_image(pid)?;
+    let mut root = [0; 260];
+    // SAFETY: The binding passes the size of the writable slice.
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut root)) } as usize;
+    (n > 0 && n < root.len())
+        .then(|| system_lock_app(&image, &String::from_utf16_lossy(&root[..n])))
 }
 
 pub(super) struct GlassFilm {
@@ -119,6 +163,8 @@ impl App {
             notice.refresh_backdrops(&self.gfx)?;
         }
         self.refresh_dock_status_backdrops()?;
+        self.refresh_dock_quote_backdrops()?;
+        self.refresh_dock_accessories_backdrops()?;
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
@@ -156,10 +202,25 @@ impl App {
         self.refresh_dock_monitor_backdrops()?;
         self.refresh_dock_shelf_backdrops()?;
         self.refresh_dock_status_backdrops()?;
+        self.refresh_dock_quote_backdrops()?;
+        self.refresh_dock_accessories_backdrops()?;
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
         Ok(())
+    }
+
+    /// The bar and popups share a composition target. If Windows bound it to
+    /// the lock screen during logon, even a fresh brush samples black.
+    pub(super) fn recover_locked_menu_bar(&mut self) {
+        if self.menubar.is_some() && self.backdrop_startup.take_locked_bar(foreground_locked) {
+            muelle_shell::log::line("cristal: recreando la barra superior después del bloqueo");
+            self.menubar = None;
+            self.apply_menu_bar_setting();
+            if let Err(error) = self.update_menu_bar_app() {
+                muelle_shell::log::line(&format!("barra superior: {error:#}"));
+            }
+        }
     }
 
     /// Full composition host recovery for the Dock (issue #187).
@@ -179,6 +240,7 @@ impl App {
             self.refresh()?;
             return self.refresh_backdrops();
         }
+        self.recover_locked_menu_bar();
         if !self.owns_visual
             || self.drag.is_some()
             || !self.flights.is_empty()
@@ -242,6 +304,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_system_lock_app_arms_bar_recovery() {
+        let app = r"D:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe";
+        assert!(system_lock_app(app, r"d:\WINDOWS"));
+        assert!(!system_lock_app(app, r"C:\Windows"));
+        assert!(!system_lock_app(r"D:\Windows\Games\LockApp.exe", r"D:\Windows"));
+        assert!(!system_lock_app(r"D:\Tools\LockApp.exe", r"D:\Windows"));
+    }
+
+    #[test]
+    fn bar_recovery_waits_for_desktop_and_runs_only_once_after_the_last_timer() {
+        let mut recovery = StartupRecovery {
+            locked_bar: true,
+            ..Default::default()
+        };
+        while recovery.next_delay().is_some() {
+            assert!(!recovery.take_locked_bar(|| Some(true)));
+        }
+        assert!(!recovery.take_locked_bar(|| None));
+        assert!(recovery.take_locked_bar(|| Some(false)));
+        assert!(!recovery.take_locked_bar(|| panic!("no repeated foreground probe")));
+    }
+
+    #[test]
+    fn an_existing_desktop_bar_survives_regular_unlocks() {
+        let mut recovery = StartupRecovery::default();
+        assert!(!recovery.take_locked_bar(|| panic!("nothing to rebuild")));
+    }
+
     #[test]
     fn timers_sharing_the_main_window_have_distinct_ids() {
         use super::super::*;
@@ -269,6 +361,8 @@ mod tests {
             CLOCK_TIMER,
             weather::TIMER,
             STARTUP_TIMER,
+            MEDIA_GAP_TIMER, MEDIA_PROGRESS_TIMER, USAGE_TIMER, DOCK_MONITOR_TIMER, DOCK_NETWORK_TIMER,
+            DOCK_NOTICE_TIMER, DOCK_SHELF_TIMER, DOCK_ACCESSORIES_TIMER, DOCK_QUOTE_TIMER, FOCUS_TIMER,
         ];
         let unique: std::collections::HashSet<_> = ids.into_iter().collect();
         assert_eq!(

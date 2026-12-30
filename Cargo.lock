@@ -2191,7 +2191,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "mac-flavor-windows"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "mac-flavor-windows-settings"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "base64 0.23.1",
  "muelle-config",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-config"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2347,11 +2347,11 @@ dependencies = [
 
 [[package]]
 name = "muelle-core"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 
 [[package]]
 name = "muelle-search"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "muelle-config",
  "muelle-shell",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-shell"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "muelle-config",
  "serde",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-weather"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 dependencies = [
  "chrono",
  "chrono-tz",

@@ -83,6 +83,26 @@ fn settings_patch_keeps_dock_edits_made_since_opening() -> Result<(), ConfigErro
 }
 
 #[test]
+fn menu_bar_weather_patch_preserves_the_dock_and_unit() -> Result<(), ConfigError> {
+    let path = scratch("menu-bar-weather");
+    let mut config = Config {
+        weather: false,
+        weather_temperature_unit: crate::WeatherTemperatureUnit::Fahrenheit,
+        ..Config::default()
+    };
+    save(&path, &config)?;
+    for enabled in [true, false] {
+        update_preferences(
+            &path,
+            serde_json::Map::from_iter([("menuBarWeather".into(), enabled.into())]),
+        )?;
+        config.menu_bar_weather = enabled;
+        assert_eq!(load(&path)?.as_ref(), Some(&config));
+    }
+    Ok(())
+}
+
+#[test]
 fn accessory_monitoring_is_opt_in_and_its_preference_round_trips() -> Result<(), ConfigError> {
     let path = scratch("accessory-monitoring");
     assert!(!Config::default().accessory_battery);
@@ -382,12 +402,35 @@ fn load_should_read_an_unknown_language_as_auto() {
 }
 
 #[test]
-fn load_should_read_the_shortcuts_folder() {
+fn the_shortcuts_folder_becomes_a_pinned_one_that_opens_as_a_menu() {
     let path = scratch("shortcuts-folder");
     save(&path, &Config::default()).ok();
-    fs::write(&path, r#"{"shortcutsFolder":"D:\\Racc"}"#).ok();
+    fs::write(
+        &path,
+        r#"{"shortcutsFolder":"D:\\Racc","pinnedFolders":[{"path":"D:\\Work","view":"fan"}]}"#,
+    )
+    .ok();
     let config = load(&path).ok().flatten().unwrap_or_default();
-    assert_eq!(config.shortcuts_folder.as_deref(), Some(r"D:\Racc"));
+    let folders: Vec<_> = config
+        .pinned_folders
+        .iter()
+        .map(|folder| (folder.path.as_str(), folder.view))
+        .collect();
+    assert_eq!(config.shortcuts_folder, None);
+    assert_eq!(
+        folders,
+        [
+            (r"D:\Racc", FolderView::List),
+            (r"D:\Work", FolderView::Fan)
+        ]
+    );
+    // Settings adds one more, and choosing one already there changes nothing.
+    for chosen in [r"D:\New", r"d:\work\"] {
+        let patch = serde_json::Map::from_iter([("shortcutsFolder".into(), chosen.into())]);
+        let saved = update_preferences(&path, patch).unwrap_or_default();
+        assert_eq!(saved.pinned_folders.len(), 3, "{chosen}");
+        assert_eq!(saved.shortcuts_folder, None);
+    }
 }
 
 #[test]

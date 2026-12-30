@@ -104,6 +104,9 @@ pub(crate) struct Texture {
     surface: Option<(u32, u32, CompositionDrawingSurface, CompositionSurfaceBrush)>,
     scale: f32,
     layouts: Layouts,
+    // Opt-in per texture. No tracing, counters or layout changes in release builds.
+    #[cfg(test)]
+    pub(crate) test_draw_origin: Option<(u32, f32, f32)>,
 }
 
 impl Texture {
@@ -121,6 +124,17 @@ impl Texture {
         self.scale = scale;
         let paint =
             |dc: &ID2D1DeviceContext| draw(&mut Canvas::new(gfx, dc, scale, &mut self.layouts)?);
+        #[cfg(test)]
+        let paint = |dc: &ID2D1DeviceContext| {
+            if let Some((n, x, y)) = &mut self.test_draw_origin {
+                let mut tx = Matrix3x2::default();
+                // SAFETY: read only the transform of this active BeginDraw.
+                unsafe { dc.GetTransform(&mut tx) };
+                *n += 1;
+                (*x, *y) = (tx.M31, tx.M32);
+            }
+            paint(dc)
+        };
         if let Some((width, height, surface, brush)) = &self.surface
             && (w, h) == (*width, *height)
         {
@@ -239,20 +253,43 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn polygon(&mut self, points: &[(f32, f32)], tone: Tone, stroke: f32) -> Result<()> {
+        self.path(points, tone, stroke, true)
+    }
+
+    /// Open traces end at their final sample, with no join back to the start.
+    pub fn polyline(&mut self, points: &[(f32, f32)], tone: Tone, stroke: f32) -> Result<()> {
+        if stroke <= 0. || points.len() < 2 {
+            return Ok(());
+        }
+        self.path(points, tone, stroke, false)
+    }
+
+    fn path(&mut self, points: &[(f32, f32)], tone: Tone, stroke: f32, closed: bool) -> Result<()> {
         let Some((&(x, y), rest)) = points.split_first() else {
             return Ok(());
         };
         let point = |x, y| windows_numerics::Vector2::new(x * self.scale, y * self.scale);
-        // SAFETY: The figure is closed before use. The geometry and brush
+        // SAFETY: The sink is closed before use. The geometry and brush
         // belong to this device context and never escape the drawing pass.
         unsafe {
             let path = self.dc.GetFactory()?.CreatePathGeometry()?;
             let sink = path.Open()?;
-            sink.BeginFigure(point(x, y), D2D1_FIGURE_BEGIN_FILLED);
+            sink.BeginFigure(
+                point(x, y),
+                if closed {
+                    D2D1_FIGURE_BEGIN_FILLED
+                } else {
+                    D2D1_FIGURE_BEGIN_HOLLOW
+                },
+            );
             for &(x, y) in rest {
                 sink.AddLine(point(x, y));
             }
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
             sink.Close()?;
             self.brush.SetColor(&color(tone));
             if stroke > 0. {

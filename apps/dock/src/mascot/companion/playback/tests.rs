@@ -86,7 +86,7 @@ fn native_xiatiao_both_walks_reach_the_last_frame_before_a_pose_change() -> Resu
     view.playback.stage.SetSize(Vector2::new(1543., 56.))?;
     view.set_motion(true)?;
     let home = face_x(&gfx, &view)?;
-    for spot in [Spot::Away, Spot::Home] {
+    for spot in [Stop::Away, Stop::Home] {
         let origin = view.x;
         view.script = VecDeque::from([Act::Walk(spot), Act::Smile]);
         assert_eq!(view.advance(&gfx)?, Next::Wait(Duration::from_secs(8)));
@@ -135,7 +135,7 @@ fn native_xiatiao_both_walks_reach_the_last_frame_before_a_pose_change() -> Resu
         assert_eq!(view.advance(&gfx)?, Next::Wait(SMILE));
         samples.push(face_x(&gfx, &view)?);
         eprintln!("XIATIAO_END {spot:?} pixels={samples:?}");
-        let sign = if spot == Spot::Home { -1 } else { 1 };
+        let sign = if spot == Stop::Home { -1 } else { 1 };
         assert!(
             samples
                 .windows(2)
@@ -217,9 +217,9 @@ fn native_xiatiao_never_changes_sides_when_a_module_moves() -> Result<()> {
     wait(&view)?;
     assert!(view.reflow_bar(lane(0, 1543))?);
     view.script = VecDeque::from([
-        Act::Walk(Spot::Away),
+        Act::Walk(Stop::Away),
         Act::Smile,
-        Act::Walk(Spot::Home),
+        Act::Walk(Stop::Home),
         Act::Smile,
     ]);
     let far_margin = 1543 - (home + (view.away - view.home).round() as i32);
@@ -292,7 +292,7 @@ fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -
             let art = view.neutral.Brush()?;
             view.set_motion(true)?;
             for act in [
-                Act::Walk(Spot::Away),
+                Act::Walk(Stop::Away),
                 Act::Hop(2),
                 Act::Workout,
                 Act::Rest(Duration::from_secs(3)),
@@ -324,7 +324,7 @@ fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -
                 view.resume()?;
                 let foreground = unsafe { GetForegroundWindow() };
                 assert_ne!(foreground, view.hwnd);
-                assert_ne!(Some(foreground), view.hit);
+                assert_ne!(foreground, view.hit);
                 assert!(!view.is_paused());
                 assert!(unsafe { IsWindowVisible(view.hwnd) }.as_bool());
                 for clock in clocks {
@@ -361,7 +361,7 @@ fn native_resumed_bar_motion_preserves_position_and_clamps_only_when_needed() ->
         let original = place(scale);
         let mut view = Companion::new(&gfx, character, original, scale, Entrance::Quiet, None)?;
         view.set_motion(true)?;
-        view.script = VecDeque::from([Act::Walk(Spot::Away), Act::Workout]);
+        view.script = VecDeque::from([Act::Walk(Stop::Away), Act::Workout]);
         view.advance(&gfx)?;
         let clock = view.path.TryGetAnimationController(h!("Offset"))?;
         view.pause()?;

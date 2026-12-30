@@ -19,6 +19,8 @@ const LOADERS: Record<ResolvedLanguage, () => Promise<Texts>> = {
   ru: () => import("./i18n/ru.json").then(({ default: texts }) => texts),
   ko: () => import("./i18n/ko.json").then(({ default: texts }) => texts),
   fa: () => import("./i18n/fa.json").then(({ default: texts }) => texts),
+  "tr": () => import("./i18n/tr.json").then(({ default: texts }) => texts),
+  "zh-TW": () => import("./i18n/zh-TW.json").then(({ default: texts }) => texts),
 };
 const loaded = new Map<ResolvedLanguage, Texts>([["en", en]]);
 const loading = new Map<ResolvedLanguage, Promise<Texts>>();
@@ -33,6 +35,7 @@ export const LANGUAGE_OPTIONS: readonly {
   { value: "fr", label: "Français" },
   { value: "de", label: "Deutsch" },
   { value: "zh", label: "简体中文" },
+  { value: "zh-TW", label: "繁體中文" },
   { value: "hi", label: "हिन्दी" },
   { value: "ar", label: "العربية" },
   { value: "bn", label: "বাংলা" },
@@ -40,6 +43,7 @@ export const LANGUAGE_OPTIONS: readonly {
   { value: "ru", label: "Русский" },
   { value: "ko", label: "한국어" },
   { value: "fa", label: "فارسی" },
+  { value: "tr", label: "Türkçe" },
 ];
 
 export function resolveLanguage(
@@ -47,7 +51,11 @@ export function resolveLanguage(
   systemLanguage: string,
 ): ResolvedLanguage {
   if (language !== "auto") return Object.hasOwn(LOADERS, language) ? language : "en";
-  const primary = systemLanguage.toLowerCase().split(/[-_]/)[0];
+  const normalized = systemLanguage.toLowerCase().replace("_", "-");
+  if (normalized.startsWith("zh-tw") || normalized.startsWith("zh-hant") || normalized.startsWith("zh-hk") || normalized.startsWith("zh-mo")) {
+    return "zh-TW";
+  }
+  const primary = normalized.split("-")[0];
   return Object.hasOwn(LOADERS, primary) ? primary as ResolvedLanguage : "en";
 }
 

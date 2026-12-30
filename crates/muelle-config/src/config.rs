@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Appearance, ClockFormat, DEFAULT_ICON_TILE_SCALE, DOCK_EDGE_GAP_RANGE, DOCK_WINDOW_GAP_RANGE,
-    DockApps, DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockWidget, GenieSpeed,
-    ICON_SIZE_RANGE, ICON_TILE_SCALE_RANGE, IconPlate, IconTileStyle, IslandPosition, IslandStyle,
-    MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE, MascotCharacter, MenuBarIcon, PinnedFolder,
-    PlayerStyle, SearchConfig, UsageGauge, UsageGrouping, WeatherCity, WeatherLocation,
-    WeatherLocationMode, WeatherStyle, WeatherTemperatureUnit, WindowPreviews,
+    DockApps, DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockWidget, ExplorerIcon,
+    FolderSort, FolderView, GenieSpeed, ICON_SIZE_RANGE, ICON_TILE_SCALE_RANGE, IconPlate,
+    IconTileStyle, IslandPosition, IslandStyle, MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE,
+    MAX_QUOTE_CHARS, MAX_QUOTES, MascotCharacter, MascotDesign, MenuBarIcon, PinnedFolder,
+    PlayerStyle, QuoteChange, SearchConfig, StartIcon, UsageGauge, UsageGrouping, WeatherCity,
+    WeatherLocation, WeatherLocationMode, WeatherStyle, WeatherTemperatureUnit, WindowPreviews,
 };
 
 pub const CURRENT_VERSION: u32 = 1;
@@ -47,6 +48,8 @@ pub enum Language {
     Fr,
     De,
     Zh,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
     Hi,
     Ar,
     Bn,
@@ -54,6 +57,7 @@ pub enum Language {
     Ru,
     Ko,
     Fa,
+    Tr,
     /// Follow the Windows display language. Also what a language added by a
     /// newer version reads as, so the file stays valid for older versions
     /// (serde requires this fallback to be the last variant).
@@ -92,6 +96,10 @@ pub struct Config {
     pub icon_tiles: bool,
     /// What those tiles are made of.
     pub icon_tile_style: IconTileStyle,
+    /// File Explorer's picture on the Dock.
+    pub explorer_icon: ExplorerIcon,
+    /// The Start button's picture on the Dock.
+    pub start_icon: StartIcon,
     /// The color of tinted tiles as `#rrggbb`; empty takes Windows' accent.
     pub icon_tint: String,
     /// Tiles the user chose from an app's menu, by Dock id: `"#rrggbb"`, or
@@ -164,6 +172,8 @@ pub struct Config {
     /// shows unless the window in front reaches under it. Settings offers it
     /// and `menu_bar_auto_hide` as one choice; auto-hide wins if both are on.
     pub menu_bar_smart_hide: bool,
+    /// Show the condition and temperature independently of the Dock's card.
+    pub menu_bar_weather: bool,
     /// Show supported AI providers' plan usage in the menu bar.
     pub ai_usage: bool,
     /// Show what is playing (title, controls) in the menu bar. With this and
@@ -184,9 +194,9 @@ pub struct Config {
     /// Expand the music or AI usage island automatically on pointer hover.
     pub menu_bar_island_hover_expand: bool,
     /// A bell at the right end of the menu bar that opens the Windows
-    /// notification center (issue #55). Off by default, so the bar looks as
-    /// it always did; the clock opens notifications either way unless
-    /// `menu_bar_clock_target` says otherwise.
+    /// notification center and shows an unread indicator dot (issues #55, #322).
+    /// On by default so unread notifications remain visible even while the Dock
+    /// is hidden; can be disabled in Settings for a minimal bar.
     pub menu_bar_notifications: bool,
     /// Menus of the foreground application, next to its name.
     pub menu_bar_global_menus: bool,
@@ -251,6 +261,15 @@ pub struct Config {
     pub menu_bar_clock_format: ClockFormat,
     /// Font size of the clock, in logical pixels.
     pub menu_bar_clock_size: u8,
+    /// One of the user's own phrases beside the status icons (issue #320),
+    /// at the clock's size. Off by default.
+    pub menu_bar_quote: bool,
+    /// The phrases, for the menu bar and the Dock's card (`dock_quote`).
+    pub quotes: Vec<String>,
+    pub quote_change: QuoteChange,
+    /// Which phrase shows: its place in the list, counted on from the hour or
+    /// the day while they change by themselves (see the Dock's `quote`).
+    pub quote_offset: u8,
     /// The notch grows into its popup, as one piece.
     pub menu_bar_island_merged: bool,
     /// The grown notch takes the colour of what is playing, as a solid shape,
@@ -298,9 +317,20 @@ pub struct Config {
     /// copied there, to be dragged into another app later. The same shelf as
     /// the menu bar's (`menu_bar_shelf`). Off by default.
     pub dock_shelf: bool,
+    /// One of the user's own phrases (`quotes`) as a card in the Dock (issue
+    /// #320), apart from the menu bar's. Off by default.
+    pub dock_quote: bool,
+    /// The connected accessories' charge as a card in the Dock (issue #339),
+    /// apart from the menu bar's (`accessory_battery`). Off by default; it
+    /// shows while one tells its charge.
+    pub dock_accessories: bool,
     /// The order of the cards at the Dock's end, as dragged there. See
     /// `Config::dock_widgets`.
     pub dock_widget_order: Vec<DockWidget>,
+    /// The menu bar's tray icons as dragged there, by their Windows id. Text,
+    /// because they are 64-bit numbers that JavaScript would round. Empty:
+    /// Windows' own order. See `Config::tray_order`.
+    pub menu_bar_tray_order: Vec<String>,
     /// Display preference only: provider data and caches always remain Celsius.
     pub weather_temperature_unit: WeatherTemperatureUnit,
     /// A coarse Windows fix obtained by Settings with foreground consent.
@@ -323,11 +353,20 @@ pub struct Config {
     pub bounce_on_unread: bool,
     /// The soft highlight that sweeps across the Dock's glass. On by default.
     pub dock_shimmer: bool,
+    /// The Santa hat and the snow on the Dock. Without them the frost on its
+    /// glass and the cold mist stay. On by default.
+    pub holiday_theme: bool,
+    /// The day, the date and the time on the desktop.
+    pub desktop_date: crate::DesktopDate,
+    pub desktop_date_place: crate::DesktopDatePlace,
     /// The mascot comes out for moments worth it (an AI plan resetting or
     /// running out, the charger, energy saver).
     pub mascot: bool,
     /// MAC-Flavor Windows starts with Xiatiao unless a companion was already chosen.
     pub mascot_character: MascotCharacter,
+    /// The mascot the user made with an AI, kept while another one is chosen.
+    #[serde(deserialize_with = "crate::mascot_design::saved")]
+    pub mascot_design: Option<MascotDesign>,
     /// Keep a lively companion on the visible Dock between events, visiting
     /// the menu bar now and then. On by default; does not prevent automatic
     /// hiding or animate in energy saver.
@@ -347,9 +386,8 @@ pub struct Config {
     /// A theme of its own for the menu bar and its menus and panels (issue
     /// #54). `None`, the default, gives it the dock's `appearance`.
     pub menu_bar_appearance: Option<Appearance>,
-    /// A folder shown at the right of the dock whose contents open as a
-    /// menu, with a submenu for each folder inside, like a Windows 10 taskbar
-    /// toolbar. Only one: the user arranges the folder as they like.
+    /// A folder that Settings adds to `pinned_folders`, or the one chosen
+    /// before both were the same (issue #348): `sanitized` moves it there.
     pub shortcuts_folder: Option<String>,
     /// Folders pinned to the dock's right section that open as macOS-style stacks (issue #176).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -410,6 +448,8 @@ impl Config {
                 DockWidget::Usage => self.dock_usage,
                 DockWidget::Monitor => self.dock_system_monitor,
                 DockWidget::Shelf => self.dock_shelf,
+                DockWidget::Quote => self.dock_quote && !self.quotes.is_empty(),
+                DockWidget::Accessories => self.dock_accessories,
                 DockWidget::Status => self.dock_status,
                 DockWidget::Unknown => false,
             };
@@ -417,6 +457,18 @@ impl Config {
         });
         order
     }
+
+    /// Both displays use the same forecast, city and unit.
+    #[must_use]
+    pub fn shows_weather(&self) -> bool {
+        self.weather || self.shows_bar_weather()
+    }
+
+    #[must_use]
+    pub fn shows_bar_weather(&self) -> bool {
+        self.menu_bar && self.menu_bar_weather
+    }
+
     pub fn display_weather_city(&self) -> Option<&WeatherCity> {
         match self.weather_location_mode {
             WeatherLocationMode::City => self.weather_city.as_ref(),
@@ -459,9 +511,22 @@ impl Config {
         self.auto_hide || self.smart_hide
     }
 
+    /// `menu_bar_tray_order` as numbers, without what is not one or is repeated.
+    pub fn tray_order(&self) -> Vec<u64> {
+        let mut order = Vec::new();
+        for id in self.menu_bar_tray_order.iter().flat_map(|id| id.parse()) {
+            if !order.contains(&id) {
+                order.push(id);
+            }
+        }
+        order
+    }
+
     /// Brings out-of-range values (a hand-edited file) back into range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        let order = self.tray_order();
+        self.menu_bar_tray_order = order.iter().map(u64::to_string).collect();
         self.icon_size = self.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1);
         self.icon_tile_scale = self
             .icon_tile_scale
@@ -508,25 +573,30 @@ impl Config {
             .map(|(id, value)| (id, value.to_ascii_lowercase()))
             .take(MAX_ICON_TILE_COLORS)
             .collect();
-        self.shortcuts_folder = self
-            .shortcuts_folder
-            .map(|folder| folder.trim().to_owned())
-            .filter(|folder| !folder.is_empty());
+        // First, where it was, and as the menu it opened.
+        if let Some(path) = self.shortcuts_folder.take()
+            && self
+                .pinned_folders
+                .iter()
+                .all(|folder| folder_key(&folder.path) != folder_key(&path))
+        {
+            let folder = PinnedFolder {
+                path,
+                view: FolderView::List,
+                sort: FolderSort::Name,
+            };
+            self.pinned_folders.insert(0, folder);
+        }
         let mut seen_folders = std::collections::HashSet::new();
         self.pinned_folders = self
             .pinned_folders
             .into_iter()
             .filter_map(|mut folder| {
-                let trimmed = folder.path.trim().trim_end_matches(['\\', '/']);
-                let normalized = if trimmed.len() == 2 && trimmed.ends_with(':') {
-                    format!("{trimmed}\\")
-                } else {
-                    trimmed.to_owned()
-                };
+                let normalized = folder_path(&folder.path);
                 if normalized.is_empty() || normalized.chars().any(char::is_control) {
                     return None;
                 }
-                if !seen_folders.insert(normalized.to_lowercase()) {
+                if !seen_folders.insert(folder_key(&normalized)) {
                     return None;
                 }
                 folder.path = normalized;
@@ -539,6 +609,17 @@ impl Config {
             .menu_bar_clock_target
             .map(|target| target.trim().to_owned())
             .filter(|target| !target.is_empty());
+        self.quotes = self
+            .quotes
+            .iter()
+            .map(|quote| {
+                let line = quote.replace(char::is_control, " ");
+                let kept: String = line.trim().chars().take(MAX_QUOTE_CHARS).collect();
+                kept.trim_end().to_owned()
+            })
+            .filter(|quote| !quote.is_empty())
+            .take(MAX_QUOTES)
+            .collect();
         self.menu_bar_music_folder = self
             .menu_bar_music_folder
             .map(|folder| folder.trim().to_owned())
@@ -548,6 +629,8 @@ impl Config {
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
         self.search = self.search.sanitized();
+        self.desktop_date = self.desktop_date.sanitized();
+        self.desktop_date_place = self.desktop_date_place.sanitized();
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
         self.weather_auto_city = self.weather_auto_city.filter(|city| {
@@ -602,6 +685,36 @@ impl Config {
     }
 }
 
+/// Whether `path` follows the rules of Unix: `/` is a folder, only `/` parts
+/// names, and upper and lower case differ. Never on Windows.
+fn is_unix_path(path: &str) -> bool {
+    cfg!(unix) && path.starts_with('/')
+}
+
+/// `path` without what is too much at its ends; empty if nothing is left.
+fn folder_path(path: &str) -> String {
+    if is_unix_path(path) {
+        let trimmed = path.trim_end_matches('/');
+        return if trimmed.is_empty() { "/" } else { trimmed }.to_owned();
+    }
+    let trimmed = path.trim().trim_end_matches(['\\', '/']);
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}\\")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// The same for two paths of one folder.
+fn folder_key(path: &str) -> String {
+    let path = folder_path(path);
+    if is_unix_path(&path) {
+        path
+    } else {
+        path.to_lowercase()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -615,6 +728,8 @@ impl Default for Config {
             icon_size: 48,
             icon_tiles: false,
             icon_tile_style: IconTileStyle::Light,
+            explorer_icon: ExplorerIcon::Native,
+            start_icon: StartIcon::Logo,
             icon_tint: String::new(),
             icon_tile_colors: std::collections::BTreeMap::new(),
             icon_tile_scale: DEFAULT_ICON_TILE_SCALE,
@@ -646,6 +761,7 @@ impl Default for Config {
             menu_bar_tray: TrayLayout::default(),
             menu_bar_layout: crate::MenuBarLayout::default(),
             menu_bar_smart_hide: false,
+            menu_bar_weather: false,
             ai_usage: true,
             menu_bar_music: true,
             menu_bar_music_visualizer: true,
@@ -677,10 +793,14 @@ impl Default for Config {
             menu_bar_icon_spacing: 16,
             menu_bar_clock_format: ClockFormat::Full,
             menu_bar_clock_size: 13,
+            menu_bar_quote: false,
+            quotes: Vec::new(),
+            quote_change: QuoteChange::Never,
+            quote_offset: 0,
             menu_bar_island_merged: false,
             menu_bar_island_cover_tint: false,
             menu_bar_island_dark_popups: true,
-            menu_bar_island_ai_notices: false,
+            menu_bar_island_ai_notices: true,
             menu_bar_shelf: false,
             menu_bar_clock_target: None,
             menu_bar_circle: true,
@@ -697,8 +817,11 @@ impl Default for Config {
             dock_usage: false,
             dock_system_monitor: false,
             dock_shelf: false,
+            dock_quote: false,
+            dock_accessories: false,
             dock_status: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
+            menu_bar_tray_order: Vec::new(),
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
             weather_location: None,
             weather_auto_city: None,
@@ -710,8 +833,12 @@ impl Default for Config {
             bounce_on_open: true,
             bounce_on_unread: false,
             dock_shimmer: true,
+            holiday_theme: false,
+            desktop_date: crate::DesktopDate::default(),
+            desktop_date_place: crate::DesktopDatePlace::default(),
             mascot: true,
             mascot_character: MascotCharacter::Xiatiao,
+            mascot_design: None,
             mascot_always_visible: true,
             mascot_break_reminder: false,
             // Checking for and installing updates is opt-in for new profiles.
@@ -730,3 +857,32 @@ impl Default for Config {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn flavor_upgrade_keeps_existing_preferences() -> Result<(), Box<dyn std::error::Error>> {
+    // Exercise an existing profile on every run without reading a live account.
+    let original = serde_json::json!({
+        "menuBar": true,
+        "weather": false,
+        "dockClock": true,
+        "dockMusic": true,
+        "aiUsage": false,
+        "dockWidgetOrder": ["media", "weather", "clock"],
+        "macShortcuts": false,
+        "checkUpdates": false,
+        "autoUpdate": false
+    });
+    let settings: Config = serde_json::from_value(original.clone())?;
+    let saved = serde_json::to_value(settings.sanitized())?;
+    let mut changed = vec![];
+    for (key, value) in original.as_object().ok_or("expected settings object")? {
+        if saved.get(key) != Some(value) {
+            changed.push(key.as_str());
+        }
+    }
+    assert!(changed.is_empty(), "changed settings keys: {changed:?}");
+    let reloaded: Config = serde_json::from_value(saved.clone())?;
+    assert!(saved == serde_json::to_value(reloaded.sanitized())?);
+    Ok(())
+}

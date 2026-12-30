@@ -33,6 +33,10 @@ fn read(hwnd: isize) -> Option<State> {
     }
 }
 
+pub fn is_topmost(hwnd: isize) -> bool {
+    read(hwnd).is_some_and(|state| state.topmost)
+}
+
 impl WindowTracker {
     /// Remember only tracked apps that were ordinary before minimizing.
     pub fn note_minimize(&mut self, hwnd: isize) {

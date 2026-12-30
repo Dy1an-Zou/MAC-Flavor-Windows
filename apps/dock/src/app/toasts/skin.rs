@@ -1,13 +1,13 @@
-//! A nonactivating preview aligned to the measured Windows action targets.
-//! The native HWND takes over on approach. Never pass a fast tap through
-//! to the unrelated desktop underneath.
-use super::{HWND, visible::Card};
+//! A nonactivating banner. Hover never hands the surface back to Windows.
+//! Keep even the transparent shadow from passing clicks to the desktop.
+use super::{Action, HWND, visible::Card};
 use crate::{
     gfx::{Gfx, Ink, LabelBrush},
     menubar::paint::{add_rounded_box, add_visual, rgba},
 };
 use anyhow::Result;
 use muelle_shell::icons::IconImage;
+use std::{cell::RefCell, collections::BTreeMap};
 use windows::{
     Foundation::TimeSpan,
     UI::{
@@ -17,7 +17,10 @@ use windows::{
     Win32::{
         Foundation::{LPARAM, LRESULT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
+            WindowsAndMessaging::*,
+        },
     },
     core::{Interface, h, w},
 };
@@ -25,6 +28,73 @@ use windows_numerics::{Vector2, Vector3};
 
 const INSET: f32 = 5.;
 const PAD: f32 = 14.;
+const RADIUS: f32 = 21.;
+const BUTTON: f32 = 40.;
+const HEADER: f32 = 43.;
+
+// Only the creating UI thread dispatches these messages. No pointers into
+// the movable Overlay and no borrowed notification text in the window proc.
+thread_local! {
+    static INPUTS: RefCell<BTreeMap<isize, Input>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+struct Input {
+    width: i32,
+    height: i32,
+    scale: f32,
+    pressed: Option<(Action, bool)>,
+    pending: Option<Action>,
+}
+
+impl Input {
+    fn hit(&self, x: i32, y: i32) -> Option<Action> {
+        let px = |v: f32| (v * self.scale).round() as i32;
+        let (pad, d, radius) = (px(PAD), px(INSET), px(RADIUS));
+        let (w, h) = (self.width - 2 * pad, self.height - 2 * pad);
+        let (x, y) = (x - pad, y - pad);
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return None;
+        }
+        let dx = (radius - x.min(w - 1 - x)).max(0);
+        let dy = (radius - y.min(h - 1 - y)).max(0);
+        if dx * dx + dy * dy > radius * radius {
+            return None;
+        }
+        if y < d + px(HEADER) && x >= w - d - px(2. * BUTTON) {
+            return Some(if x >= w - d - px(BUTTON) {
+                Action::Dismiss
+            } else {
+                Action::Options
+            });
+        }
+        Some(Action::Open)
+    }
+
+    fn event(&mut self, msg: u32, x: i32, y: i32) {
+        if self.pending.is_some() {
+            return;
+        }
+        match msg {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                self.pressed = self.hit(x, y).map(|a| (a, msg == WM_RBUTTONDOWN));
+            }
+            WM_MOUSEMOVE => {
+                if self.pressed.is_some_and(|(a, _)| self.hit(x, y) != Some(a)) {
+                    self.pressed = None;
+                }
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                if let Some((action, right)) = self.pressed.take()
+                    && right == (msg == WM_RBUTTONUP)
+                    && self.hit(x, y) == Some(action)
+                {
+                    self.pending = Some(if right { Action::Native } else { action });
+                }
+            }
+            _ => self.pressed = None,
+        }
+    }
+}
 
 pub(super) struct Overlay {
     pub(super) hwnd: HWND,
@@ -41,27 +111,53 @@ impl Drop for Overlay {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let key = hwnd.0 as isize;
     match msg {
-        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT as isize),
-        WM_MOUSEMOVE | WM_POINTERENTER | WM_LBUTTONDOWN => {
-            // A quick pointer jump can beat the approach timer. Wake the UI
-            // thread and yield to the real notification, never replay clicks.
-            let input = crate::app::lifecycle::main_window();
-            if !input.is_invalid() {
-                // SAFETY: Post only our existing, idempotent banner timer.
-                unsafe {
-                    let _ = PostMessageW(Some(input), WM_TIMER, WPARAM(super::TIMER), LPARAM(0));
+        WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_NCDESTROY => {
+            INPUTS.with_borrow_mut(|inputs| inputs.remove(&key));
+        }
+        WM_MOUSEMOVE
+        | WM_LBUTTONDOWN
+        | WM_LBUTTONUP
+        | WM_RBUTTONDOWN
+        | WM_RBUTTONUP
+        | crate::app::WM_MOUSELEAVE
+        | WM_CANCELMODE
+        | WM_CAPTURECHANGED
+        | WM_KILLFOCUS => {
+            if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: Track this press only. A drag off the window must
+                // cancel even when the pointer comes back before button-up.
+                if unsafe { TrackMouseEvent(&mut track) }.is_err() {
+                    return LRESULT(0);
                 }
             }
-            LRESULT(0)
+            INPUTS.with_borrow_mut(|inputs| {
+                if let Some(input) = inputs.get_mut(&key) {
+                    input.event(msg, l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
+                }
+            });
+            return LRESULT(0);
         }
-        // SAFETY: All messages retain their original window parameters.
-        _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
+        _ => (),
     }
+    // SAFETY: Keep default handling of WM_POINTER* so Windows promotes a
+    // primary touch tap to a single mouse gesture.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
 impl Overlay {
+    pub(super) fn take_action(&self) -> Option<Action> {
+        INPUTS.with_borrow_mut(|inputs| inputs.get_mut(&(self.hwnd.0 as isize))?.pending.take())
+    }
     pub(super) fn alive(&self) -> bool {
         super::visible_rect(self.hwnd, std::process::id()).is_some()
     }
@@ -82,7 +178,7 @@ impl Overlay {
         let width = card.rect.right - card.rect.left + margin * 2;
         let height = card.rect.bottom - card.rect.top + margin * 2;
         // SAFETY: Own popup only. No redirection, no activation, no focus, no
-        // input target, no owner transfer and no changes to the source's chrome.
+        // owner transfer or changes to the source's chrome.
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = w!("MacFlavor.Banner.Surface");
@@ -132,6 +228,18 @@ impl Overlay {
             target.SetRoot(&root)?;
             visual.target = Some(target);
             visual.commit = Some(gfx.compositor.RequestCommitAsync()?);
+            INPUTS.with_borrow_mut(|inputs| {
+                inputs.insert(
+                    hwnd.0 as isize,
+                    Input {
+                        width,
+                        height,
+                        scale: s,
+                        pressed: None,
+                        pending: None,
+                    },
+                );
+            });
             SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
@@ -163,7 +271,7 @@ pub(super) fn art(
     let d = px(INSET);
     let w = (card.rect.right - card.rect.left) as f32 + 2. * d;
     let height = (card.rect.bottom - card.rect.top) as f32 + 2. * d;
-    let rad = px(21.);
+    let rad = px(RADIUS);
     let root = c.CreateContainerVisual()?;
     root.SetSize(Vector2::new(w + 2. * pad, height + 2. * pad))?;
     let surface = c.CreateContainerVisual()?;
@@ -357,12 +465,12 @@ pub(super) fn art(
         )?;
         line(&body, left, y)?;
     }
-    for (offset, txt, fs) in [(60., "•••", 9.0), (20., "×", 18.0)] {
+    for (offset, txt, fs) in [(1.5 * BUTTON, "•••", 9.0), (0.5 * BUTTON, "×", 18.0)] {
         let mark = gfx.text_brush_sized(txt, s, fs, false, meta)?;
         line(
             &mark,
             w - d - px(offset) - mark.width * 0.5,
-            d + px(21.5) - mark.height * 0.5,
+            d + px(HEADER * 0.5) - mark.height * 0.5,
         )?;
     }
     // Insert the glyphs last, above the rounded tile and its sheen.
@@ -379,4 +487,81 @@ pub(super) fn art(
         surface.StartAnimation(h!("Offset"), &enter)?;
     }
     Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn banner(scale: f32) -> Input {
+        let px = |v: f32| (v * scale).round() as i32;
+        let margin = px(14.) + px(5.);
+        Input {
+            width: px(360.) + 2 * margin,
+            height: px(104.) + 2 * margin,
+            scale,
+            pressed: None,
+            pending: None,
+        }
+    }
+
+    #[test]
+    fn targets_follow_the_painted_card_and_ignore_its_shadow() {
+        for s in [1., 1.25, 1.5, 1.75, 2.] {
+            let b = banner(s);
+            let px = |v: f32| (v * s).round() as i32;
+            let left = px(14.) + px(5.);
+            let y = left + px(21.5);
+            let right = b.width - left;
+            assert_eq!(b.hit(left + px(30.), y), Some(Action::Open));
+            assert_eq!(b.hit(right - px(60.), y), Some(Action::Options));
+            assert_eq!(b.hit(right - px(20.), y), Some(Action::Dismiss));
+            assert_eq!(b.hit(right - px(20.), left + px(55.)), Some(Action::Open));
+            assert_eq!(b.hit(px(14.), px(14.)), None);
+            assert_eq!(b.hit(b.width - 1, y), None);
+            assert_eq!(b.hit(-1, y), None);
+        }
+    }
+
+    #[test]
+    fn only_a_complete_click_on_the_same_target_produces_an_action() {
+        let mut b = banner(1.);
+        let mut other = banner(1.);
+        for x in [80, 319, 359, 398] {
+            b.event(WM_MOUSEMOVE, x, 40);
+            b.event(WM_LBUTTONUP, x, 40);
+            assert_eq!(b.pending, None);
+        }
+        for (msg, x) in [
+            (WM_MOUSEMOVE, 80),
+            (WM_MOUSEMOVE, 1),
+            (WM_CANCELMODE, 359),
+            (WM_CAPTURECHANGED, 359),
+            (crate::app::WM_MOUSELEAVE, 359),
+        ] {
+            b.event(WM_LBUTTONDOWN, 359, 40);
+            b.event(msg, x, 40);
+            b.event(WM_LBUTTONUP, 359, 40);
+            assert_eq!(b.pending, None);
+        }
+        b.event(WM_LBUTTONDOWN, 359, 40);
+        other.event(WM_LBUTTONUP, 359, 40);
+        assert_eq!(other.pending, None);
+        b.event(WM_LBUTTONUP, 319, 40);
+        assert_eq!(b.pending, None);
+        for (x, action) in [
+            (80, Action::Open),
+            (319, Action::Options),
+            (359, Action::Dismiss),
+        ] {
+            b.event(WM_LBUTTONDOWN, x, 40);
+            assert_eq!(b.pending, None);
+            b.event(WM_MOUSEMOVE, x + 1, 41);
+            b.event(WM_LBUTTONUP, x + 1, 41);
+            assert_eq!(b.pending.take(), Some(action));
+        }
+        b.event(WM_RBUTTONDOWN, 359, 40);
+        b.event(WM_RBUTTONUP, 359, 40);
+        assert_eq!(b.pending, Some(Action::Native));
+    }
 }

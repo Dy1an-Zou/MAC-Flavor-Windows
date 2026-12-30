@@ -25,7 +25,7 @@ for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   });
   compiled.set(filename, runInThisContext(`(function(require,module,exports){${code}\n})`, { filename }));
 }
-const texts = Object.fromEntries(["en", "es", "fr", "de", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa"].map((language) => [
+const texts = Object.fromEntries(["en", "es", "fr", "de", "zh", "zh-TW", "hi", "ar", "bn", "pt", "ru", "ko", "fa", "tr"].map((language) => [
   language, JSON.parse(readFileSync(path.join(source, "i18n", `${language}.json`), "utf8")),
 ]));
 // The synchronous render harness exercises every locale. Warm the real
@@ -71,6 +71,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
   const loaded = { ...base, ...config };
   const gallery = section === "gallery";
   const weather = section === "weather";
+  const making = section === "mascotMaker";
   const weatherCalls = [];
   const wallpaperCalls = [], wallpaperPreviews = [], slideshowCalls = [], clockPicks = [], mascotPreviews = [], iconPicks = [];
   const browser = {
@@ -84,7 +85,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
     ...React,
     useState(initial) {
       const index = stateIndex++;
-      if (!(index in states)) states[index] = !gallery && !weather && index === 0 ? { ...loaded } : !gallery && !weather && initial === "dock" ? section : initial;
+      if (!(index in states)) states[index] = !gallery && !weather && !making && index === 0 ? { ...loaded } : !gallery && !weather && !making && initial === "dock" ? section : initial;
       return [states[index], (value) => { states[index] = typeof value === "function" ? value(states[index]) : value; }];
     },
     useRef(initial) { const index = refIndex++; return refs[index] ??= { current: initial }; },
@@ -125,6 +126,13 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
           case "wallpaper_preview": return galleryNative.preview?.() ?? null;
           case "initial_section": return galleryNative.section ?? null;
           case "menu_icon_preview": return null;
+          case "date_fonts": return { display: "data:font/woff2;base64,AA", text: "data:font/woff2;base64,AA", own: null };
+          case "desktop_date_preview": return { words: { day: "SATURDAY", date: "14 NOVEMBER, 2026.", time: "- 12:53 PM -" }, color: "#ffffff", light: true };
+          case "linked_mascot": { const link = galleryNative.mascotLink ?? null; galleryNative.mascotLink = null; return link; }
+          case "read_mascot": return { design: args.text.startsWith("muelle:") ? { name: "Linked" } : JSON.parse(args.text), art: { src: "data:,", width: 26, height: 19 } };
+          case "mascot_makers": return [];
+          case "published_mascot": return null;
+          case "publish_mascot": return galleryNative.publish(args.design);
           case "pick_menu_icon": iconPicks.push({ ...args }); if (galleryNative.iconProblem) throw galleryNative.iconProblem; return galleryNative.icon ?? null;
           case "wallpaper_selection": return typeof galleryNative.selection === "function" ? galleryNative.selection() : galleryNative.selection ?? null;
           case "apply_wallpaper": wallpaperCalls.push({ ...args }); return galleryNative.apply?.(args.id);
@@ -152,7 +160,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
     const module = { exports: {} };
     modules.set(filename, module);
     compiled.get(filename)((id) => {
-      if (id === "react" && (filename === path.join(source, "App.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || section === "searchSection" && filename === path.join(source, "SearchSection.tsx"))) return hooks;
+      if (id === "react" && (filename === path.join(source, "App.tsx") || making && filename === path.join(source, "MascotMaker.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || section === "searchSection" && filename === path.join(source, "SearchSection.tsx"))) return hooks;
       if (id in mocks) return mocks[id];
       if (!id.startsWith(".")) return require(id);
       const resolved = path.resolve(path.dirname(filename), id);
@@ -164,10 +172,12 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
   const { WallpaperGallery } = load(path.join(source, "WallpaperGallery.tsx"));
   const { WeatherSettings } = load(path.join(source, "WeatherSettings.tsx"));
   const { SearchSection } = load(path.join(source, "SearchSection.tsx"));
+  const { MascotMaker } = load(path.join(source, "MascotMaker.tsx"));
   function render() {
     stateIndex = refIndex = 0; effects.length = 0;
     return gallery ? WallpaperGallery({ texts: texts[loaded.language], onApplied: (preview) => wallpaperPreviews.push(preview) })
       : weather ? WeatherSettings({ config: loaded, texts: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } })
+      : making ? MascotMaker({ t: texts[loaded.language], saved: loaded.mascotDesign, link: null, enabled: false, onUse: () => { } })
       : section === "searchSection" ? SearchSection({
           t: texts[loaded.language],
           search: loaded.search, macShortcuts: loaded.macShortcuts,
@@ -526,9 +536,9 @@ test("retired Windows status-item overrides expose no controls and create no sav
       const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
       assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow, texts[language].globalAppMenus,
       texts[language].menuBarMusic, texts[language].aiUsage,
-      texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
+      texts[language].accessoryBattery, texts[language].menuBarSystemMonitor, texts[language].weatherShow,
       texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
-      texts[language].menuBarDimInactive,
+      texts[language].weatherShow, texts[language].menuBarDimInactive,
       texts[language].menuBarLocalMusic,
       texts[language].menuBarCircle, texts[language].menuBarCircleMenu,
       texts[language].menuBarCircleExtraActions]);
@@ -791,7 +801,7 @@ test("the player design and the merged island show only where they apply, and ea
     assert.deepEqual(control(t.menuBarPlayerStyle).props.options.map((option) => option.value), ["classic", "card"]);
     assert.equal(control(t.menuBarIslandMerged).props.checked, false);
     assert.equal(control(t.menuBarIslandDarkPopups).props.checked, true);
-    assert.equal(control(t.menuBarIslandAiNotices).props.checked, false);
+    assert.equal(control(t.menuBarIslandAiNotices).props.checked, true);
     assert.equal(control(t.menuBarShelf).props.checked, false);
     for (const [label, value, patch] of [
       [t.menuBarPlayerStyle, "card", { menuBarPlayerStyle: "card" }],
@@ -860,7 +870,7 @@ test("the menu bar icon starts as Windows and a refused picture says why without
   } finally { unmount(); }
 });
 
-test("the notifications button is opt-in and the clock target can be chosen and reset", async () => {
+test("the notifications button is on by default and the clock target can be chosen and reset", async () => {
   const picked = "C:\\Apps\\Calendar.lnk";
   const native = { clockTarget: picked };
   const view = fixture("menubar", { menuBarNotifications: undefined, menuBarClockTarget: undefined }, async () => { }, native);
@@ -869,14 +879,14 @@ test("the notifications button is opt-in and the clock target can be chosen and 
   const markup = () => renderToStaticMarkup(view.body());
   const unmount = await view.mount();
   try {
-    assert.equal(bell(), false);
+    assert.equal(bell(), true);
     assert.match(markup(), new RegExp(texts.en.clockTargetDefault));
     assert.doesNotMatch(markup(), new RegExp(texts.en.clockTargetReset));
-    view.change(texts.en.menuBarNotifications, true);
+    view.change(texts.en.menuBarNotifications, false);
     view.fire(32);
     await settle();
-    assert.equal(bell(), true);
-    assert.deepEqual(view.calls, [{ menuBarNotifications: true }]);
+    assert.equal(bell(), false);
+    assert.deepEqual(view.calls, [{ menuBarNotifications: false }]);
 
     view.button(texts.en.clockTargetChoose);
     await settle();
@@ -1000,7 +1010,7 @@ test("Santa is the default mascot, all saved choices stay available, and the pic
   try {
     assert.equal(picker(view).props.columns, 4);
     assert.equal(picker(view).props.value, "santa");
-    assert.deepEqual(picker(view).props.options.map((option) => option.value), ["santa", "crab", "cat", "xiatiao", "fox", "capybara", "mochi", "girl"]);
+    assert.deepEqual(picker(view).props.options.map((option) => option.value), ["santa", "crab", "cat", "xiatiao", "fox", "capybara", "mochi", "girl", "custom"]);
     // The break reminder is off unless chosen.
     const reminder = [...elements(view.body())].find((node) =>
       node.props.label === texts.en.mascotBreak && "checked" in node.props);
@@ -1054,6 +1064,46 @@ test("status order, hidden items, combined accessories and the control grid are 
   for (const label of ["菜单栏布局", "控制中心", "恢复默认布局", "应用托盘图标"]) assert.ok(html.includes(label));
 });
 
+test("the user's own mascot is made before it is chosen, and stays saved when another one is", async () => {
+  const view = fixture("dock", { mascot: true, mascotCharacter: "cat" });
+  const unmount = await view.mount();
+  const picker = () => [...elements(view.body())].find((node) => node.props.label === texts.en.mascotCharacter && "onReselect" in node.props);
+  const maker = () => [...elements(view.body())].find((node) => "onUse" in node.props);
+  try {
+    assert.equal(maker(), undefined);
+    picker().props.onChange("custom");
+    assert.ok(maker(), "choosing it opens where it is made");
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [], "there is nothing to use yet");
+    const design = { name: "Pingu" };
+    maker().props.onUse({ design, art: {} });
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ mascotDesign: design, mascotCharacter: "custom" }]);
+    assert.deepEqual(view.mascotPreviews, [true]);
+    assert.equal(picker().props.options.at(-1).label, "Pingu");
+    picker().props.onChange("fox");
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls.at(-1), { mascotCharacter: "fox" });
+    assert.equal(maker(), undefined);
+  } finally { unmount(); }
+});
+
+test("a mascot chosen on the site is shown before it is used, also with the mascot off", async () => {
+  const link = "muelle://mascot/0b9c1f7e-5a43-4d1c-9f0e-2a6b7c8d9e0f";
+  const view = fixture("system", { mascot: false, mascotCharacter: "cat" }, undefined, { mascotLink: link });
+  const unmount = await view.mount();
+  const maker = () => [...elements(view.body())].find((node) => "onUse" in node.props);
+  try {
+    await settle();
+    assert.equal(maker()?.props.link, link);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [], "following a link changes nothing by itself");
+    maker().props.onUse({ design: { name: "Linked" }, art: {} });
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ mascot: true, mascotDesign: { name: "Linked" }, mascotCharacter: "custom" }]);
+  } finally { unmount(); }
+});
+
 test("mascot selections and reselects request one preview of the latest choice only", async () => {
   const view = fixture("dock", { mascot: true, mascotCharacter: "crab" });
   const unmount = await view.mount();
@@ -1104,6 +1154,25 @@ test("menu bar visibility is one choice of three, like the dock's", async () => 
     view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ menuBarAutoHide: true, menuBarSmartHide: false }]);
+  } finally { unmount(); }
+});
+
+test("the menu bar's weather saves its own choice, and keeps the place when the Dock's card goes", async () => {
+  const bar = fixture("menubar", { weather: false });
+  const close = await bar.mount();
+  try {
+    bar.change(texts.en.weatherShow, true);
+    bar.fire(32);
+    await settle();
+    assert.deepEqual(bar.calls, [{ menuBarWeather: true }]);
+  } finally { close(); }
+  const view = fixture("weather", { menuBar: true, menuBarWeather: true, weather: true, weatherLocationMode: "city" });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.weatherShow, false);
+    assert.deepEqual(view.calls, [{ weather: false }]);
+    const location = [...elements(view.body())].find((node) => node.props.label === texts.en.weatherLocation && "open" in node.props);
+    assert.equal(location.props.open, true);
   } finally { unmount(); }
 });
 
@@ -1283,6 +1352,41 @@ test("dock shimmer can be disabled without changing other dock choices", async (
   } finally { unmount(); }
 });
 
+test("the holiday theme is opt-in and can be turned on without changing other dock choices", async () => {
+  const view = fixture("dock");
+  const unmount = await view.mount();
+  try {
+    const theme = [...elements(view.body())].find((node) =>
+      node.props.label === texts.en.holidayTheme && "checked" in node.props);
+    assert.equal(theme.props.checked, false);
+    view.change(texts.en.holidayTheme, true);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls, [{ holidayTheme: true }]);
+  } finally { unmount(); }
+});
+
+test("the date on the desktop is off by default, and its choices are saved apart from its place", async () => {
+  const view = fixture("desktop");
+  const unmount = await view.mount();
+  try {
+    const { DesktopDateSettings } = view.module("DesktopDateSettings.tsx");
+    const { DESKTOP_DATE } = view.module("config.ts");
+    globalThis.window.screen = { width: 1920, height: 1080 };
+    const shown = () => [...elements(view.body())].find((node) => node.type === DesktopDateSettings);
+    const html = () => renderToStaticMarkup(React.createElement(DesktopDateSettings, shown().props));
+    assert.ok(html().includes(texts.en.dateShow) && !html().includes(texts.en.dateSize));
+
+    const desktopDate = { ...DESKTOP_DATE, enabled: true, size: 180 };
+    shown().props.onChange({ desktopDate });
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls, [{ desktopDate }]);
+    const on = html();
+    for (const key of ["dateSize", "dateSpacing", "dateShadow", "dateLocked", "dateColorWallpaper"]) assert.ok(on.includes(texts.en[key]), key);
+  } finally { unmount(); }
+});
+
 test("dock choices save only the selected preferences and preserve icon size", async () => {
   const view = fixture("dock", { autoHide: true, iconSize: 64 });
   const unmount = await view.mount();
@@ -1300,6 +1404,13 @@ test("dock choices save only the selected preferences and preserve icon size", a
       dockDensity: "compact", dockAutoHideSpeed: "fast"
     }]);
     const controls = [...elements(view.body())];
+    const startChoice = controls.find((node) =>
+      node.props.label === texts.en.startIcon && "options" in node.props);
+    assert.equal(startChoice.props.value, "logo");
+    const logoOption = startChoice.props.options.find((option) => option.value === "logo");
+    const previewTree = logoOption.preview.type(logoOption.preview.props);
+    assert.deepEqual([...elements(previewTree)].map((node) => node.props.item).filter(Boolean), ["start-logo"],
+      "the preview shows only the icon being chosen");
     for (const label of [texts.en.showStart, texts.en.pinExplorer, texts.en.showTrash, texts.en.showDownloads]) {
       assert.equal(controls.find((node) => node.props.label === label && "checked" in node.props).props.checked, false);
     }
@@ -1590,6 +1701,69 @@ test("weather navigation reaches its controls in new and already open Settings w
       assert.deepEqual(view.calls, []);
     } finally { unmount(); }
   }
+});
+
+test("menu bar weather saves independently and links to the shared location and unit", async () => {
+  const view = fixture("menubar", { weather: false });
+  const unmount = await view.mount();
+  try {
+    const toggle = () => [...elements(view.body())].find((node) =>
+      node.props.label === texts.en.weatherShow && "checked" in node.props);
+    assert.equal(toggle().props.checked, false);
+    view.change(texts.en.weatherShow, true);
+    view.fire(32);
+    await settle();
+    assert.equal(toggle().props.checked, true);
+    view.button(`${texts.en.weatherLocation} · ${texts.en.weatherTemperatureUnit}…`);
+    assert.ok(renderToStaticMarkup(view.body()).includes('id="weather-settings"'));
+    assert.deepEqual(view.calls, [{ menuBarWeather: true }]);
+    assert.deepEqual(view.weatherCalls, []);
+  } finally { unmount(); }
+});
+
+test("hiding just the Dock card keeps city search and units, but hides card styles", async () => {
+  const city = { label: "Lima, Perú", latitudeE2: -1205, longitudeE2: -7704 };
+  const view = fixture("weather", {
+    menuBarWeather: true, weather: true, weatherLocationMode: "city",
+  }, undefined, { searchCities: async () => [city] });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.weatherShow, false);
+    const open = (label) => [...elements(view.body())].find((node) =>
+      node.props.label === label && "open" in node.props).props.open;
+    assert.equal(open(texts.en.weatherLocation), true);
+    assert.equal(open(texts.en.weatherTemperatureUnit), true);
+    assert.equal(open(texts.en.weatherCity), true);
+    assert.equal(open(texts.en.weatherCompact), false);
+    assert.equal(open(texts.en.weatherStyle), false);
+    view.change(texts.en.weatherTemperatureUnit, "fahrenheit");
+    view.input(texts.en.weatherCity, "Lima");
+    view.submit();
+    await settle();
+    view.button(city.label);
+    assert.deepEqual(view.calls, [{ weather: false }, { weatherTemperatureUnit: "fahrenheit" }, { weatherCity: city }]);
+    assert.deepEqual(view.weatherCalls, [{ search: "Lima", language: "en" }]);
+    view.external({ menuBar: false });
+    assert.equal(open(texts.en.weatherLocation), false);
+  } finally { unmount(); }
+});
+
+test("bar-only weather waits for an explicit location request and keeps it across card toggles", async () => {
+  let finish;
+  const view = fixture("weather", { menuBarWeather: true, weather: false }, undefined,
+    { locateWeather: () => new Promise((resolve) => { finish = resolve; }) });
+  const unmount = await view.mount();
+  try {
+    assert.deepEqual(view.weatherCalls, []);
+    view.button(texts.en.weatherUpdateLocation);
+    view.change(texts.en.weatherShow, true);
+    view.change(texts.en.weatherShow, false);
+    const fix = { latitudeE2: -1363, longitudeE2: -7288, updatedAt: Math.floor(Date.now() / 1000) };
+    finish(fix);
+    await settle();
+    assert.deepEqual(view.weatherCalls, ["locate"]);
+    assert.deepEqual(view.calls, [{ weather: true }, { weather: false }, { weatherLocation: fix, weatherAutoCity: null }]);
+  } finally { unmount(); }
 });
 
 test("weather temperature dropdown saves only the unit without location or network calls", async () => {
@@ -2114,9 +2288,9 @@ if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
             assert.equal(await card.locator(".layout-order li").count(), 19);
             assert.equal(await card.locator(".layout-order").evaluate((e) => e.scrollWidth > e.clientWidth + 2), false);
           } else if (name === "Cards") {
-            assert.equal(await anchor.locator(".clock-cards > *").count(), 7);
+            assert.equal(await anchor.locator(".clock-cards > *").count(), 8);
             const icons = card.locator(".dock-card-icon");
-            assert.equal(await icons.count(), 7);
+            assert.equal(await icons.count(), 8);
             assert.equal(await icons.locator(".mini-status-lang").textContent(), "ZH");
             assert.ok(await icons.evaluateAll((nodes) => nodes.every((n) =>
               n.scrollWidth <= n.clientWidth + 1 && n.scrollHeight <= n.clientHeight + 1
@@ -2127,7 +2301,7 @@ if (process.env.MUELLE_RENDER_SETTINGS && process.env.MUELLE_MENU_PREVIEW) {
               const box = el.getBoundingClientRect();
               const dock = el.querySelector(".clock-dock").getBoundingClientRect();
               return dock.width > 0 && dock.left >= box.left && dock.right <= box.right;
-            }), "the row with all seven cards must fit without clipping");
+            }), "the row with all eight cards must fit without clipping");
           } else {
             assert.equal(await card.locator(".mascot-sprite").count(), 8);
             assert.ok(await anchor.locator(".mascot-sprite").evaluate((e) => e.style.backgroundImage.includes("data:image/png")));
@@ -2255,5 +2429,88 @@ test("generate only synthetic desktop fixtures for the native settings preview",
         .replace("color-scheme: light dark", "color-scheme: light");
       writeFileSync(path.join(dir, file + "-light.html"), light, "utf8");
     } finally { unmount(); }
+  }
+});
+
+test("dock accessories card is apart from the menu bar's and takes the charge out of the status card", async () => {
+  const view = fixture("dock", { menuBar: false, dockStatus: true });
+  const cleanup = await view.mount();
+  const inStatus = () =>
+    [...elements(view.body())].find((node) => node.props.label === texts.en.accessoryBattery && "open" in node.props).props.open;
+  try {
+    assert.equal(inStatus(), true);
+    view.change(texts.en.accessoryBattery, true);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockAccessories: true }]);
+    assert.equal(inStatus(), false);
+  } finally { cleanup(); }
+});
+
+test("the phrases start with samples, keep one per line and are shared by the bar and the Dock", () => {
+  for (const language of Object.keys(texts)) {
+    const t = texts[language];
+    const view = fixture("menubar", { language });
+    const { QuotesCard, DockQuoteRows, quotesFrom } = view.module("QuotesCard.tsx");
+    const samples = quotesFrom(t.quotesSample);
+    assert.equal(samples.length, 3, language);
+    for (const [Part, key, label] of [[QuotesCard, "menuBarQuote", t.quotesShow], [DockQuoteRows, "dockQuote", t.dockQuote]]) {
+      const part = (config) => {
+        const patches = [];
+        const props = { t, config, update: (patch) => patches.push(patch) };
+        const nodes = [...elements(Part(props))].flatMap((node) =>
+          node.type.name === "QuoteOptions" ? [...elements(node.type(node.props))] : [node]);
+        return { patches, by: (name, prop) => nodes.find((node) => node.props.label === name && prop in node.props) };
+      };
+      const off = part({ quotes: [] });
+      assert.equal(off.by(t.quotesList, "open").props.open, false);
+      off.by(label, "onChange").props.onChange(true);
+      assert.deepEqual(off.patches, [{ [key]: true, quotes: samples }]);
+
+      // The user's own are never replaced, and one alone has nothing to change to.
+      const own = part({ quotes: ["Mine"] });
+      own.by(label, "onChange").props.onChange(true);
+      own.by(label, "onChange").props.onChange(false);
+      assert.deepEqual(own.patches, [{ [key]: true }, { [key]: false }]);
+      assert.equal(part({ [key]: true, quotes: ["Mine"] }).by(t.quotesChange, "open").props.open, false);
+
+      const on = part({ [key]: true, quotes: ["a", "b"] });
+      assert.equal(on.by(t.quotesChange, "open").props.open, true);
+      on.by(t.quotesChange, "onChange").props.onChange("daily");
+      on.by(t.quotesList, "onSave").props.onSave(quotesFrom("  a \n\n" + "x".repeat(99) + "\n1\n2\n3\n4\n5"));
+      assert.deepEqual(on.patches, [{ quoteChange: "daily" }, { quotes: ["a", "x".repeat(80), "1", "2", "3", "4"] }]);
+    }
+  }
+});
+
+test("the Dock's phrase shows in the cards preview only when there is one", () => {
+  const html = (config) => renderToStaticMarkup(fixture("dock", config).body()).split('class="cards-hint"')[0];
+  assert.ok(!html({ dockQuote: true, quotes: [] }).includes("mini-quote"));
+  assert.ok(!html({ menuBarQuote: true, quotes: ["Mine"] }).includes("mini-quote"));
+  assert.match(html({ dockQuote: true, quotes: ["Mine"] }), /mini-quote[^>]*><span>Mine</);
+});
+
+test("every Dock card is drawn beside its switch, even while all are off", () => {
+  const html = renderToStaticMarkup(fixture("dock", { weather: false, quotes: [] }).body());
+  const rows = html.split('class="dock-card-icon"').slice(1);
+  assert.deepEqual(rows.map((row) => row.match(/class="mini-([a-z]+)"/)[1]),
+    ["clock", "weather", "media", "usage", "monitor", "shelf", "quote", "accessories", "status"]);
+  assert.ok(html.includes(texts.en.quotesSample.split("\n")[0]), "a sample phrase stands in until there is one");
+});
+
+test("the answer of a publish is only shown for the mascot it was about", async () => {
+  const t = texts.en;
+  const [first, second] = [{ name: "First" }, { name: "Second" }];
+  for (const other of [false, true]) {
+    let answer;
+    const view = fixture("mascotMaker", { mascotDesign: first }, undefined, { publish: () => new Promise((done) => { answer = done; }) });
+    await view.mount();
+    const button = (text) => [...elements(view.render())].find((node) => node.type === "button" && renderToStaticMarkup(node).includes(text));
+    button(t.mascotPublish.replace("{name}", "First")).props.onClick();
+    if (other) view.external({ mascotDesign: second });
+    view.render();
+    answer({ id: "1", mine: true, status: "pending", feedback: null });
+    await settle();
+    assert.equal(Boolean(button(t.mascotPublishedRemove)), !other);
+    assert.equal(Boolean(button(t.mascotPublish.replace("{name}", "Second"))), other);
   }
 });

@@ -19,6 +19,7 @@ mod assets;
 mod backdrops;
 mod clock;
 mod companion;
+mod desktop_date;
 pub(crate) use companion::{companion_poke, companion_wake};
 mod display_apps;
 mod dock_media;
@@ -27,9 +28,12 @@ mod dock_monitor;
 mod dock_shelf;
 mod dock_status;
 mod dock_usage;
+mod dock_accessories;
+mod dock_quote;
 mod drag;
 mod events;
 mod feedback;
+mod focus;
 mod folders;
 pub(crate) mod global_menu;
 mod groups;
@@ -41,6 +45,7 @@ mod mirror_cards;
 mod mirrors;
 pub(crate) mod panels;
 mod pin_sync;
+mod postcards;
 mod preferences;
 mod previews;
 mod recent_dedup;
@@ -66,7 +71,7 @@ use std::{
 };
 
 use anyhow::Result;
-use muelle_config::{Config, DockDensity};
+use muelle_config::{Config, DockDensity, ExplorerIcon, StartIcon};
 use muelle_core::{
     attention::Attention,
     frame::{DockEdge, Frame as DockFrame},
@@ -113,6 +118,9 @@ use crate::{
 
 use menus::run_outside;
 
+pub(crate) use clock::minute_now;
+pub(crate) use desktop_date::desktop_date_event;
+
 pub use events::{
     dock_media_popup_event, dock_notice_event, dock_shelf_popup_event, dock_status_volume_event,
     dock_usage_popup_event, drag_enter, drag_leave, drag_over, drop_files,
@@ -120,6 +128,7 @@ pub use events::{
     folder_stack_press_lost, folder_stack_release, folder_stack_scroll, folder_stack_tick,
     group_view_menu, group_view_moved, group_view_press, group_view_press_lost, group_view_release,
     group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
+    menu_bar_app_sessions_loaded, menu_bar_app_volume_flush,
     menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
     menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
     menu_bar_finish_panel_close, menu_bar_finish_window_shrink, menu_bar_hive_changed,
@@ -133,6 +142,7 @@ pub use events::{
     menu_bar_volume_flush, multi_window_view_dismiss, multi_window_view_middle_click,
     multi_window_view_press, multi_window_view_release, multi_window_view_scroll,
     multi_window_view_tick, notify_inbox_seen, shelf_drag,
+    postcard_event,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -382,6 +392,10 @@ const DOCK_NOTICE_TIMER: usize = 32;
 const DOCK_SHELF_TIMER: usize = 33;
 /// Another try after the accessories' reader failed.
 const DOCK_ACCESSORIES_TIMER: usize = 34;
+/// The next of the user's phrases, on the hour or at midnight.
+const DOCK_QUOTE_TIMER: usize = 35;
+/// The minutes left to concentrate; only while there is a session.
+const FOCUS_TIMER: usize = 36;
 const DRAG_POLL_MS: u32 = 16;
 
 /// Screen-edge strip that reveals a hidden dock, in physical pixels.
@@ -417,7 +431,6 @@ const CMD_RUN_AS_ADMIN: u32 = 11;
 const CMD_TASK_MANAGER: u32 = 13;
 const CMD_WINDOWS_SETTINGS: u32 = 20;
 const CMD_UNGROUP: u32 = 15;
-const CMD_REMOVE_FOLDER: u32 = 16;
 const CMD_FORGET_RECENT: u32 = 17;
 const CMD_END_TASK: u32 = 18;
 const CMD_HIDE_FIXED: u32 = 19;
@@ -537,8 +550,6 @@ enum Role {
     Folder,
     /// A real Windows folder pinned to the dock; opens as a stack (issue #176).
     PinnedFolder,
-    /// The shortcuts folder: a click opens its contents as a menu.
-    Shortcuts,
     Trash,
     /// A separator the user placed among the pinned apps (issue #152): it
     /// is dragged and removed like a pinned app, and a click does nothing.
@@ -689,6 +700,12 @@ enum MenuTarget {
     Monitor,
     Shelf,
     Status,
+    Quote,
+    Accessories,
+    Mascot {
+        spot: crate::mascot::companion::Spot,
+        scale: f32,
+    },
     StatusActions(Vec<dock_status::Action>),
     Entry {
         id: String,
@@ -699,6 +716,8 @@ enum MenuTarget {
         jump: Vec<jumplist::Target>,
     },
     Dock,
+    /// The date on the desktop.
+    DesktopDate,
     /// The colors of a Dock item's tile (#195).
     IconColor {
         id: String,
@@ -763,6 +782,10 @@ struct Bounce {
     start: Instant,
     /// Seconds after `start` when bouncing ends. `None` means until the app opens a window.
     until: Option<f32>,
+    /// True for a bounce started by clicking to open an app. Even when a cap is
+    /// pre-set (e.g. an already-running process with no window yet, such as
+    /// `explorer.exe`), opening a window finishes the bounce on the current hop.
+    launching: bool,
 }
 
 /// State that determines the scene; recomposition is unnecessary if it is unchanged.
@@ -781,6 +804,8 @@ struct StageKey {
     /// backdrop brush made while Windows had transparency off stays black
     /// after it comes back, so its `glass` rebuilds the dock both ways.
     look: crate::appearance::Look,
+    /// The Santa hat and the snow (`Config::holiday_theme`).
+    holiday_theme: bool,
     bin_full: bool,
     auto_hide: bool,
     smart_hide: bool,
@@ -794,6 +819,8 @@ struct StageKey {
     card_sizes: crate::weather::Sizes,
     /// Every icon on a tile, with the colors chosen by hand (#195).
     tiles: Option<IconTiles>,
+    explorer_icon: ExplorerIcon,
+    start_icon: StartIcon,
     entries: Vec<Entry>,
 }
 
@@ -830,6 +857,8 @@ struct Stage {
     edge_zone: RECT,
     /// How far the dock slides toward its screen edge to hide completely.
     slide_distance: f32,
+    /// How deep the strip at its edge is that it takes up, gaps included.
+    depth: i32,
 }
 
 fn placement_for(edge: DockEdge) -> menu::Placement {
@@ -901,6 +930,25 @@ fn pinned_folder_list_uses_the_clicked_display_and_its_edge() {
 }
 
 impl Stage {
+    /// The strip along its whole screen edge that the dock takes up.
+    fn strip(&self) -> RECT {
+        let screen = self.key.screen;
+        match self.key.edge {
+            DockEdge::Bottom => RECT {
+                top: screen.bottom - self.depth,
+                ..screen
+            },
+            DockEdge::Left => RECT {
+                right: screen.left + self.depth,
+                ..screen
+            },
+            DockEdge::Right => RECT {
+                left: screen.right - self.depth,
+                ..screen
+            },
+        }
+    }
+
     /// Dock coordinates (along, across) of a screen point. Across is
     /// negative away from the screen edge.
     fn to_dock(&self, point: POINT) -> (f32, f32) {
@@ -986,7 +1034,20 @@ pub(crate) struct App {
     taskbar_attempts: u8,
     /// When a taskbar showing on screen last made the dock hide it again.
     taskbar_repaired: Option<Instant>,
+    /// Whether the dock may reserve its strip: once the Windows taskbar has
+    /// left the edge, or the dock stopped waiting for it. Reserved beside a
+    /// taskbar still showing, the two strips stacked and the work area lost
+    /// a row of desktop icons for a moment, which Windows moved away, some
+    /// onto another display, at every start and update (#292).
+    edge_free: bool,
     fullscreen: bool,
+    /// Whether the dock is hidden because the lock screen came to the front:
+    /// at sign-in it can cover the desktop for the whole startup, while the
+    /// menu bar's glass was sampled, which then stayed a flat dark colour.
+    behind_lock_screen: bool,
+    desktop_date: Option<crate::desktop_date::Widget>,
+    /// The menu bar's window was made behind the lock screen, as at sign-in:
+    /// its glass stays black until it is made again on the desktop.
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
     /// attention (see `App::peek_for_attention`).
@@ -1137,6 +1198,11 @@ pub(crate) struct App {
     popup_screen: Option<RECT>,
     dock_monitor: dock_monitor::State,
     dock_status: dock_status::State,
+    dock_quote: dock_quote::State,
+    dock_accessories: dock_accessories::State,
+    /// The stretch of concentration under way, or its break.
+    focus: Option<crate::focus::Session>,
+    postcards: postcards::State,
     /// Charging and energy saver at the last power change.
     power_seen: Option<(Option<bool>, bool)>,
     /// When the charger act last played.
@@ -1150,6 +1216,49 @@ pub(crate) struct App {
     /// 0 = resting, 1 = full magnification.
     amount: Spring,
     last_frame: Instant,
+}
+
+#[cfg(test)]
+mod stage_key_tests {
+    use super::*;
+
+    fn key(explorer_icon: ExplorerIcon, start_icon: StartIcon) -> StageKey {
+        StageKey {
+            edge_gap: 8,
+            window_gap: 8,
+            screen: RECT::default(),
+            edge: DockEdge::Bottom,
+            top_inset: 0,
+            scale: 1.0,
+            look: crate::appearance::resolve(muelle_config::Appearance::Dark, false, false),
+            holiday_theme: true,
+            bin_full: false,
+            auto_hide: false,
+            smart_hide: false,
+            icon_size: 48,
+            density: DockDensity::Normal,
+            max_scale: 1.0,
+            indicators: true,
+            widgets: Vec::new(),
+            card_sizes: crate::weather::Sizes::default(),
+            tiles: None,
+            explorer_icon,
+            start_icon,
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn icon_choices_are_part_of_the_dock_scene_key() {
+        assert!(
+            key(ExplorerIcon::Native, StartIcon::Logo)
+                != key(ExplorerIcon::Finder, StartIcon::Logo)
+        );
+        assert!(
+            key(ExplorerIcon::Native, StartIcon::Logo)
+                != key(ExplorerIcon::Native, StartIcon::Tile)
+        );
+    }
 }
 
 thread_local! {

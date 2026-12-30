@@ -312,6 +312,7 @@ mod tests {
                 }),
                 frame: DockFrame::new(DockEdge::Bottom, (112., 110.), layout.height),
                 shimmer_enabled: true,
+                holiday_theme: false,
                 remove_label: None,
             },
         )?;
@@ -406,6 +407,7 @@ mod tests {
                         scale,
                         frame: DockFrame::new(edge, (0., 0.), layout.height),
                         shimmer_enabled: true,
+                        holiday_theme: false,
                         remove_label: None,
                     },
                 )?;

@@ -56,6 +56,7 @@ fn fixture() -> StatusKey {
             clock_seconds: true,
         },
         battery: None,
+        weather: None,
         accessories: [
             Some(AccessoryReading {
                 last_known: false,
@@ -115,6 +116,7 @@ fn check_liquid_geometry(gfx: &Gfx) -> Result<()> {
         let mut key = fixture();
         key.size = size;
         key.status.privacy.camera = true;
+        check_weather_strip(gfx, key.clone())?;
         eprintln!("liquid symbols: reference at {size}");
         let original = geometry(StatusStrip::draw(gfx, key.clone(), "12:30")?);
         key.liquid = true;
@@ -131,6 +133,50 @@ fn check_liquid_geometry(gfx: &Gfx) -> Result<()> {
         crate::gfx::visual_test::pump();
     }
     gfx.check_device()
+}
+
+fn check_weather_strip(gfx: &Gfx, mut key: StatusKey) -> Result<()> {
+    let mut slot = None;
+    let scale = key.size;
+    let initial = StatusStrip::prepare(&mut slot, gfx, key.clone(), "12:30")?;
+    assert!(!initial.items.iter().any(|(_, a)| *a == Action::Weather));
+    let mut previous = None;
+    for degrees in ["−12°", "10°"] {
+        key.weather = Some(Arc::new(super::super::BarWeather {
+            glyph: crate::gfx::WeatherGlyph::Snow,
+            degrees: degrees.into(),
+            tip: format!("Snow · {degrees}"),
+        }));
+        let strip = StatusStrip::prepare(&mut slot, gfx, key.clone(), "12:30")?;
+        assert_eq!(strip.items.iter().filter(|(_, a)| *a == Action::Weather).count(), 1);
+        let label = &strip.labels.iter().find(|(a, _)| *a == Action::Weather)
+            .context("missing temperature")?.1;
+        assert!(label.width > 0. && previous.as_ref() != Some(&label.brush));
+        previous = Some(label.brush.clone());
+        for width in [180., 320., 1050.] {
+            let space = width * scale;
+            let fit = strip.fit(space, 16. * scale, 5. * scale, 5. * scale);
+            let mut used = 0.;
+            for (icon, a) in &strip.items {
+                if fit.collapsed.contains(a) {
+                    continue;
+                }
+                used += icon.width + fit.gap;
+                if fit.labels && let Some((_, label)) = strip.labels.iter().find(|(b, _)| b == a) {
+                    used += label.width + 5. * scale;
+                }
+            }
+            assert!(used <= space + 0.01);
+            if width > 1000. {
+                assert!(fit.labels && !fit.collapsed.contains(&Action::Weather));
+            }
+        }
+    }
+    key.weather = None;
+    let off = StatusStrip::prepare(&mut slot, gfx, key, "12:30")?;
+    assert!(!off.items.iter().any(|(_, a)| *a == Action::Weather));
+    assert!(!off.labels.iter().any(|(a, _)| *a == Action::Weather));
+    Ok(())
 }
 
 #[test]

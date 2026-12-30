@@ -114,10 +114,11 @@ fn is_hidden_main_window(hwnd: HWND) -> bool {
 /// It looks at every window and at the program of the likely ones: for when an
 /// app is opened, never for the dock's thread.
 #[must_use]
-pub fn has_hidden_main_window(app_id: &str) -> bool {
+fn search_hidden_main_windows(app_id: &str, first_only: bool) -> Vec<isize> {
     struct Search<'a> {
         app_id: &'a str,
-        found: bool,
+        first_only: bool,
+        windows: Vec<isize>,
     }
     unsafe extern "system" fn look(hwnd: HWND, search: LPARAM) -> BOOL {
         // SAFETY: Points to the `Search` below, alive for the whole call.
@@ -126,25 +127,48 @@ pub fn has_hidden_main_window(app_id: &str) -> bool {
             let mut pid = 0u32;
             // SAFETY: Writes the process id of the window.
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            search.found = process_image(pid).is_some_and(|image| {
-                steam_client(&image).unwrap_or_else(|| normalize_id(&image)) == search.app_id
-            });
+            if process_image(pid).is_some_and(|image| steam_client(&image).unwrap_or_else(|| super::program_id(&image)) == search.app_id) {
+                search.windows.push(hwnd.0 as isize);
+                if search.first_only {
+                    return false.into();
+                }
+            }
         }
-        (!search.found).into()
+        true.into()
     }
     if !keeps_app_open(app_id) {
-        return false;
+        return Vec::new();
     }
     let mut search = Search {
         app_id,
-        found: false,
+        first_only,
+        windows: Vec::new(),
     };
     // SAFETY: `search` outlives the synchronous enumeration. Stopping it early
     // is reported as an error, which says nothing here.
     unsafe {
         let _ = EnumWindows(Some(look), LPARAM(&raw mut search as isize));
     }
-    search.found
+    search.windows
+}
+
+/// The app's main windows that are hidden, also when the app was already in
+/// the notification area before Muelle started: its menu can end the app.
+///
+/// It looks at every window, so only when the menu opens.
+#[must_use]
+pub fn hidden_main_windows(app_id: &str) -> Vec<isize> {
+    search_hidden_main_windows(app_id, false)
+}
+
+/// Whether the program `app_id` (see [`normalize_id`]) is open with its main
+/// window hidden, also when it was already so before Muelle started.
+///
+/// It looks at every window and at the program of the likely ones: for when an
+/// app is opened, never for the dock's thread.
+#[must_use]
+pub fn has_hidden_main_window(app_id: &str) -> bool {
+    !search_hidden_main_windows(app_id, true).is_empty()
 }
 
 #[cfg(test)]

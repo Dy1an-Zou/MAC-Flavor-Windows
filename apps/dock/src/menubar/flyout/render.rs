@@ -40,11 +40,30 @@ pub(super) fn fit(screen: (f32, f32), scale: f32, anchor: f32, top: f32, desired
     }
 }
 
+pub(super) fn desired_width(page: Page) -> f32 {
+    match page {
+        Page::Search => 400.,
+        Page::Center => 312.,
+        Page::Network
+        | Page::Sound
+        | Page::Focus
+        | Page::Bluetooth
+        | Page::Display
+        | Page::Power
+        | Page::Input
+        | Page::Privacy
+        | Page::Details
+        | Page::Vpn => 308.,
+        _ => 324.,
+    }
+}
+
 pub(super) struct Thumb {
     glyph: char,
     visual: windows::UI::Composition::ShapeVisual,
     scale: f32,
     pos: Vector2,
+    extent: Vector2,
 }
 impl Flyout {
     /// Rasterize only the rail. The compositor moves the thumb from its
@@ -56,22 +75,27 @@ impl Flyout {
             return Ok(());
         };
         let next = self.frame.visible_switch();
+        let extent = next.map(|(_, on, r)| {
+            let k = super::frame::switch_thumb(r, on);
+            Vector2::new((k.w * self.scale).round(), (k.h * self.scale).round())
+        });
         let layers = sprite.Children()?;
-        if self
-            .thumb
-            .as_ref()
-            .is_some_and(|t| t.scale != self.scale || next.is_none_or(|(g, _, _)| g != t.glyph))
-            && let Some(last) = self.thumb.take()
+        if self.thumb.as_ref().is_some_and(|t| {
+            t.scale != self.scale
+                || Some(t.extent) != extent
+                || next.is_none_or(|(g, _, _)| g != t.glyph)
+        }) && let Some(last) = self.thumb.take()
         {
             layers.Remove(&last.visual).context("detach switch thumb")?;
         }
         let Some((glyph, on, r)) = next else {
             return Ok(());
         };
-        let size = (16. * self.scale).round();
+        let thumb = super::frame::switch_thumb(r, on);
+        let extent = extent.context("missing thumb dimensions")?;
         let pos = Vector2::new(
-            ((r.x + if on { 16. } else { 2. }) * self.scale).round(),
-            ((r.y + 2.) * self.scale).round(),
+            (thumb.x * self.scale).round(),
+            (thumb.y * self.scale).round(),
         );
         let visual = if let Some(last) = self.thumb.take() {
             let visual = last.visual;
@@ -107,9 +131,9 @@ impl Flyout {
                 &layers,
                 pos.X,
                 pos.Y,
-                size,
-                size,
-                size / 2.,
+                extent.X,
+                extent.Y,
+                extent.Y / 2.,
                 rgba(255, 255, 255, 255),
                 Some(rgba(0, 0, 0, 38)),
             )?
@@ -121,10 +145,14 @@ impl Flyout {
             visual,
             scale: self.scale,
             pos,
+            extent,
         });
         Ok(())
     }
     pub(super) fn draw(&mut self, gfx: &Gfx) -> Result<()> {
+        if let Some(layer) = &self.tile_layer {
+            layer.SetOffset(Vector3::new(0., -self.frame.scroll * self.scale, 0.))?;
+        }
         self.sync_thumb(gfx)
             .context("update retained menu switch")?;
         let (w, h) = (
@@ -181,7 +209,7 @@ impl MenuBar {
             .max(1.)
                 / popup.scale;
             let next = popup.layout(look, popup.frame.w, limit, popup.frame.scroll);
-            if (next.h - popup.frame.h).abs() > 0.1 {
+            if (next.h - popup.frame.h).abs() > 0.1 || next.islands != popup.frame.islands {
                 return self.status_redraw(gfx);
             }
             popup.reflow(next);
@@ -207,13 +235,7 @@ impl MenuBar {
             (look.screen.right - look.screen.left) as f32,
             (look.screen.bottom - look.screen.top) as f32,
         );
-        let desired = if popup.page == Page::Search {
-            400.
-        } else if popup.page == Page::Center || popup.owner == super::Action::QuickSettings {
-            338.
-        } else {
-            324.
-        };
+        let desired = desired_width(popup.page);
         let fit = fit(screen, scale, anchor, top, desired);
         let old_height = popup.frame.h;
         popup.x = fit.left;
@@ -262,15 +284,53 @@ impl MenuBar {
         };
         group.SetSize(Vector2::new(screen.0, fit.top + size))?;
         group.SetCenterPoint(Vector3::new(anchor, fit.top, 0.))?;
-        let content = popup_surface(
-            gfx,
-            look.popup_theme()
-                .menu_surface(look.widgets.layout.opacity, look.widgets.layout.blur),
-            &group.Children()?,
-            geometry,
-            size,
-            (popup.panel_radius() * scale).min(size / 2.).min(fit.width / 2.),
-        )?;
+        popup.tile_layer = None;
+        let tiles = popup.page == Page::Center && !popup.frame.palette.strong;
+        let theme = crate::scene::Theme::for_menu_bar_list(muelle_config::Look {
+            light: look.light && !tiles,
+            material: look.material,
+            glass: look.glass,
+        })
+        .menu_surface(look.widgets.layout.opacity, look.widgets.layout.blur);
+        let content = if tiles {
+            // One backdrop per control. Keep the glass and the painted
+            // foreground in sync on wheel, keyboard reveal and page changes.
+            let panel = c.CreateContainerVisual()?;
+            panel.SetSize(Vector2::new(fit.width, size))?;
+            panel.SetOffset(Vector3::new(fit.left.round(), fit.top, 0.))?;
+            panel.SetClip(&c.CreateInsetClip()?)?;
+            group.Children()?.InsertAtTop(&panel)?;
+            let tile_layer = c.CreateContainerVisual()?;
+            tile_layer.SetSize(Vector2::new(fit.width, popup.frame.y * scale))?;
+            let layers = tile_layer.Children()?;
+            for &(r, radius) in &popup.frame.islands {
+                if r.w <= 0. || r.h <= 0. {
+                    continue;
+                }
+                let tile = IslandGeometry {
+                    left: r.x * scale,
+                    top: r.y * scale,
+                    width: r.w * scale,
+                    light: false,
+                    ..geometry
+                };
+                popup_surface(gfx, theme, &layers, tile, r.h * scale, radius * scale)?;
+            }
+            panel.Children()?.InsertAtTop(&tile_layer)?;
+            popup.tile_layer = Some(tile_layer);
+            panel.Children()?
+        } else {
+            popup_surface(
+                gfx,
+                theme,
+                &group.Children()?,
+                geometry,
+                size,
+                (popup.panel_radius() * scale)
+                    .min(size / 2.)
+                    .min(fit.width / 2.),
+            )?
+        };
         sprite.SetSize(Vector2::new(fit.width, size))?;
         content.InsertAtTop(&sprite)?;
         popup.sprite = Some(sprite);

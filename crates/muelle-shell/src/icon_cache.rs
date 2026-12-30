@@ -11,6 +11,7 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -23,8 +24,8 @@ use crate::{
 
 /// Changed when icons are read differently, so entries from before are read
 /// again (2: programs' icons come from their own resources; 3: Store apps'
-/// logos without their tile).
-const MAGIC: &[u8; 4] = b"WDI3";
+/// logos without their tile; 4: smooth edges on the shell's icons).
+const MAGIC: &[u8; 4] = b"WDI4";
 const HEADER_LEN: usize = 4 + 8 + 4 + 4 + 4;
 const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -35,6 +36,44 @@ pub struct AppVisual {
     /// Optional Dock-only layers. Other UI keeps the browser's original icon.
     pub unbadged: Option<IconImage>,
     pub avatar: Option<IconImage>,
+}
+
+/// Identity of pixels already sent to the UI. No second image is held by
+/// the worker while the shell checks the source.
+#[derive(Debug)]
+pub struct StoredVersion {
+    source: String,
+    path: PathBuf,
+    variant: String,
+    size: u32,
+    stamp: u64,
+    file: Option<FileVersion>,
+}
+
+fn file_version(meta: &fs::Metadata) -> Option<FileVersion> {
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+impl StoredVersion {
+    fn matches(&self, source: &str, path: &Path, variant: &str, size: u32, stamp: u64) -> bool {
+        self.source == source
+            && self.path == path
+            && self.variant == variant
+            && self.size == size
+            && self.stamp == stamp
+            && self.file.is_some()
+            && self.file == fs::metadata(path).ok().as_ref().and_then(file_version)
+    }
+}
+
+// Profiles are handled before this point. Kept and direct shortcuts,
+// recycle-bin state and custom executable icons keep their full checks.
+fn reusable_source(id: &str, source: &str, custom: bool) -> bool {
+    !custom
+        && id == source
+        && source != recycle_bin::PARSING_NAME
+        && !crate::tracker::is_shortcut(source)
+        && !crate::browser_profiles::is_profile(source)
 }
 
 #[derive(Debug)]
@@ -69,8 +108,21 @@ impl IconCache {
     /// Like [`get`](Self::get), but stores each `variant` separately for items
     /// whose icon depends on their state, such as an empty or full recycle bin.
     pub fn get_variant(&self, id: &str, variant: &str, size: u32) -> Result<AppVisual, IconError> {
+        self.recheck(id, variant, size, None)?
+            .ok_or_else(|| IconError::Pixels(id.to_owned()))
+    }
+
+    /// Returns no replacement when the first read is still current.
+    /// Without a previous version this always returns a visual on success.
+    pub fn recheck(
+        &self,
+        id: &str,
+        variant: &str,
+        size: u32,
+        previous: Option<&StoredVersion>,
+    ) -> Result<Option<AppVisual>, IconError> {
         if let Some(profile) = crate::browser_profiles::Profile::parse(id) {
-            return self.profile_visual(id, &profile, size);
+            return self.profile_visual(id, &profile, size).map(Some);
         }
         let (source, path) = self.entry(id, variant, size);
         let source = source.as_str();
@@ -90,8 +142,14 @@ impl IconCache {
             || stamp_of(source),
             |(file, index)| location_stamp(file, *index),
         );
-        if let Some(cached) = fs::read(&path).ok().and_then(|bytes| decode(&bytes, stamp)) {
-            return Ok(cached);
+        if let Some(saved) = previous
+            && reusable_source(id, source, override_icon.is_some())
+            && saved.matches(source, &path, variant, size, stamp)
+        {
+            return Ok(None);
+        }
+        if let Some(cached) = read_cached(&path, stamp) {
+            return Ok(Some(cached));
         }
 
         let icon = match &override_icon {
@@ -109,7 +167,7 @@ impl IconCache {
         // An unwritable cache only makes the next startup slower.
         let _ = fs::create_dir_all(&self.folder);
         let _ = fs::write(&path, encode(&visual, stamp));
-        Ok(visual)
+        Ok(Some(visual))
     }
 
     /// What was saved for `id` last time, valid or not, without asking the
@@ -119,11 +177,37 @@ impl IconCache {
     ///
     /// Requires COM to be initialized on the calling thread.
     pub fn stored(&self, id: &str, variant: &str, size: u32) -> Option<AppVisual> {
+        self.stored_versioned(id, variant, size)
+            .map(|(visual, _)| visual)
+    }
+
+    /// Same optimistic read as stored, with a small token for recheck.
+    pub fn stored_versioned(
+        &self,
+        id: &str,
+        variant: &str,
+        size: u32,
+    ) -> Option<(AppVisual, StoredVersion)> {
         if crate::browser_profiles::is_profile(id) {
             return None;
         }
-        let (_, path) = self.entry(id, variant, size);
-        decode_entry(&fs::read(path).ok()?, |_| true)
+        let (source, path) = self.entry(id, variant, size);
+        let mut stamp = 0;
+        let (visual, file) = read_first(&path, |value| {
+            stamp = value;
+            true
+        })?;
+        Some((
+            visual,
+            StoredVersion {
+                source,
+                path,
+                variant: variant.to_owned(),
+                size,
+                stamp,
+                file,
+            },
+        ))
     }
 
     /// Where `id` takes its icon and name from, and the file they are kept in.
@@ -275,6 +359,45 @@ fn encode(visual: &AppVisual, stamp: u64) -> Vec<u8> {
     bytes
 }
 
+#[cfg(test)]
+thread_local! {
+    static CACHE_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+fn count_read(len: usize) {
+    CACHE_READS.with(|counter| {
+        let (reads, total) = counter.get();
+        counter.set((reads + 1, total + len));
+    });
+}
+
+fn read_cached(path: &Path, stamp: u64) -> Option<AppVisual> {
+    let bytes = fs::read(path).ok()?;
+    #[cfg(test)]
+    count_read(bytes.len());
+    decode(&bytes, stamp)
+}
+
+type FileVersion = (u64, SystemTime);
+
+fn read_first(
+    path: &Path,
+    accept: impl FnOnce(u64) -> bool,
+) -> Option<(AppVisual, Option<FileVersion>)> {
+    let mut file = fs::File::open(path).ok()?;
+    let version = file.metadata().ok().as_ref().and_then(file_version);
+    // Keep the stamp and file metadata tied to the same open handle.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(version.map_or(0, |(len, _)| len as usize))
+        .ok()?;
+    file.read_to_end(&mut bytes).ok()?;
+    #[cfg(test)]
+    count_read(bytes.len());
+    Some((decode_entry(&bytes, accept)?, version))
+}
+
 fn decode(bytes: &[u8], expected_stamp: u64) -> Option<AppVisual> {
     decode_entry(bytes, |stamp| stamp == expected_stamp)
 }
@@ -326,6 +449,106 @@ mod tests {
             unbadged: None,
             avatar: None,
         }
+    }
+
+    #[test]
+    fn mfw7_cache_reuses_a_matching_first_read_and_reloads_a_replaced_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::{Duration, Instant};
+        let folder = env::temp_dir().join(format!(
+            "mfw7-icon-check-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir(&folder)?;
+        let cache = IconCache::new(folder.clone());
+        let id = "shell:::{mfw7-test-version}";
+        let variant = "neutral";
+        let size = 256;
+        let (_, path) = cache.entry(id, variant, size);
+        let stamp = stamp_of(id);
+        let mut visual = sample();
+        visual.icon = IconImage {
+            width: size,
+            height: size,
+            bgra: vec![42; (size * size * 4) as usize],
+        };
+        let payload = encode(&visual, stamp);
+        fs::write(&path, &payload)?;
+
+        let mut times = [Duration::ZERO; 2];
+        let mut reads = [(0usize, 0usize); 2];
+        // Alternate the order of warm-cache baseline and candidate runs.
+        for round in 0..20 {
+            for index in [round % 2, 1 - round % 2] {
+                CACHE_READS.with(|counter| counter.set((0, 0)));
+                let start = Instant::now();
+                let (saved, version) = if index == 0 {
+                    // Original optimistic path: one fs::read + decode_entry,
+                    // followed by the standard checked cache lookup.
+                    let (_, path) = cache.entry(id, variant, size);
+                    let bytes = fs::read(path)?;
+                    count_read(bytes.len());
+                    (decode_entry(&bytes, |_| true).ok_or("baseline read")?, None)
+                } else {
+                    let (visual, version) = cache
+                        .stored_versioned(id, variant, size)
+                        .ok_or("first read")?;
+                    (visual, Some(version))
+                };
+                let checked = cache.recheck(id, variant, size, version.as_ref())?;
+                times[index] += start.elapsed();
+                assert_eq!(saved, visual);
+                if index == 0 {
+                    assert_eq!(checked.as_ref(), Some(&visual));
+                } else {
+                    assert!(checked.is_none());
+                }
+                let (count, bytes) = CACHE_READS.with(std::cell::Cell::get);
+                reads[index].0 += count;
+                reads[index].1 += bytes;
+            }
+        }
+        assert_eq!(reads, [(40, 40 * payload.len()), (20, 20 * payload.len())]);
+        eprintln!("20 paired WDI4 checks (reads, bytes)={reads:?} elapsed={times:?}");
+
+        let (_, version) = cache.stored_versioned(id, variant, size).ok_or("version")?;
+        assert!(version.matches(id, &path, variant, size, stamp));
+        assert!(!version.matches("another source", &path, variant, size, stamp));
+        assert!(!version.matches(id, &path.with_extension("light"), variant, size, stamp));
+        assert!(!version.matches(id, &path, "other", size, stamp));
+        assert!(!version.matches(id, &path, variant, 128, stamp));
+        assert!(!version.matches(id, &path, variant, size, stamp + 1));
+        // Replace just the file, not the source stamp. Different length is
+        // deterministic even on filesystems with coarse modification times.
+        visual.name.push('!');
+        fs::write(&path, encode(&visual, stamp))?;
+        assert_eq!(
+            cache.recheck(id, variant, size, Some(&version))?,
+            Some(visual)
+        );
+        fs::remove_file(&path)?;
+        assert!(!version.matches(id, &path, variant, size, stamp));
+        fs::remove_dir(folder)?;
+        Ok(())
+    }
+
+    #[test]
+    fn mfw7_special_icons_do_not_take_the_ordinary_fast_path() {
+        let profile = "muelle:browser-profile:test";
+        let bin = recycle_bin::PARSING_NAME;
+        assert!(reusable_source("app.exe", "app.exe", false));
+        assert!(!reusable_source("app.exe", "app.exe", true));
+        assert!(!reusable_source("app.exe", "kept.lnk", false));
+        assert!(!reusable_source("direct.LNK", "direct.LNK", false));
+        assert!(!reusable_source(bin, bin, false));
+        assert!(!reusable_source(profile, profile, false));
+        let cache = IconCache::new(PathBuf::new());
+        assert!(cache.stored_versioned(profile, "", 256).is_none());
+        assert_ne!(
+            cache.entry_path(&format!("{bin}|{}", recycle_bin::FULL), 256),
+            cache.entry_path(&format!("{bin}|{}", recycle_bin::EMPTY), 256)
+        );
     }
 
     #[test]

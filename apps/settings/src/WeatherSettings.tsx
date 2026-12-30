@@ -12,15 +12,17 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
 }) {
   const [status, setStatus] = useState("");
   const mode = config.weatherLocationMode ?? "auto";
+  const inBar = config.menuBar && !!config.menuBarWeather;
+  const used = !!config.weather || inBar;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<WeatherCity[]>([]);
   const [searchStatus, setSearchStatus] = useState("");
   const [searching, setSearching] = useState(false);
   const searchGeneration = useRef(0);
   const searchPending = useRef(false);
-  const searchEnabled = useRef(!!config.weather && mode === "city");
-  searchEnabled.current = !!config.weather && mode === "city";
-  const desired = useRef(!!config.weather && mode === "auto");
+  const searchEnabled = useRef(used && mode === "city");
+  searchEnabled.current = used && mode === "city";
+  const desired = useRef(used && mode === "auto");
   const generation = useRef(0);
   const mounted = useRef(true);
   const pending = useRef<Promise<LocatedWeather> | null>(null);
@@ -93,13 +95,15 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
 
   useEffect(() => {
     const wasEnabled = desired.current;
-    desired.current = !!config.weather && mode === "auto";
+    desired.current = used && mode === "auto";
     if (!desired.current) {
       if (wasEnabled) generation.current += 1;
       if (pending.current) void cancelWeatherLocation().catch(() => {});
       return;
     }
-    if (status && status !== "locating") return;
+    // A bar-only display reuses the saved fix. Users can explicitly request
+    // a new one here without the act of opening Settings asking for access.
+    if (!config.weather || (status && status !== "locating")) return;
     const fix = config.weatherLocation;
     const key = fix ? `${fix.latitudeE2}:${fix.longitudeE2}:${fix.updatedAt}` : "";
     const named = fix && config.weatherAutoCity?.latitudeE2 === fix.latitudeE2 && config.weatherAutoCity?.longitudeE2 === fix.longitudeE2;
@@ -107,23 +111,29 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
       attempted.current = key;
       locate();
     }
-  }, [config.weather, config.weatherLocation, config.weatherAutoCity, mode, locate, status]);
+  }, [used, config.weather, config.weatherLocation, config.weatherAutoCity, mode, locate, status]);
 
   const toggle = (enabled: boolean) => {
+    // When the bar still needs the forecast, changing the Dock card must
+    // neither erase the location nor restart an in-flight request.
+    if (inBar) {
+      onChange({ weather: enabled });
+      return;
+    }
     generation.current += 1;
-    desired.current = enabled && mode === "auto";
+    desired.current = (enabled || inBar) && mode === "auto";
     searchGeneration.current += 1;
     setResults([]);
     setSearchStatus("");
     setStatus("");
-    onChange(enabled ? { weather: true } : { weather: false, weatherLocation: null, weatherAutoCity: null });
+    onChange(enabled || inBar ? { weather: enabled } : { weather: false, weatherLocation: null, weatherAutoCity: null });
     if (desired.current) locate();
     else if (pending.current) void cancelWeatherLocation().catch(() => {});
   };
   const chooseMode = (next: WeatherLocationMode) => {
     generation.current += 1;
     searchGeneration.current += 1;
-    desired.current = !!config.weather && next === "auto";
+    desired.current = used && next === "auto";
     setStatus(""); setResults([]); setSearchStatus("");
     onChange({ weatherLocationMode: next });
     if (pending.current) void cancelWeatherLocation().catch(() => {});
@@ -131,7 +141,7 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
   };
   const search = () => {
     const name = query.trim();
-    if (searchPending.current || !config.weather || mode !== "city" || name.length < 2) return;
+    if (searchPending.current || !used || mode !== "city" || name.length < 2) return;
     const expected = ++searchGeneration.current;
     searchPending.current = true;
     setSearching(true); setResults([]); setSearchStatus("");
@@ -160,12 +170,12 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
     <Row icon={<DockCardIcon widget="weather" config={config} locale={config.language} />} label={t.weatherShow} hint={t.weatherHint}>
       <Toggle label={t.weatherShow} checked={!!config.weather} onChange={toggle} />
     </Row>
-    <SubRow label={t.weatherLocation} open={!!config.weather}>
+    <SubRow label={t.weatherLocation} open={used}>
       <Select label={t.weatherLocation} value={mode} onChange={chooseMode} options={[
         { value: "auto", label: t.weatherAutomatic }, { value: "city", label: t.weatherChooseCity },
       ]} />
     </SubRow>
-    <SubRow label={t.weatherTemperatureUnit} open={!!config.weather}>
+    <SubRow label={t.weatherTemperatureUnit} open={used}>
       <Select label={t.weatherTemperatureUnit} value={config.weatherTemperatureUnit ?? "celsius"}
         onChange={(weatherTemperatureUnit) => onChange({ weatherTemperatureUnit })} options={[
           { value: "celsius", label: t.weatherCelsius }, { value: "fahrenheit", label: t.weatherFahrenheit },
@@ -187,7 +197,7 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
       <Toggle label={t.weatherCompact} checked={!!config.weatherCompact}
         onChange={(weatherCompact) => onChange({ weatherCompact })} />
     </SubRow>
-    <SubRow label={autoCity || t.weatherAutomatic} hint={message || undefined} open={!!config.weather && mode === "auto"} stacked>
+    <SubRow label={autoCity || t.weatherAutomatic} hint={message || undefined} open={used && mode === "auto"} stacked>
       <div className="weather-settings-actions" aria-live="polite">
         <span className="sr-only" role="status">{message}</span>
         <button type="button" className="push" disabled={status === "locating"}
@@ -197,7 +207,7 @@ export function WeatherSettings({ config, texts: t, onChange, wallpaper }: {
       </div>
     </SubRow>
     <SubRow label={t.weatherCity} hint={config.weatherCity?.label ?? t.weatherCityHint}
-      open={!!config.weather && mode === "city"} stacked>
+      open={used && mode === "city"} stacked>
       <form className="weather-city-search" onSubmit={(event) => { event.preventDefault(); search(); }}>
         <input type="search" aria-label={t.weatherCity} placeholder={t.weatherCityPlaceholder}
           maxLength={100} value={query} onChange={(event) => {

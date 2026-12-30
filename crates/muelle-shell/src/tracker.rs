@@ -12,12 +12,9 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::{
-            Dwm::{
-                DWM_CLOAKED_SHELL, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
-                DwmGetWindowAttribute,
-            },
-            Gdi::ClientToScreen,
+        Graphics::Gdi::ClientToScreen,
+        Graphics::Dwm::{
+            DWM_CLOAKED_SHELL, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
         },
         Storage::{
             EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
@@ -29,14 +26,13 @@ use windows::{
         UI::{
             Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
             WindowsAndMessaging::{
-                EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
-                GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowPlacement,
-                GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-                IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SC_CLOSE,
-                SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WINDOWPLACEMENT, WM_SYSCOMMAND,
-                WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_THICKFRAME,
+                EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect,
+                GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+                GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+                IsWindowVisible, IsZoomed, PostMessageW, SC_CLOSE, SM_CXPADDEDBORDER,
+                SM_CXSIZEFRAME, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+                SWP_NOSIZE, SetWindowPos, WINDOWPLACEMENT, WM_SYSCOMMAND, WPF_RESTORETOMAXIMIZED,
+                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_THICKFRAME,
             },
         },
     },
@@ -50,7 +46,10 @@ const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 
 mod hidden;
 mod topmost;
-pub use hidden::has_hidden_main_window;
+pub use hidden::{has_hidden_main_window, hidden_main_windows};
+pub use topmost::is_topmost;
+mod helper;
+pub use helper::program_id;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackedWindow {
     pub hwnd: isize,
@@ -866,7 +865,8 @@ pub fn task_switcher_state() -> Option<bool> {
 
 /// Hidden by the system although "visible": on another virtual desktop, or
 /// a suspended Store app.
-pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
+#[must_use]
+pub fn is_cloaked(hwnd: HWND) -> bool {
     cloak_state(hwnd) != 0
 }
 
@@ -901,6 +901,12 @@ fn has_hosted_core_window(hwnd: HWND) -> bool {
         FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None)
             .is_ok_and(|child| !child.is_invalid() && IsWindowVisible(child).as_bool())
     }
+}
+
+/// Whether `hwnd` is the frame of a Store app, on screen or not yet.
+#[must_use]
+pub fn is_app_frame(hwnd: isize) -> bool {
+    class_name(HWND(hwnd as *mut _)) == FRAME_HOST_CLASS
 }
 
 fn is_shell_ghost_window(class: &str, cloaked: u32, has_core_child: bool) -> bool {
@@ -1050,7 +1056,7 @@ fn resolve_app_id(hwnd: HWND) -> ResolvedApp {
                 ResolvedApp::Id(
                     crate::control_panel::window_identity(process, &image)
                         .or_else(|| desktop_window_identity(hwnd, &image))
-                        .unwrap_or_else(|| normalize_id(&image)),
+                        .unwrap_or_else(|| program_id(&image)),
                 )
             } else {
                 ResolvedApp::Pending

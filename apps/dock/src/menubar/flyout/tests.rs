@@ -3,6 +3,10 @@
 //! capture, permissions, network requests, or device changes.
 #[path = "lab.rs"]
 mod lab;
+#[path = "label_tests.rs"]
+mod label_tests;
+#[path = "reference_preview.rs"]
+mod reference_preview;
 #[cfg(feature = "tray-lab")]
 #[path = "tray_lab.rs"]
 mod tray_lab;
@@ -30,6 +34,9 @@ fn look(light: bool) -> Look {
     music.artist = "Late Night Radio".into();
     music.artwork = crate::media::artwork(&music).cloned().map(Arc::new);
     Look {
+        quote: None,
+        app_sessions: Vec::new(),
+        volume_mixer_expanded: false,
         tray: crate::tray::Snapshot::sample(
             music
                 .artwork
@@ -59,6 +66,7 @@ fn look(light: bool) -> Look {
             }),
         ],
         monitor: None,
+        weather: None,
         language: muelle_config::Language::Zh,
         screen: RECT {
             left: -1920,
@@ -390,7 +398,7 @@ fn liquid_center_native_preview() -> Result<()> {
             .iter()
             .find(|h| h.command == Command::Slide(Slider::Master))
             .and_then(|h| h.slider)
-            .ok_or_else(|| anyhow::anyhow!("missing volume capsule"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing volume track"))?;
         for scale in [1., 1.25, 1.5, 2.] {
             let w = (f.w * scale).round() as u32;
             let h = (f.h * scale).round() as u32;
@@ -402,14 +410,14 @@ fn liquid_center_native_preview() -> Result<()> {
                 );
                 f.paint(c, &menu.ui)
             })?;
-            // Five DIPs off center is beyond the old hairline rail. Both
-            // samples must be inside the capsule, on opposite sides of 62%.
-            let sample = |t: f32| {
+            // Check both the painted width and the clear margin around the thin rail.
+            let sample = |t: f32, dy: f32| {
                 let x = ((track.x + track.w * t) * scale).round() as u32;
-                let y = ((track.y + 5.) * scale).round() as u32;
+                let y = ((track.y + dy) * scale).round() as u32;
                 pixels[((y * w + x) * 4) as usize]
             };
-            assert!(sample(0.25) > 240 && sample(0.85) < 225);
+            assert!(sample(0.25, 0.) > 240 && sample(0.85, 0.) < 225);
+            assert!(sample(0.25, 5.) < 160 && sample(0.85, 5.) < 160);
             if let Some(dir) = &out
                 && scale == 2.
             {
@@ -625,7 +633,23 @@ fn offline_menu_actions_are_bound_to_real_controls() -> std::result::Result<(), 
     );
     assert!(!off.hits.iter().any(|h| h.command == Command::Nearby));
     f.page = Page::Network;
-    let wifi = f.layout(&look, 324., 228., 0.);
+    let compact = f.layout(&look, 308., 228., 0.);
+    assert!(
+        compact
+            .hits
+            .iter()
+            .any(|h| h.command == Command::OtherNetworks)
+    );
+    assert!(!compact.hits.iter().any(|h| h.command == Command::Refresh));
+    let (_, on, rail) = compact.visible_switch().ok_or("visible Wi-Fi switch")?;
+    assert!(on);
+    assert_eq!((rail.w, rail.h), (54., 24.));
+    let thumb = frame::switch_thumb(rail, true);
+    assert_eq!((thumb.w, thumb.h, thumb.x - rail.x), (32., 20., 20.));
+    assert_eq!(frame::switch_thumb(rail, false).x, rail.x + 2.);
+    f.other_networks = true;
+    let wifi = f.layout(&look, 308., 228., 0.);
+    assert!(wifi.hits.iter().any(|h| h.command == Command::Refresh));
     assert!(wifi.hits.iter().any(|h| matches!(
         h.command,
         Command::Change(Change::Wifi(wifi::Change::Connect(_)))
@@ -646,25 +670,50 @@ fn offline_menu_actions_are_bound_to_real_controls() -> std::result::Result<(), 
 #[test]
 fn default_endpoints_are_checked_and_only_alternatives_switch_devices() {
     use muelle_shell::audio_devices::Flow;
-    let f = fixture(Page::Sound);
-    let rows = f.layout(&look(false), 324., 760., 0.);
-    let switches = rows
+    let mut f = fixture(Page::Sound);
+    let devices = |rows: &Frame| {
+        rows.hits
+            .iter()
+            .filter_map(|h| match &h.command {
+                Command::Change(Change::Audio(audio::Change::Default(flow, id))) => {
+                    Some((*flow, id.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let outputs = f.layout(&look(false), 308., 760., 0.);
+    assert_eq!(
+        devices(&outputs),
+        [
+            (Flow::Output, "Studio Headphones".to_string()),
+            (Flow::Output, "Display Audio".to_string()),
+        ]
+    );
+    let mixer = outputs
         .hits
         .iter()
-        .filter_map(|h| match &h.command {
-            Command::Change(Change::Audio(audio::Change::Default(flow, name))) => {
-                Some((*flow, name.as_str()))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+        .find(|h| h.command == Command::Mixer)
+        .unwrap();
+    let point = (mixer.rect.x + 5., mixer.rect.y + 5.);
     assert_eq!(
-        switches,
-        [
-            (Flow::Output, "Studio Headphones"),
-            (Flow::Output, "Display Audio"),
-            (Flow::Input, "耳机麦克风")
-        ]
+        outputs.hits[outputs.at(point.0, point.1).unwrap()].command,
+        Command::Mixer
+    );
+    assert_eq!(
+        outputs.hits[outputs.at(15., point.1).unwrap()].command,
+        Command::Open("ms-settings:sound")
+    );
+    assert_eq!(outputs.h, 227.);
+    f.mixer = true;
+    let inputs = f.layout(&look(false), 308., 760., 0.);
+    assert_eq!(devices(&inputs), [(Flow::Input, "耳机麦克风".to_string())]);
+    assert!(inputs.hits.iter().any(|h| h.command == Command::Back));
+    assert!(
+        inputs
+            .hits
+            .iter()
+            .any(|h| matches!(&h.command, Command::Slide(Slider::Input(_))))
     );
 }
 
@@ -755,17 +804,23 @@ fn mixer_sample(n: usize) -> Vec<audio::Session> {
 
 #[test]
 fn mixer_faders_wrap_and_bind_icons_to_their_own_session() -> Result<()> {
+    check_mixer_layout(render::desired_width(Page::Sound));
+    check_mixer_layout(324.);
+    Ok(())
+}
+
+fn check_mixer_layout(width: f32) {
     let view = look(false);
     let mut f = fixture(Page::Sound);
     f.bus.data.audio.as_mut().unwrap().sessions = Some(mixer_sample(6));
     assert!(
-        !f.layout(&view, 324., 700., 0.)
+        !f.layout(&view, width, 700., 0.)
             .hits
             .iter()
             .any(|hit| matches!(hit.command, Command::Slide(Slider::Session(_))))
     );
     f.mixer = true;
-    let frame = f.layout(&view, 324., 320., 0.);
+    let frame = f.layout(&view, width, 320., 0.);
     let mut top = 0.;
     for i in 0..6 {
         let ids = vec![format!("test-{i}")];
@@ -800,7 +855,6 @@ fn mixer_faders_wrap_and_bind_icons_to_their_own_session() -> Result<()> {
             );
         }
     }
-    Ok(())
 }
 
 /// Read only the audio lane. No system volume change, activation or input.
@@ -860,6 +914,7 @@ fn render_native_status_menus_in_both_themes() -> Result<()> {
             Page::Network,
             Page::Bluetooth,
             Page::Sound,
+            Page::Focus,
             Page::Center,
             Page::Display,
             Page::Details,
@@ -877,13 +932,7 @@ fn render_native_status_menus_in_both_themes() -> Result<()> {
                 f.mixer = true;
                 f.bus.data.audio.as_mut().unwrap().sessions = Some(mixer_sample(5));
             }
-            let width = if page == Page::Search {
-                400.
-            } else if page == Page::Center {
-                338.
-            } else {
-                324.
-            };
+            let width = render::desired_width(page);
             f.frame = f.layout(&look, width, 760., 0.);
             for scale in [1., 1.25, 1.5, 2.] {
                 let w = (f.frame.w * scale).round() as u32;
@@ -905,7 +954,7 @@ fn render_native_status_menus_in_both_themes() -> Result<()> {
                     .iter()
                     .filter(|pixel| {
                         pixel[3] > 230
-                            && if light {
+                            && if light && page != Page::Center {
                                 pixel[0] < 130
                             } else {
                                 pixel[0] > 160
@@ -1020,4 +1069,48 @@ fn global_menu_geometry_and_pixels() -> Result<()> {
         assert!(bar.heading_hits.is_empty());
     }
     Ok(())
+}
+
+#[test]
+fn focus_menu_binds_only_actions_supported_by_current_state() {
+    use super::focus::DurationChoice;
+    let mut f = fixture(Page::Focus);
+    let actions = |f: &Flyout| {
+        f.layout(&look(true), 308., 500., 0.)
+            .hits
+            .into_iter()
+            .filter_map(|h| match h.command {
+                Command::Change(Change::Focus(op)) => Some(op),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    f.bus.data.focus = Some(None);
+    assert!(actions(&f).is_empty());
+    f.bus.data.focus = Some(Some(true));
+    assert_eq!(actions(&f), vec![DurationChoice::Stop]);
+    f.bus.data.focus = Some(Some(false));
+    let off = actions(&f);
+    assert!(off.contains(&DurationChoice::Hour) && off.contains(&DurationChoice::Start));
+    assert!(!off.contains(&DurationChoice::Stop));
+}
+
+#[test]
+fn five_outputs_remain_a_single_panel_at_menu_scale() {
+    let mut f = fixture(Page::Sound);
+    let devices = &mut f.bus.data.audio.as_mut().unwrap().outputs;
+    for n in [4, 5] {
+        devices.push(Device {
+            id: n.to_string(),
+            name: "Studio monitor".into(),
+            default: false,
+        });
+    }
+    let w = render::desired_width(Page::Sound);
+    let frame = f.layout(&look(true), w, 360., 0.);
+    assert_eq!((w, frame.h, frame.max_scroll()), (308., 291., 0.));
+    let track = frame.hits.iter().find_map(|h| h.slider).unwrap().0;
+    assert_eq!((track.x, track.w, track.h), (34., 230., 6.));
+    let small = f.layout(&look(false), w, 156., 0.);
+    assert!(small.max_scroll() > 0.);
 }

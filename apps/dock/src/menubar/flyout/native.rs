@@ -158,6 +158,7 @@ pub(super) enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Change {
     Inbox(inbox::Action),
+    Focus(super::focus::DurationChoice),
     Power(devices::Energy),
     Input(isize, Option<keyboard::ImeMode>),
     Wifi(wifi::Change),
@@ -176,6 +177,7 @@ impl Change {
             Self::Audio(_) => Source::Audio,
             Self::Display(_) => Source::Display,
             Self::Inbox(_) => Source::Inbox,
+            Self::Focus(_) => Source::Focus,
             Self::Power(_) => Source::Power,
             Self::Input(..) => Source::Input,
         }
@@ -190,6 +192,7 @@ impl Change {
         match self {
             Self::Wifi(op) => wifi::change(op, alive),
             Self::Power(op) => op.apply(),
+            Self::Focus(choice) => choice.apply(),
             Self::Inbox(op) => inbox::apply(op, consent, alive),
             Self::Input(layout, mode) => input
                 .ok_or(Fault::Changed)?
@@ -212,6 +215,8 @@ impl Change {
     fn replaces(&self, old: &Change) -> bool {
         use audio::Change::*;
         match (self, old) {
+            // Commands are ordered. A -> B -> A must not collapse to B -> A.
+            (Self::Input(..), Self::Input(..)) => false,
             (Self::Audio(Input(a, _)), Self::Audio(Input(b, _))) => a == b,
             (Self::Audio(Session(a, _)), Self::Audio(Session(b, _))) => a == b,
             (Self::Radio(a, _), Self::Radio(b, _)) => a == b,
@@ -294,7 +299,14 @@ impl Snapshot {
     }
 }
 
+fn verified_input(rows: &[devices::Choice], layout: isize, mode: Option<keyboard::ImeMode>) -> bool {
+    rows.iter().any(|choice| {
+        choice.active && choice.handle == layout && choice.mode == mode
+    })
+}
+
 struct Job {
+    input_change: Option<keyboard::InputChange>,
     accessories: Option<Arc<Accessories>>,
     consent: Option<inbox::Request>,
     dates: calendar::Options,
@@ -350,7 +362,7 @@ impl Lane {
                     {
                         continue;
                     }
-                    let error = if apartment.is_some() {
+                    let mut error = if apartment.is_some() {
                         job.change.as_ref().and_then(|op| {
                             op.apply(job.access, &alive, job.input, job.consent).err()
                         })
@@ -360,12 +372,18 @@ impl Lane {
                     if !alive.load(Ordering::Acquire) {
                         continue;
                     }
+                    // The pre-click context still has the previous HKL.
+                    let input = if source == Source::Input {
+                        job.input.and_then(keyboard::Context::recapture)
+                    } else {
+                        job.input
+                    };
                     let result = if apartment.is_some() {
                         Snapshot::read(
                             source,
                             job.detail,
                             &alive,
-                            job.input,
+                            input,
                             job.dates,
                             job.accessories.as_deref(),
                             &mut mic,
@@ -373,6 +391,16 @@ impl Lane {
                     } else {
                         Err(Fault::Temporary)
                     };
+                    if let (Some(Change::Input(layout, mode)), Ok(Snapshot::Input(rows))) =
+                        (&job.change, &result)
+                        && error.is_none()
+                        && !verified_input(rows, *layout, *mode)
+                    {
+                        error = Some(Fault::Changed);
+                    }
+                    // Release the read barrier before the UI is woken. An abandoned
+                    // job releases it by Drop, including on popup teardown.
+                    drop(job.input_change);
                     if replies
                         .send(Reply {
                             source,
@@ -516,6 +544,8 @@ impl Bus {
         let consent =
             matches!(change, Some(Change::Inbox(inbox::Action::Authorize))).then(inbox::request);
         lane.push(Job {
+            input_change: matches!(change, Some(Change::Input(..)))
+                .then(keyboard::InputChange::begin),
             detail,
             change,
             access,
@@ -589,6 +619,7 @@ mod tests {
     use super::*;
     fn job(change: Option<Change>) -> Job {
         Job {
+            input_change: None,
             input: None,
             accessories: None,
             access: None,
@@ -598,6 +629,37 @@ mod tests {
             detail: true,
         }
     }
+    #[test]
+    fn mfw4_success_requires_actual_selected_layout_and_mode() {
+        use keyboard::ImeMode::{Direct, Native};
+        let mut rows = [devices::Choice {
+            handle: 1, name: String::new(), mode: Some(Native), active: true,
+        }];
+        assert!(verified_input(&rows, 1, Some(Native)));
+        assert!(!verified_input(&rows, 2, Some(Native)));
+        assert!(!verified_input(&rows, 1, Some(Direct)));
+        rows[0].active = false;
+        assert!(!verified_input(&rows, 1, Some(Native)));
+    }
+
+    #[test]
+    fn mfw4_repeated_input_commands_stay_fifo_across_coalesced_reads() -> Result<(), Fault> {
+        let (sender, rx) = mpsc::channel();
+        let mut lane = Lane { sender, inflight: true, queued: VecDeque::new(), busy: false };
+        for layout in [1, 2, 1] {
+            lane.push(job(None))?;
+            lane.push(job(Some(Change::Input(layout, None))))?;
+        }
+        for layout in [1, 2, 1] {
+            lane.inflight = false;
+            lane.kick()?;
+            assert_eq!(rx.try_recv().map(|j| j.change), Ok(Some(Change::Input(layout, None))));
+            assert!(lane.busy);
+        }
+        assert!(lane.queued.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn rapid_drag_keeps_final_release_but_close_cancels_reads_and_delayed_toggles() {
         let (sender, rx) = mpsc::channel();

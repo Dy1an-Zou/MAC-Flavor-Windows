@@ -375,16 +375,18 @@ impl App {
             }
             Role::Start => Some(self.open_start(self.start_anchor())),
             Role::Window => window_of(&id).and_then(|hwnd| self.activating(vec![hwnd])),
-            Role::Shortcuts => self.folder_menu(id)?,
-            Role::Trash => Some(Outside::Open(id)),
-            Role::PinnedFolder | Role::Folder => {
-                if folder_was_open.as_deref() != Some(id.as_str()) {
-                    self.open_stack_on(self.input, role, &id)?
-                } else {
-                    self.dismiss_stack()?;
-                    None
-                }
-            }
+            Role::Folder | Role::PinnedFolder | Role::Trash => super::folders::folder_click(
+                role,
+                id,
+                folder_was_open.as_deref(),
+                |path| match path {
+                    Some(path) => self.open_stack_on(self.input, role, path),
+                    None => {
+                        self.dismiss_stack()?;
+                        Ok(None)
+                    }
+                },
+            )?,
             Role::Separator => None,
         })
     }

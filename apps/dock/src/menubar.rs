@@ -16,6 +16,7 @@ mod flyout;
 mod hive;
 pub(crate) mod island;
 pub(crate) mod keyboard;
+mod input_feed;
 mod layout;
 mod lifecycle;
 mod merged;
@@ -26,9 +27,11 @@ pub(crate) mod panels;
 mod render;
 pub(crate) mod shelf_panel;
 mod status_tip;
+mod timing;
 mod usage_capsules;
 mod visibility;
 mod wallpaper;
+mod volume_mixer;
 mod window;
 
 #[cfg(test)]
@@ -82,6 +85,7 @@ use crate::{
     usage::{ActiveProviders, Monitor as UsageMonitor, Provider, Snapshot},
 };
 
+pub(crate) use clock::{days_from_civil, short_date};
 use controls::media_time;
 use island::IslandGeometry;
 use paint::rgba;
@@ -89,6 +93,7 @@ pub use shelf_panel::ShelfDrag;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusMenu {
+    Quotes,
     Sound,
     Power,
 }
@@ -168,6 +173,8 @@ const INPUT_EVERY_MS: u32 = 250;
 /// Redraws the clock each second while Windows shows seconds in the taskbar
 /// clock; the minute tick still does the rest.
 const SECONDS_TIMER: usize = 13;
+/// Throttles per-app CoreAudio volume writes during mixer slider dragging.
+const APP_VOLUME_TIMER: usize = 14;
 const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
 const PANEL_CLOSE_DONE: u32 = WM_APP + 36;
@@ -178,6 +185,8 @@ const ACCESSORIES_CHANGED: u32 = WM_APP + 30;
 /// Starts dragging a file of the shelf out (`wParam`: its id), from the
 /// window's own message so no dock state is borrowed during the drag.
 const SHELF_DRAG: u32 = WM_APP + 57;
+/// Posted by `AppVolumeWorker` when background session/icon loading finishes.
+const APP_SESSIONS_LOADED: u32 = WM_APP + 59;
 
 const CLOCK_TIMER: usize = 1;
 const POINTER_TIMER: usize = 2;
@@ -285,7 +294,23 @@ enum Action {
     Bluetooth,
     /// The system monitor: Task Manager, which lists what uses each.
     SystemMonitor,
+    /// The user's phrase: the menu to choose another.
+    Quote,
+    /// The weather: its forecast.
+    Weather,
 }
+
+/// The weather as the bar shows it, read by the Dock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarWeather {
+    pub degrees: String,
+    pub glyph: crate::gfx::WeatherGlyph,
+    /// The sky in words and the place, on hover.
+    pub tip: String,
+}
+
+/// What a `BarWeather` was made from.
+pub type WeatherKey = (u64, Language, muelle_config::WeatherTemperatureUnit);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuBarWidgets {
@@ -391,6 +416,7 @@ struct Look {
     accessories: [Option<AccessoryReading>; 3],
     /// The system monitor's lines (see `MenuBar::monitor_lines`) while on.
     monitor: Option<[String; 4]>,
+    weather: Option<Arc<BarWeather>>,
     language: Language,
     screen: RECT,
     scale: f32,
@@ -412,6 +438,8 @@ struct Look {
     /// as macOS does on the menu bars of the other displays.
     dim_app: bool,
     clock: String,
+    /// The user's phrase that shows now.
+    quote: Option<String>,
     /// The input language indicator, when more than one is installed.
     input: Option<String>,
     battery: Option<Battery>,
@@ -440,6 +468,8 @@ struct Look {
     /// The island's shelf, and whether files are being dragged over it.
     shelf: crate::shelf::Snapshot,
     shelf_dropping: bool,
+    volume_mixer_expanded: bool,
+    app_sessions: Vec<volume_mixer::AppSessionView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,6 +578,7 @@ impl Look {
             Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
             Some(Island::Music) => self.player_height(),
             Some(Island::Status) => 0.0,
+            Some(Island::Volume) => volume_mixer::VERTICAL_PANEL_HEIGHT,
             Some(Island::Notice) => NOTICE_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
             Some(Island::Hive) => hive::HEIGHT,
@@ -572,6 +603,7 @@ impl Look {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Island {
+    Volume,
     Hive,
     Music,
     Usage,
@@ -586,7 +618,7 @@ pub(crate) enum Island {
 impl Island {
     /// Whether it hangs under an icon of the bar rather than the island.
     fn hangs_from_icon(self) -> bool {
-        self == Island::Status
+        matches!(self, Island::Status | Island::Volume)
     }
 }
 
@@ -656,6 +688,9 @@ pub(crate) enum IslandAction {
     Media(MediaControl),
     Player(u64),
     Volume(VolumeTrack),
+    AppVolume(usize, VolumeTrack),
+    ToggleAppMute(usize),
+    ToggleVerticalMixer,
     Seek(Span),
     Mute,
     Refresh,
@@ -803,6 +838,20 @@ pub(crate) struct VolumeControls {
     pub(crate) geometry: IslandGeometry,
     pub(crate) length: f32,
     pub(crate) horizontal: bool,
+    /// Optional column center X when rendered inside the expanded vertical mixer.
+    pub(crate) center_x: Option<f32>,
+    pub(crate) position_percent: Option<u8>,
+    pub(crate) label_percent: u8,
+}
+
+/// GPU-retained vertical slider for a per-app volume column.
+pub(crate) struct AppSliderControls {
+    pub(crate) fill: CompositionRoundedRectangleGeometry,
+    pub(crate) value: SpriteVisual,
+    pub(crate) geometry: IslandGeometry,
+    pub(crate) length: f32,
+    pub(crate) center_x: f32,
+    pub(crate) top_y: f32,
     pub(crate) position_percent: Option<u8>,
     pub(crate) label_percent: u8,
 }
@@ -870,6 +919,47 @@ impl ProgressControls {
     }
 }
 
+impl AppSliderControls {
+    pub(crate) fn move_to(&mut self, percent: u8) -> Result<()> {
+        if self.position_percent == Some(percent) {
+            return Ok(());
+        }
+        let px = |v| self.geometry.px(v);
+        let filled = self.length * f32::from(percent.min(100)) / 100.0;
+        self.fill.SetSize(Vector2::new(px(4.0), filled))?;
+        self.fill
+            .SetOffset(Vector2::new(0.0, self.length - filled))?;
+        self.fill
+            .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
+        self.position_percent = Some(percent);
+        Ok(())
+    }
+
+    pub(crate) fn paint(&mut self, gfx: &Gfx, percent: u8) -> Result<()> {
+        self.move_to(percent)?;
+        if self.label_percent != percent {
+            let label = gfx.text_brush_sized(
+                &format!("{percent}%"),
+                self.geometry.scale,
+                10.5,
+                false,
+                self.geometry.ink(),
+            )?;
+            self.value
+                .SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
+            self.value
+                .SetSize(Vector2::new(label.width, label.height))?;
+            self.value.SetOffset(Vector3::new(
+                self.center_x - label.width / 2.0,
+                self.top_y,
+                0.0,
+            ))?;
+            self.label_percent = percent;
+        }
+        Ok(())
+    }
+}
+
 impl VolumeControls {
     pub(crate) fn move_to(&mut self, percent: u8) -> Result<()> {
         if self.position_percent == Some(percent) {
@@ -906,8 +996,9 @@ impl VolumeControls {
             )?;
             value.SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
             value.SetSize(Vector2::new(label.width, label.height))?;
+            let center_x = self.center_x.unwrap_or(self.geometry.width / 2.0);
             value.SetOffset(Vector3::new(
-                (self.geometry.width - label.width) / 2.0,
+                center_x - label.width / 2.0,
                 self.geometry.px(12.0),
                 0.0,
             ))?;
@@ -926,8 +1017,12 @@ impl Drop for ExitAnimation {
 pub struct MenuBar {
     flyout: Option<Box<flyout::Flyout>>,
     status_pressed: Option<Action>,
+    pending_input_press: bool,
     bar_tray_drag: Option<flyout::BarTrayDrag>,
     status_strip: Option<render::StatusStrip>,
+    labels: render::Labels,
+    input_feed: input_feed::Feed,
+    metrics: timing::Metrics,
     bluetooth: Option<bluetooth::Monitor>,
     /// In the bar row, where the pointer keeps the volume slider open: the
     /// speaker and the width of the slider under it. Empty while closed.
@@ -953,6 +1048,7 @@ pub struct MenuBar {
     /// The system monitor's counters, only while it samples (issue #64).
     monitor: Option<muelle_shell::monitor::Sampler>,
     monitor_reading: muelle_shell::monitor::Reading,
+    weather: Option<(WeatherKey, Arc<BarWeather>)>,
     monitor_shared: bool,
     /// Widest each monitor column has been at this scale: digits changing
     /// width must not shift the rest of the bar every two seconds.
@@ -1005,6 +1101,9 @@ pub struct MenuBar {
     /// What the clock opens (`Config::menu_bar_clock_target`). Not drawn, so
     /// it lives outside `widgets` and changing it redraws nothing.
     clock_target: Option<String>,
+    quotes: crate::quote::Quotes,
+    /// The time left to concentrate, in the phrase's place.
+    focus: Option<String>,
     /// Shared with the Dock's card; `App` owns it and is told of its changes.
     usage: Option<Rc<UsageMonitor>>,
     /// Where each provider sits in the closed island, as screen x.
@@ -1051,6 +1150,7 @@ pub struct MenuBar {
     volume_target: Option<u8>,
     /// Fractional touchpad motion belongs to one output, never its volume.
     wheel: controls::Wheel,
+    app_wheel_remainder: f32,
     /// The last movement of a touchpad over the volume.
     touchpad_at: Option<Instant>,
     volume_controls: Option<VolumeControls>,
@@ -1134,6 +1234,15 @@ pub struct MenuBar {
     notifications: ToastSummary,
     notifications_seen: i64,
     notifications_silenced: bool,
+    /// Vertical per-app volume mixer state (loaded off the UI thread).
+    app_volume_worker: volume_mixer::AppVolumeWorker,
+    app_sessions: Vec<volume_mixer::LoadedAppSession>,
+    volume_mixer_expanded: bool,
+    app_volume_drag: Option<(usize, VolumeTrack)>,
+    suppress_app_volume_release: bool,
+    app_volume_controls: Vec<(usize, AppSliderControls)>,
+    pending_app_volume: Option<(usize, u8)>,
+    app_tip_zones: Vec<(usize, (f32, f32, f32, f32))>,
 }
 
 /// What a copy of the bar on another display needs of its own.
@@ -1167,6 +1276,7 @@ pub enum StatusEvent {
 
 /// What reaches a copy of the bar on another display (see `mirror_proc`).
 pub enum MirrorEvent {
+    OutsideClick,
     /// Button down: a seek or volume drag may start.
     Press(f32, f32),
     /// Button up: ends a drag, or else is a click.
@@ -1182,9 +1292,27 @@ pub enum MirrorEvent {
     FinishWindowShrink,
     Scroll(POINT, i16),
     VolumeFlush,
+    AppVolumeFlush,
+    AppSessionsLoaded,
     ProgressTick,
     Dismiss,
-    OutsideClick,
+    /// A key for its music popup, and whether it is a repetition.
+    Key(u16, bool),
+    Char(u16),
+    FocusLost,
     /// The secondary display's DPI changed; refresh this copy at its new scale.
     DpiChanged,
+}
+
+impl MenuBar {
+    pub fn quote_anchor(&self, x:f32,y:f32) -> Option<POINT> {
+        if y < 0. || y >= (self.bounds.bottom - self.bounds.top) as f32 {return None;}
+        self.zones.iter().find(|(l,r,a)| *a == Action::Quote && x >= *l && x < *r).map(|(l,r,_)| POINT{x:self.bounds.left+((l+r)*0.5) as i32, y:self.bounds.bottom+(6.0*self.scale).round() as i32})
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hive_and_mixer_deliver_independent_window_messages() {
+    assert_ne!(HIVE_CHANGED, APP_SESSIONS_LOADED);
 }

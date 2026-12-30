@@ -22,7 +22,7 @@ use super::{StatusEvent, flyout};
 use crate::app;
 
 use super::{
-    ACCESSORIES_CHANGED, AUDIO_CHANGED, AUDIO_TICK, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
+    ACCESSORIES_CHANGED, APP_SESSIONS_LOADED, APP_VOLUME_TIMER, AUDIO_CHANGED, AUDIO_TICK, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
     DISMISS_ISLAND, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, INPUT_TIMER, ISLAND_HOVER_TIMER,
     MEDIA_CHANGED, MONITOR_TIMER, MUSIC_FOCUS_LOST, MUSIC_LEVELS_CHANGED, MirrorEvent,
     NOTICE_TIMER, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER,
@@ -107,8 +107,7 @@ pub(super) fn hit_test(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 pub(super) static ISLAND_HOOK_WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 /// The window of a copy of the bar on another display: the bar's gestures,
-/// popups and hiding, as on the primary bar. No keyboard: the music popup's
-/// Space shortcut is the primary bar's.
+/// popups, hiding and music keys, as on the primary bar.
 pub(super) unsafe extern "system" fn mirror_proc(
     hwnd: HWND,
     msg: u32,
@@ -116,32 +115,28 @@ pub(super) unsafe extern "system" fn mirror_proc(
     l: LPARAM,
 ) -> LRESULT {
     let at = || ((l.0 & 0xFFFF) as i16 as f32, (l.0 >> 16) as i16 as f32);
+    let _latency = super::timing::Click::start(msg, true);
     if let Some(event) = status_message(msg, w) {
         app::menu_bar_status_event(hwnd, event);
         return LRESULT(0);
     }
     let event = match msg {
-        WM_CHAR => {
-            app::menu_bar_status_event(hwnd, StatusEvent::Char(w.0 as u16));
-            return LRESULT(0);
-        }
-        WM_KEYDOWN => {
-            if l.0 as usize & (1 << 30) == 0 || !matches!(w.0, 0x0d | 0x1b | 0x20) {
-                app::menu_bar_status_event(hwnd, StatusEvent::Key(w.0 as u16));
-            }
-            return LRESULT(0);
-        }
-        WM_ACTIVATE if w.0 & 0xffff == 0 => {
-            unsafe {
-                let _ = PostMessageW(Some(hwnd), flyout::FOCUS_LOST, WPARAM(0), LPARAM(0));
-            }
-            return LRESULT(0);
-        }
+        // The same key path as the primary bar dispatches to the active panel.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // DirectComposition renders the window (`WS_EX_NOREDIRECTIONBITMAP`);
         // never let `DefWindowProcW` run GDI background erasure on resize.
         WM_ERASEBKGND => return LRESULT(1),
         WM_CLOSE => MirrorEvent::Dismiss,
+        WM_KEYDOWN => MirrorEvent::Key(w.0 as u16, l.0 as usize & (1 << 30) != 0),
+        WM_CHAR => MirrorEvent::Char(w.0 as u16),
+        // As on the primary bar: look again once the focus has settled.
+        WM_ACTIVATE if w.0 & 0xffff == 0 => {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), MUSIC_FOCUS_LOST, WPARAM(0), LPARAM(0));
+            }
+            return LRESULT(0);
+        }
+        MUSIC_FOCUS_LOST => MirrorEvent::FocusLost,
         WM_LBUTTONDOWN => {
             launcher::note_menu_bar_press();
             let (x, y) = at();
@@ -182,6 +177,8 @@ pub(super) unsafe extern "system" fn mirror_proc(
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => MirrorEvent::FinishPanelClose(None),
         WM_TIMER if w.0 == HIDE_ANIMATION_TIMER => MirrorEvent::FinishHide(None),
         WM_TIMER if w.0 == VOLUME_TIMER => MirrorEvent::VolumeFlush,
+        WM_TIMER if w.0 == APP_VOLUME_TIMER => MirrorEvent::AppVolumeFlush,
+        APP_SESSIONS_LOADED => MirrorEvent::AppSessionsLoaded,
         WM_TIMER if w.0 == PROGRESS_TIMER => MirrorEvent::ProgressTick,
         HIDE_ANIMATION_DONE => MirrorEvent::FinishHide(Some(w.0)),
         PANEL_CLOSE_DONE => MirrorEvent::FinishPanelClose(Some(w.0)),
@@ -235,6 +232,7 @@ pub(super) unsafe extern "system" fn bar_proc(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    let _latency = super::timing::Click::start(msg, false);
     if let Some(event) = status_message(msg, w) {
         app::menu_bar_status_event(hwnd, event);
         return LRESULT(0);
@@ -270,7 +268,7 @@ pub(super) unsafe extern "system" fn bar_proc(
                 }
             }
         }
-        MUSIC_FOCUS_LOST => app::menu_bar_music_focus_lost(),
+        MUSIC_FOCUS_LOST | WM_CANCELMODE => app::menu_bar_music_focus_lost(),
         super::HIVE_CHANGED => app::menu_bar_hive_changed(),
         WM_TIMER if w.0 == super::hive::ROOM_TIMER => app::menu_bar_hive_tick(hwnd),
         TRAY_CHANGED => app::menu_bar_tray_changed(false),
@@ -309,9 +307,11 @@ pub(super) unsafe extern "system" fn bar_proc(
         WM_TIMER if w.0 == POINTER_TIMER => app::menu_bar_check_pointer(),
         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => app::menu_bar_island_hover_tick(),
         WM_TIMER if w.0 == VOLUME_TIMER => app::menu_bar_volume_flush(),
+        WM_TIMER if w.0 == APP_VOLUME_TIMER => app::menu_bar_app_volume_flush(),
+        APP_SESSIONS_LOADED => app::menu_bar_app_sessions_loaded(),
         WM_TIMER if w.0 == PROGRESS_TIMER => app::menu_bar_progress_tick(),
         WM_TIMER if w.0 == MONITOR_TIMER => app::menu_bar_monitor_tick(),
-        WM_TIMER if w.0 == INPUT_TIMER => app::menu_bar_input_tick(),
+        WM_TIMER if w.0 == INPUT_TIMER => app::menu_bar_input_tick(true),
         WM_TIMER if w.0 == SECONDS_TIMER => app::menu_bar_seconds_tick(),
         WM_TIMER if w.0 == NOTICE_TIMER => app::menu_bar_claude_changed(),
         WM_TIMER if w.0 == TRACK_GAP_TIMER => app::menu_bar_media_changed(),

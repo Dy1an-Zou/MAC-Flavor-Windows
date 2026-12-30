@@ -412,20 +412,67 @@ pub fn energy_saver_on() -> bool {
 /// and the same letters type differently in each mode.
 #[must_use]
 pub fn input_language() -> Option<String> {
+    sync_input_language().0
+}
+
+/// Keep the original display fallback, but do not time out an IME and
+/// report a language-only fallback as a complete startup sample.
+#[must_use]
+pub fn sync_input_language() -> (Option<String>, bool) {
+    use crate::keyboard::{Context, ImeMode, ime_glyph};
+    let Some(context) = Context::current() else { return (None, false) };
+    let mode = context.ime_mode();
+    let label = language_label(context.layout, mode);
+    let confirmed = (mode.is_some() || ime_glyph(context.layout, ImeMode::Direct).is_none())
+        && (label.is_some() || !has_input_indicator(context));
+    (label, confirmed)
+}
+
+/// A missing indicator is a valid answer. A missing mode on an IME is not.
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputReading {
+    Ready(Option<String>),
+    Unavailable,
+}
+
+#[must_use]
+pub fn has_input_indicator(context: crate::keyboard::Context) -> bool {
+    use crate::keyboard::{ImeMode, ime_glyph};
+    // SAFETY: Read-only count, without requesting any layout handles.
+    ime_glyph(context.layout, ImeMode::Direct).is_some()
+        || unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList(None) } >= 2
+}
+
+#[must_use]
+pub fn read_input_language(context: crate::keyboard::Context) -> InputReading {
+    use crate::keyboard::{ImeMode, ime_glyph};
+    if !context.still_valid() {
+        return InputReading::Unavailable;
+    }
+    let mode = context.ime_mode();
+    if (mode.is_none() && ime_glyph(context.layout, ImeMode::Direct).is_some())
+        || !context.still_valid()
+    {
+        return InputReading::Unavailable;
+    }
+    match language_label(context.layout, mode) {
+        Some(label) => InputReading::Ready(Some(label)),
+        None if !has_input_indicator(context) => InputReading::Ready(None),
+        None => InputReading::Unavailable,
+    }
+}
+
+fn language_label(layout: isize, mode: Option<crate::keyboard::ImeMode>) -> Option<String> {
     use windows::Win32::{
         Globalization::LCIDToLocaleName, UI::Input::KeyboardAndMouse::GetKeyboardLayoutList,
     };
-    // Each thread has its own layout: the one that matters is in front.
-    let context = crate::keyboard::Context::current()?;
-    let glyph = context
-        .ime_mode()
-        .and_then(|mode| crate::keyboard::ime_glyph(context.layout, mode));
+    let glyph = mode.and_then(|mode| crate::keyboard::ime_glyph(layout, mode));
     // SAFETY: Read-only queries; `name` is a valid buffer for the locale name.
     unsafe {
         if glyph.is_none() && GetKeyboardLayoutList(None) < 2 {
             return None;
         }
-        let language = (context.layout as usize & 0xFFFF) as u32;
+        let language = (layout as usize & 0xFFFF) as u32;
         let mut name = [0u16; 85];
         let len = usize::try_from(LCIDToLocaleName(language, Some(&mut name), 0)).ok()?;
         let tag = String::from_utf16_lossy(name.get(..len.checked_sub(1)?)?);
@@ -590,29 +637,35 @@ pub fn window_screen(window: isize) -> Option<RECT> {
     }
 }
 
+/// This thread sees every display in its own physical pixels while it lives.
+pub(crate) struct PerMonitorDpi(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+
+impl PerMonitorDpi {
+    pub(crate) fn enter() -> Self {
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+        };
+        // SAFETY: Changes only this thread's DPI context, restored on drop.
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+}
+
+impl Drop for PerMonitorDpi {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            // SAFETY: Restores this thread's previous DPI context.
+            unsafe {
+                windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+}
+
 /// Each connected display with its scale, the primary first, in physical
 /// pixels even when the calling process is not DPI aware.
 #[must_use]
 pub fn monitors() -> Vec<Monitor> {
-    use windows::Win32::UI::HiDpi::{
-        DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        SetThreadDpiAwarenessContext,
-    };
-    struct Restore(DPI_AWARENESS_CONTEXT);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if !self.0.0.is_null() {
-                // SAFETY: Restores this thread's previous DPI context.
-                unsafe {
-                    SetThreadDpiAwarenessContext(self.0);
-                }
-            }
-        }
-    }
-    // SAFETY: Changes only this thread's DPI context, restored on return.
-    let _restore = Restore(unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-    });
+    let _dpi = PerMonitorDpi::enter();
     let primary = primary_monitor();
     let mut all: Vec<Monitor> = monitor_rects()
         .into_iter()
@@ -752,7 +805,8 @@ pub enum UiLanguage {
     English,
     French,
     German,
-    Chinese,
+    ChineseSimplified,
+    ChineseTraditional,
     Hindi,
     Arabic,
     Bengali,
@@ -760,6 +814,7 @@ pub enum UiLanguage {
     Russian,
     Korean,
     Persian,
+    Turkish,
 }
 
 /// The Windows display language, or English when Muelle has no text in it.
@@ -771,12 +826,17 @@ pub fn ui_language() -> UiLanguage {
 }
 
 fn ui_language_from_id(language: u16) -> UiLanguage {
+    match language {
+        0x0404 | 0x0C04 | 0x1404 | 0x7C04 => return UiLanguage::ChineseTraditional,
+        0x0804 | 0x1004 => return UiLanguage::ChineseSimplified,
+        _ => {}
+    }
     // PRIMARYLANGID: regional variants share the low ten bits.
     match language & 0x3FF {
         0x0A => UiLanguage::Spanish,
         0x0C => UiLanguage::French,
         0x07 => UiLanguage::German,
-        0x04 => UiLanguage::Chinese,
+        0x04 => UiLanguage::ChineseSimplified,
         0x39 => UiLanguage::Hindi,
         0x01 => UiLanguage::Arabic,
         0x45 => UiLanguage::Bengali,
@@ -784,6 +844,7 @@ fn ui_language_from_id(language: u16) -> UiLanguage {
         0x19 => UiLanguage::Russian,
         0x12 => UiLanguage::Korean,
         0x29 => UiLanguage::Persian,
+        0x1F => UiLanguage::Turkish,
         _ => UiLanguage::English,
     }
 }
@@ -1118,8 +1179,10 @@ mod language_tests {
             (0x0409, UiLanguage::English),
             (0x080A, UiLanguage::Spanish),
             (0x0C0C, UiLanguage::French),
-            (0x0804, UiLanguage::Chinese),
-            (0x1004, UiLanguage::Chinese),
+            (0x0804, UiLanguage::ChineseSimplified),
+            (0x1004, UiLanguage::ChineseSimplified),
+            (0x0404, UiLanguage::ChineseTraditional),
+            (0x0C04, UiLanguage::ChineseTraditional),
             (0x0439, UiLanguage::Hindi),
             (0x0401, UiLanguage::Arabic),
             (0x0C01, UiLanguage::Arabic),
@@ -1131,6 +1194,7 @@ mod language_tests {
             (0x0819, UiLanguage::Russian),
             (0x0412, UiLanguage::Korean),
             (0x0429, UiLanguage::Persian),
+            (0x041F, UiLanguage::Turkish),
             (0x0407, UiLanguage::German),
             (0x0807, UiLanguage::German),
             (0x0C07, UiLanguage::German),

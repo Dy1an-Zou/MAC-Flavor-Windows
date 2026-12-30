@@ -70,18 +70,24 @@ fn rejects_lookalikes_partial_slide_and_unrelated_views() {
     assert!(!c.fits(r, 2.));
 }
 #[test]
-fn approach_yields_in_display_pixels_without_stealing_remote_pointer() {
-    let r = RECT {
-        left: -800,
-        right: -8,
-        top: 28,
-        bottom: 332,
-    };
-    assert!(handoff::close_to(r, POINT { x: -884, y: 28 }, 2.));
-    assert!(!handoff::close_to(r, POINT { x: -885, y: 28 }, 2.));
-    assert!(!handoff::close_to(r, POINT { x: -881, y: 28 }, 1.));
-    assert!(handoff::close_to(r, POINT { x: -60, y: 406 }, 2.));
-    assert!(!handoff::close_to(r, POINT { x: -60, y: 420 }, 2.));
+fn approach_hover_and_leave_keep_the_skin_unless_native_access_is_needed() {
+    for (x, y) in [
+        (-885, 28),
+        (-884, 28),
+        (32, 60),
+        (400, 150),
+        (720, 104),
+        (720, 104),
+        (640, 104),
+        (760, 278),
+        (880, 380),
+    ] {
+        let pt = Some(POINT { x, y });
+        assert!(!handoff::native_for(false, pt, false));
+        assert!(handoff::native_for(true, pt, false));
+        assert!(handoff::native_for(false, pt, true));
+    }
+    assert!(handoff::native_for(false, None, false));
 }
 
 fn fixture() -> visible::Card {
@@ -442,10 +448,9 @@ fn live_sample() -> Result<()> {
             target.iter().all(|&h| h == hwnd || h == overlay),
             "unexpected hit"
         );
-        let near = handoff::nearby(hwnd, r, scale);
         ensure!(
-            preview.advance(current, near),
-            "preview surrendered, cursor or keyboard approaching = {near}"
+            preview.advance(current, handoff::requires_native(hwnd)),
+            "preview lost the shell or native access became necessary"
         );
         for item in rx.try_iter() {
             let mut sample = item.context("sample replaced or unavailable")?;
@@ -461,16 +466,14 @@ fn live_sample() -> Result<()> {
         shown_blue >= 3 && shown_blue > native_blue,
         "missing presented bell"
     );
-    // Supply a test point to the decision only; never send input.
-    let near = handoff::close_to(
-        r,
-        POINT {
-            x: card.rect.left,
-            y: card.rect.top,
-        },
-        scale,
-    );
-    ensure!(!preview.advance(visible_rect(hwnd, pid).context("ended")?, near));
+    // Exercise the transition with fixture state only. No input is sent.
+    let pt = Some(POINT {
+        x: card.rect.left,
+        y: card.rect.top,
+    });
+    let current = visible_rect(hwnd, pid).context("ended")?;
+    ensure!(preview.advance(current, handoff::native_for(false, pt, false)));
+    ensure!(!preview.advance(current, handoff::native_for(true, pt, false)));
     drop(preview);
     let wait_home = || -> Result<()> {
         let until = Instant::now() + Duration::from_millis(500);
@@ -507,7 +510,7 @@ fn live_sample() -> Result<()> {
             visual_test::pump();
             std::thread::sleep(Duration::from_millis(20));
             let now = visible_rect(hwnd, pid).context("recovery sample ended")?;
-            ensure!(Instant::now() < due && test.advance(now, handoff::nearby(hwnd, r, scale)));
+            ensure!(Instant::now() < due && test.advance(now, handoff::requires_native(hwnd)));
             if now.left > r.right {
                 break;
             }

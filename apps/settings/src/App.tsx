@@ -11,6 +11,8 @@ import {
   type DockAutoHideSpeed,
   type DockHidingMode,
   type IconStyle,
+  type ExplorerIcon,
+  type StartIcon,
   type GenieSpeed,
   type MascotCharacter,
   type IslandStyle, type IslandPosition, type PlayerStyle,
@@ -27,7 +29,10 @@ import {
   USAGE_INNER_SPACING,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
+  type MascotArt,
   type MenuBarIcon,
+  linkedMascot,
+  readMascot,
   menuIconPreview,
   pickMenuIcon,
   checkUpdate,
@@ -42,6 +47,7 @@ import {
   logError,
   takeSettingsTarget,
   openReleaseNotes,
+  openMascotGallery,
   openRepository,
   diagnostics,
   importSettings,
@@ -52,15 +58,18 @@ import {
 } from "./config";
 import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
 import {
-  AccessoriesTilePreview, DisplaysTilePreview, DockCardIcon, DockCardsPreview, DockDensityPreview, DockItemPreview, DockPreview, HidingPreview, HoverPreview,
+  AccessoriesTilePreview, WeatherTilePreview, DisplaysTilePreview, DockCardIcon, DockCardsPreview, DockDensityPreview, DockIconPreview, DockItemPreview, DockPreview, HidingPreview, HoverPreview,
   IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, MusicVisualizerPreview, NotificationsTilePreview, PlayerStylePreview, SettingIcon,
   SpeedPreview, ThemePreview, UsageGaugePreview, UsageTilePreview, IconStylePreview, TintSwatches,
 } from "./visuals";
+import { DesktopDateSettings } from "./DesktopDateSettings";
 import { type SectionId, SectionIcon } from "./icons";
 import { MenuLayoutEditor } from "./MenuLayoutEditor";
 import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
+import { MascotMaker } from "./MascotMaker";
+import { DockQuoteRows, QuotesCard } from "./QuotesCard";
 import { WeatherSettings } from "./WeatherSettings";
 import { type Texts, type ResolvedLanguage, LANGUAGE_OPTIONS, resolveLanguage, loadTexts, textsFor } from "./i18n";
 
@@ -106,6 +115,11 @@ export function App() {
   const animations = windowsPreferences?.animations ?? true;
   const [section, setSection] = useState<SectionId>("dock");
   const [weatherTarget, setWeatherTarget] = useState(0);
+  const openWeatherSettings = useCallback(() => {
+    setSection("dock");
+    setWeatherTarget((current) => current + 1);
+  }, []);
+  const [quotesTarget, setQuotesTarget] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "checking" });
@@ -121,8 +135,21 @@ export function App() {
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const pending = useRef<Partial<Config> | null>(null);
   const pendingMascotPreview = useRef(false);
+  const [makingMascot, setMakingMascot] = useState(false);
+  const [mascotLink, setMascotLink] = useState<string | null>(null);
+  const [ownMascot, setOwnMascot] = useState<MascotArt | null>(null);
+  const mascotDesign = config?.mascotDesign ?? null;
+  useEffect(() => {
+    if (!mascotDesign) return setOwnMascot(null);
+    let current = true;
+    readMascot(JSON.stringify(mascotDesign)).then(({ art }) => { if (current) setOwnMascot(art); }, () => { if (current) setOwnMascot(null); });
+    return () => { current = false; };
+  }, [mascotDesign]);
   const writes = useRef(Promise.resolve(true));
   const importing = useRef(false);
+  const autostartWrites = useRef(Promise.resolve());
+  const autostartConfirmed = useRef(false);
+  const autostartRevision = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const resetTimer = useRef<number | undefined>(undefined);
 
@@ -156,10 +183,13 @@ export function App() {
 
   const drainSettings = useCallback(async () => {
     let drained: Promise<boolean>;
+    let startup: Promise<void>;
     do {
       drained = flushSettings();
-      if (!await drained) return false;
-    } while (pending.current || writes.current !== drained);
+      startup = autostartWrites.current;
+      const [saved] = await Promise.all([drained, startup]);
+      if (!saved) return false;
+    } while (pending.current || writes.current !== drained || autostartWrites.current !== startup);
     return true;
   }, [flushSettings]);
 
@@ -197,6 +227,7 @@ export function App() {
       .then(([loaded, starts]) => {
         if (!alive) return;
         setConfig(loaded);
+        autostartConfirmed.current = starts;
         setAutostartState(starts);
         // Only check this fork's update channel when enabled.
         if (!loaded.checkUpdates) {
@@ -209,9 +240,15 @@ export function App() {
       })
       .catch((error) => alive && setFailed(String(error)));
     // The search window's "settings" result opens this app at its page, and
-    // the island's menu at the Island page.
+    // the island's menu at the Island page. The phrases' menus open the menu
+    // bar or the Dock page, at the phrases.
     const openSection = (wanted: string | null) => {
-      if (alive && (wanted === "search" || wanted === "island")) setSection(wanted);
+      if (!alive) return;
+      if (wanted === "search" || wanted === "island" || wanted === "desktop") setSection(wanted);
+      if (wanted === "menubar" || wanted === "dock") {
+        setSection(wanted);
+        setQuotesTarget(true);
+      }
     };
     initialSection().then(openSection).catch(() => { });
     const shown = listen<string>("show-section", ({ payload }) => openSection(payload));
@@ -224,10 +261,7 @@ export function App() {
     });
     const readTarget = () => {
       void takeSettingsTarget().then((target) => {
-        if (alive && target === "weather") {
-          setSection("dock");
-          setWeatherTarget((current) => current + 1);
-        }
+        if (alive && target === "weather") openWeatherSettings();
       }).catch(logError("settings target"));
     };
     // Subscribe before consuming the initial target; the native one-shot state
@@ -239,6 +273,19 @@ export function App() {
       if (alive) readTarget();
       return () => { };
     });
+    // "Use in Muelle" on the site: it is shown first, and used if they want.
+    const readMascotLink = () => {
+      void linkedMascot().then((link) => {
+        if (!alive || !link) return;
+        setSection("dock");
+        setMakingMascot(true);
+        setMascotLink(link);
+      }).catch(logError("mascot link"));
+    };
+    const mascotLinks = listen("show-mascot", readMascotLink).then((unlisten) => {
+      if (alive) readMascotLink();
+      return unlisten;
+    }).catch(() => () => { });
     let closing = false;
     const close = getCurrentWindow().onCloseRequested(async (event) => {
       if (!alive || closing) {
@@ -259,9 +306,16 @@ export function App() {
       progress.then((unlisten) => unlisten()).catch(() => { });
       shown.then((unlisten) => unlisten()).catch(() => { });
       navigation.then((unlisten) => unlisten()).catch(() => { });
+      mascotLinks.then((unlisten) => unlisten()).catch(() => { });
       close.then((unlisten) => unlisten()).catch(() => { });
     };
-  }, [flushSettings, drainSettings]);
+  }, [flushSettings, drainSettings, openWeatherSettings]);
+
+  useEffect(() => {
+    if (!config || !quotesTarget) return;
+    document.getElementById("quotes-settings")?.scrollIntoView({ block: "center" });
+    setQuotesTarget(false);
+  }, [config, section, quotesTarget]);
 
   useEffect(() => {
     if (config && section === "dock" && weatherTarget) {
@@ -289,11 +343,27 @@ export function App() {
     }
   }, [flushSettings]);
 
+  const showMascotMaker = makingMascot && (Boolean(config?.mascot) || mascotLink !== null);
+
+  /** The user's own mascot opens where it is made, also before there is one. */
+  const chooseMascot = (mascotCharacter: MascotCharacter) => {
+    setMakingMascot(mascotCharacter === "custom");
+    if (mascotCharacter !== "custom" || mascotDesign) update({ mascotCharacter }, true);
+  };
+
   const changeAutostart = useCallback((enabled: boolean) => {
+    const revision = ++autostartRevision.current;
     setAutostartState(enabled);
-    setAutostart(enabled).catch((error) => {
-      setAutostartState(!enabled);
-      setFailed(String(error));
+    autostartWrites.current = autostartWrites.current.then(async () => {
+      try {
+        await setAutostart(enabled);
+        autostartConfirmed.current = enabled;
+      } catch (error) {
+        if (revision === autostartRevision.current) {
+          setAutostartState(autostartConfirmed.current);
+          setFailed(String(error));
+        }
+      }
     });
   }, []);
 
@@ -624,7 +694,7 @@ export function App() {
                   />
                 </SubRow>
                 {config.menuBar ? (
-                  <Row icon={<SettingIcon name="menu" />} label={t.menuBarWindowTint} hint={t.menuBarWindowTintHint}>
+                  <Row icon={<SettingIcon name="tint" />} label={t.menuBarWindowTint} hint={t.menuBarWindowTintHint}>
                     <Toggle
                       label={t.menuBarWindowTint}
                       checked={config.menuBarWindowTint ?? false}
@@ -743,7 +813,7 @@ export function App() {
                       ["dark", t.iconStyleDark, undefined],
                       ["tinted", t.iconStyleTinted, undefined],
                     ] as const
-                  ).map(([value, label, hint]) => ({ value, label, hint, preview: <IconStylePreview style={value} tint={config.iconTint ?? ""} tileScale={config.iconTileScale ?? ICON_TILE_SCALE.default} /> }))}
+                  ).map(([value, label, hint]) => ({ value, label, hint, preview: <IconStylePreview style={value} tint={config.iconTint ?? ""} tileScale={config.iconTileScale ?? ICON_TILE_SCALE.default} start={config.startIcon ?? "logo"} explorer={config.explorerIcon ?? "native"} /> }))}
                   onChange={(style) => update(style === "original" ? { iconTiles: false } : { iconTiles: true, iconTileStyle: style })}
                 />
                 <SubRow label={t.iconTint} open={Boolean(config.iconTiles) && config.iconTileStyle === "tinted"}>
@@ -786,6 +856,24 @@ export function App() {
                     </button>
                   ) : null}
                 </SubRow>
+                <VisualChoices<ExplorerIcon>
+                  label={t.explorerIcon}
+                  value={config.explorerIcon ?? "native"}
+                  options={[
+                    { value: "native", label: t.explorerIconNative, preview: <DockIconPreview item="explorer" /> },
+                    { value: "finder", label: t.explorerIconFinder, preview: <DockIconPreview item="finder" /> },
+                  ]}
+                  onChange={(explorerIcon) => update({ explorerIcon })}
+                />
+                <VisualChoices<StartIcon>
+                  label={t.startIcon}
+                  value={config.startIcon ?? "logo"}
+                  options={[
+                    { value: "tile", label: t.startIconTile, preview: <DockIconPreview item="start" /> },
+                    { value: "logo", label: t.startIconLogo, preview: <DockIconPreview item="start-logo" /> },
+                  ]}
+                  onChange={(startIcon) => update({ startIcon })}
+                />
                 <Row icon={<SettingIcon name="magnification" />} label={t.magnification} hint={t.magnificationHint}>
                   <Toggle
                     label={t.magnification}
@@ -853,6 +941,13 @@ export function App() {
                     onChange={(dockShimmer) => update({ dockShimmer })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="santaHat" />} label={t.holidayTheme} hint={t.holidayThemeHint}>
+                  <Toggle
+                    label={t.holidayTheme}
+                    checked={config.holidayTheme ?? false}
+                    onChange={(holidayTheme) => update({ holidayTheme })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="mascot" />} label={t.mascot} hint={t.mascotHint}>
                   <Toggle
                     label={t.mascot}
@@ -875,10 +970,23 @@ export function App() {
                       { value: "capybara", label: t.mascotCapybara, preview: <MascotPreview character="capybara" enabled={animations && config.mascot} /> },
                       { value: "mochi", label: t.mascotMochi, preview: <MascotPreview character="mochi" enabled={animations && config.mascot} /> },
                       { value: "girl", label: t.mascotGirl, preview: <MascotPreview character="girl" enabled={animations && config.mascot} /> },
+                      { value: "custom", label: mascotDesign?.name || t.mascotOwn, preview: ownMascot
+                        ? <MascotPreview character="custom" art={ownMascot} enabled={animations && config.mascot} />
+                        : <span className="preview-screen preview-screen-mascot" data-character="custom"><span className="mascot-empty">
+                            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                          </span></span> },
                     ]}
-                    onChange={(mascotCharacter) => update({ mascotCharacter }, true)}
-                    onReselect={(mascotCharacter) => update({ mascotCharacter }, true)}
+                    onChange={chooseMascot}
+                    onReselect={chooseMascot}
                   />
+                  <button type="button" className="push push-web mascot-gallery" onClick={() => void openMascotGallery()}>{t.mascotGallery}<SettingIcon name="external" size={12} /></button>
+                </SubRow>
+                <SubRow label={t.mascotMake} stacked open={showMascotMaker}>
+                  {showMascotMaker ? <MascotMaker t={t} saved={mascotDesign} link={mascotLink} enabled={animations}
+                    onUse={({ design }) => {
+                      setMascotLink(null);
+                      update({ ...(config.mascot ? {} : { mascot: true }), mascotDesign: design, mascotCharacter: "custom" }, true);
+                    }} /> : null}
                 </SubRow>
                 <SubRow label={t.mascotAlwaysVisible} hint={t.mascotAlwaysVisibleHint} open={config.mascot}>
                   <Toggle
@@ -1027,6 +1135,14 @@ export function App() {
                     onChange={(dockShelf) => update({ dockShelf })}
                   />
                 </Row>
+                <DockQuoteRows t={t} config={config} update={update} />
+                <Row icon={<DockCardIcon widget="accessories" config={config} locale={locale} />} label={t.accessoryBattery} hint={t.dockAccessoriesHint}>
+                  <Toggle
+                    label={t.accessoryBattery}
+                    checked={config.dockAccessories ?? false}
+                    onChange={(dockAccessories) => update({ dockAccessories })}
+                  />
+                </Row>
                 <Row icon={<DockCardIcon widget="status" config={config} locale={locale} />} label={t.dockStatus} hint={t.dockStatusHint}>
                   <Toggle
                     label={t.dockStatus}
@@ -1034,7 +1150,7 @@ export function App() {
                     onChange={(dockStatus) => update({ dockStatus })}
                   />
                 </Row>
-                <SubRow label={t.accessoryBattery} hint={t.accessoryBatteryHint} open={config.dockStatus ?? false}>
+                <SubRow label={t.accessoryBattery} hint={t.accessoryBatteryHint} open={(config.dockStatus ?? false) && !config.dockAccessories}>
                   <Toggle
                     label={t.accessoryBattery}
                     checked={config.accessoryBattery ?? false}
@@ -1062,16 +1178,9 @@ export function App() {
               </Card>
               <Card>
                 <Row icon={<SettingIcon name="folder" />} label={t.shortcutsFolder} hint={config.shortcutsFolder ?? t.shortcutsFolderHint}>
-                  <div className="push-group">
-                    {config.shortcutsFolder ? (
-                      <button type="button" className="push" onClick={() => update({ shortcutsFolder: null })}>
-                        {t.shortcutsFolderRemove}
-                      </button>
-                    ) : null}
-                    <button type="button" className="push" onClick={chooseFolder}>
-                      {t.shortcutsFolderChoose}
-                    </button>
-                  </div>
+                  <button type="button" className="push" onClick={chooseFolder}>
+                    {t.shortcutsFolderChoose}
+                  </button>
                 </Row>
               </Card>
             </>
@@ -1125,14 +1234,14 @@ export function App() {
                 />
               </Card>
               <Card>
-                <Row label={t.clickShowsWindows} hint={t.clickShowsWindowsHint}>
+                <Row icon={<SettingIcon name="click" />} label={t.clickShowsWindows} hint={t.clickShowsWindowsHint}>
                   <Toggle
                     label={t.clickShowsWindows}
                     checked={config.clickShowsWindows ?? true}
                     onChange={(clickShowsWindows) => update({ clickShowsWindows })}
                   />
                 </Row>
-                <Row label={t.showOtherWorkspaces} hint={t.showOtherWorkspacesHint}>
+                <Row icon={<SettingIcon name="spaces" />} label={t.showOtherWorkspaces} hint={t.showOtherWorkspacesHint}>
                   <Toggle
                     label={t.showOtherWorkspaces}
                     checked={config.showOtherWorkspaces ?? false}
@@ -1174,9 +1283,21 @@ export function App() {
                     <FeatureTile key="ai" label={t.aiUsage} hint={t.aiUsageHint} preview={<UsageTilePreview />} checked={config.aiUsage} onChange={(aiUsage) => update({ aiUsage })} />
                     <FeatureTile key="accessories" label={t.accessoryBattery} hint={t.accessoryBatteryHint} preview={<AccessoriesTilePreview />} checked={config.accessoryBattery} onChange={(accessoryBattery) => update({ accessoryBattery })} />
                     <FeatureTile key="monitor" label={t.menuBarSystemMonitor} hint={t.menuBarSystemMonitorHint} preview={<MonitorTilePreview />} checked={config.menuBarSystemMonitor ?? false} onChange={(menuBarSystemMonitor) => update({ menuBarSystemMonitor })} />
-                    <FeatureTile key="notifications" label={t.menuBarNotifications} hint={t.menuBarNotificationsHint} preview={<NotificationsTilePreview />} checked={config.menuBarNotifications ?? false} onChange={(menuBarNotifications) => update({ menuBarNotifications })} />
+                    <FeatureTile key="weather" label={t.weatherShow} hint={t.weatherHint} preview={<WeatherTilePreview />} checked={config.menuBarWeather ?? false} onChange={(menuBarWeather) => update({ menuBarWeather })} />
+                    <FeatureTile key="notifications" label={t.menuBarNotifications} hint={t.menuBarNotificationsHint} preview={<NotificationsTilePreview />} checked={config.menuBarNotifications ?? true} onChange={(menuBarNotifications) => update({ menuBarNotifications })} />
                     <FeatureTile key="displays" label={t.menuBarAllDisplays} hint={t.menuBarAllDisplaysHint} preview={<DisplaysTilePreview />} checked={config.menuBarAllDisplays ?? true} onChange={(menuBarAllDisplays) => update({ menuBarAllDisplays })} />
                   </FeatureTiles>
+                </SubRow>
+                <SubRow label={t.weatherShow} hint={t.weatherHint} open={config.menuBar}>
+                  <div className="push-group weather-bar-actions">
+                    {config.menuBarWeather && (
+                      <button type="button" className="push" onClick={openWeatherSettings}>
+                        {`${t.weatherLocation} · ${t.weatherTemperatureUnit}…`}
+                      </button>
+                    )}
+                    <Toggle label={t.weatherShow} checked={config.menuBarWeather ?? false}
+                      onChange={(menuBarWeather) => update({ menuBarWeather })} />
+                  </div>
                 </SubRow>
                 <SubRow label={t.menuBarDimInactive} hint={t.menuBarDimInactiveHint} open={config.menuBar && (config.menuBarAllDisplays ?? true)}>
                   <Toggle
@@ -1269,6 +1390,7 @@ export function App() {
                       />
                     </Row>
                   </Card>
+                  <QuotesCard t={t} config={config} update={update} />
                   <Card title={t.menuBarExtras}>
                     <Row label={t.menuBarCircle}>
                       <Toggle
@@ -1330,6 +1452,8 @@ export function App() {
                 </>
               ) : null}
             </>
+          ) : section === "desktop" ? (
+            <DesktopDateSettings config={config} texts={t} onChange={update} wallpaper={wallpaper} />
           ) : section === "island" ? (
             <>
               <Card title={t.groupBehavior}>
@@ -1356,7 +1480,7 @@ export function App() {
                 <SubRow label={t.menuBarIslandAiNotices} hint={t.menuBarIslandAiNoticesHint} open={config.menuBar}>
                   <Toggle
                     label={t.menuBarIslandAiNotices}
-                    checked={config.menuBarIslandAiNotices ?? false}
+                    checked={config.menuBarIslandAiNotices ?? true}
                     onChange={(menuBarIslandAiNotices) => update({ menuBarIslandAiNotices })}
                   />
                 </SubRow>
@@ -1402,15 +1526,15 @@ export function App() {
                   label={t.musicVisualizer}
                   hint={t.musicVisualizerHint}
                   open={playerShown}
-                  preview={
-                    <MusicVisualizerPreview on={config.menuBarMusicVisualizer ?? false} />
-                  }
                 >
-                  <Toggle
-                    label={t.musicVisualizer}
-                    checked={config.menuBarMusicVisualizer ?? false}
-                    onChange={(menuBarMusicVisualizer) => update({ menuBarMusicVisualizer })}
-                  />
+                  <div className="toggle-with-preview">
+                    <MusicVisualizerPreview on={config.menuBarMusicVisualizer ?? false} />
+                    <Toggle
+                      label={t.musicVisualizer}
+                      checked={config.menuBarMusicVisualizer ?? false}
+                      onChange={(menuBarMusicVisualizer) => update({ menuBarMusicVisualizer })}
+                    />
+                  </div>
                 </SubRow>
               </Card>
               {islandShown || usageSeparate ? (
@@ -1625,7 +1749,7 @@ export function App() {
                     onChange={(autoUpdate) => update({ autoUpdate })}
                   />
                 </SubRow>
-                <Row icon={<SettingIcon name="updates" />} label={t.updatesNow} hint={updateHint(t, updateState, version)}>
+                <Row icon={<SettingIcon name="info" />} label={t.updatesNow} hint={updateHint(t, updateState, version)}>
                   {waiting && updateState.kind !== "installing" ? (
                     <button type="button" className="push push-primary" onClick={() => install(waiting)}>
                       {t.updatesInstall}
@@ -1654,7 +1778,7 @@ export function App() {
                   </button>
                 </Row>
                 <Row
-                  icon={<SettingIcon name="clipboard" />}
+                  icon={<SettingIcon name="import" />}
                   label={t.importSettings}
                   hint={importState === "done" ? t.importSettingsDone
                     : importState === "empty" ? t.importSettingsEmpty
@@ -1730,7 +1854,7 @@ function updateHint(t: Texts, state: UpdateState, version: string): string {
   }
 }
 
-const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "island", "search", "system"];
+const SECTIONS: readonly SectionId[] = ["appearance", "dock", "desktop", "windows", "menubar", "island", "search", "system"];
 
 const ICON_PROBLEMS: readonly IconProblem[] = ["format", "size", "square", "dimensions", "save"];
 /** What each refusal says. */
@@ -1808,6 +1932,8 @@ function sectionTitle(t: Texts, section: SectionId): string {
       return t.appearance;
     case "dock":
       return t.dock;
+    case "desktop":
+      return t.desktop;
     case "windows":
       return t.windows;
     case "menubar":

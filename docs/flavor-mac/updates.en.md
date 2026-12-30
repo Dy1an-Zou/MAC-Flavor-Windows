@@ -2,7 +2,24 @@
 
 # Hive log
 
-[Current build](#alpha-2) · [Alpha 1](#alpha-1) · [Preview 2](#preview-2) · [Preview 1](#preview-1) · [In development](#development) · [Detailed release notes](CHANGELOG.en.md)
+[Current build](#alpha-3) · [Alpha 2](#alpha-2) · [Alpha 1](#alpha-1) · [Preview 2](#preview-2) · [Preview 1](#preview-1) · [In development](#development) · [Detailed release notes](CHANGELOG.en.md)
+
+<a id="alpha-3"></a>
+## 0.2.0-alpha.3 · Xiatiao, hit it!
+
+![Xiatiao lights the fuse and wakes up the dorm](ignition/ignition.webp)
+
+Five bees were sound asleep. One cat found a big red button.
+
+![The full redraw counter falls from 1000 to zero](ignition/clock.webp)
+
+The clock kept ticking. The rest of the menu bar finally got some sleep. In 1,000 equal-width updates, the new path repainted the entire bar zero times. All 1,000 frame pairs matched the full redraw control.
+
+![Xiatiao brings the music down at the mixing desk](ignition/mix.webp)
+
+Right-click the speaker for the mixer. The Queen can keep dancing at a perfectly reasonable volume.
+
+[Installer](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64-setup.exe) · [Portable ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64.zip) · [Changes and measurements](CHANGELOG.en.md#alpha-3)
 
 <a id="alpha-2"></a>
 ## 0.2.0-alpha.2 · Under the starry quilt

@@ -3,13 +3,11 @@ use super::{
     Command as Cmd, Flyout, Look, Page, Slider, audio, bluetooth,
     frame::{Frame, Palette, speaker},
     native::{Change, Fault, RadioStatus, Source},
-    wifi,
 };
 use crate::gfx::menu_canvas::{Font, Rect};
-use muelle_shell::{accessories::Kind, audio_devices::Flow, status::Network};
+use muelle_shell::{accessories::Kind, audio_devices::Flow};
 use windows::Devices::Radios::RadioKind;
-const WIFI: char = '\u{e701}';
-const INFO: char = '\u{e946}';
+
 const REFRESH: char = '\u{e72c}';
 const VPN: char = '\u{e705}';
 
@@ -23,11 +21,12 @@ impl Flyout {
         let back = !self.stack.is_empty();
         let tool = Some((REFRESH, Cmd::Refresh));
         let title = match self.page {
-            Page::Network => f.t("网络", "Network"),
+            Page::Network | Page::Focus => "",
             Page::Details => f.t("网络详情", "Network details"),
             Page::Vpn => "VPN",
+            Page::Sound if self.mixer => f.t("应用音量与输入", "Apps & Input"),
             Page::Sound => f.t("声音", "Sound"),
-            Page::Bluetooth => f.t("蓝牙", "Bluetooth"),
+            Page::Bluetooth => "",
             Page::Display => f.t("显示器", "Displays"),
             Page::Search if back => f.t("搜索", "Search"),
             Page::Calendar | Page::Search | Page::Tray => "",
@@ -41,8 +40,8 @@ impl Flyout {
         if !title.is_empty() {
             f.header(
                 title,
-                back,
-                if self.page == Page::Search {
+                back || (self.page == Page::Sound && self.mixer),
+                if matches!(self.page, Page::Search | Page::Sound) {
                     None
                 } else {
                     tool
@@ -50,6 +49,9 @@ impl Flyout {
             );
         }
         if let Some(error) = self.feedback {
+            if self.page == Page::Center && !f.palette.strong {
+                f.island(Rect::new(10., f.y, f.w - 20., 30.), 15.);
+            }
             f.fault(error);
         }
         match self.page {
@@ -58,6 +60,7 @@ impl Flyout {
             Page::Vpn => self.vpn(&mut f),
             Page::Bluetooth => self.bluetooth(&mut f),
             Page::Sound => self.sound(&mut f, look),
+            Page::Focus => self.focus_page(&mut f),
             Page::Display => self.display(&mut f, look),
             Page::Center => self.center(&mut f, look),
             Page::Search => self.search_page(&mut f),
@@ -81,251 +84,12 @@ impl Flyout {
             f.fault(Fault::Temporary);
         }
     }
-    fn network(&self, f: &mut Frame, look: &Look) {
-        let data = &self.bus.data;
-        let wifi = data.wifi.as_ref();
-        if let Some(w) = wifi {
-            f.radio(WIFI, "Wi-Fi", w.radio, RadioKind::WiFi);
-            if self.bus.busy(Source::Wifi) {
-                f.hint(match self.pending.as_ref() {
-                    Some(Change::Wifi(wifi::Change::Connect(_))) => f.t("正在连接…", "Connecting…"),
-                    Some(Change::Wifi(wifi::Change::Disconnect(_))) => {
-                        f.t("正在断开…", "Disconnecting…")
-                    }
-                    Some(Change::Wifi(wifi::Change::Scan)) => {
-                        f.t("正在搜索网络…", "Looking for networks…")
-                    }
-                    _ => f.t("正在更新无线状态…", "Updating radio…"),
-                });
-            }
-            for item in w.networks.iter().filter(|v| v.connected) {
-                self.ssid(f, item);
-            }
-            if let Some(err) = w.error {
-                if err == Fault::Permission {
-                    f.more(
-                        '\u{e707}',
-                        f.t("请允许位置访问以查看 Wi-Fi", "Allow location to see Wi-Fi"),
-                        Cmd::Open("ms-settings:privacy-location"),
-                    );
-                } else if w.radio != RadioStatus::Missing {
-                    f.fault(err);
-                }
-            }
-        } else {
-            self.placeholder(f, Source::Wifi);
-        }
-        if let Some(n) = &data.network {
-            match &n.adapters {
-                Ok(rows) => {
-                    let wired = rows.iter().filter(|r| r.wired).collect::<Vec<_>>();
-                    let up = wired.iter().find(|r| r.up);
-                    if let Some(active) = up {
-                        let name = n
-                            .profile
-                            .as_deref()
-                            .filter(|_| look.status.network == Network::Ethernet)
-                            .unwrap_or(&active.name);
-                        f.row(
-                            glyph::ETHERNET,
-                            name,
-                            f.t("有线已连接", "Ethernet"),
-                            Some(Cmd::Push(Page::Details)),
-                            false,
-                        );
-                    } else if !wired.is_empty() {
-                        f.row(
-                            glyph::ETHERNET,
-                            f.t("以太网", "Ethernet"),
-                            f.t("未连接", "Offline"),
-                            Some(Cmd::Push(Page::Details)),
-                            false,
-                        );
-                    }
-                    if !rows.iter().any(|a| a.up) {
-                        f.hint(f.t("当前没有网络连接", "No active connection"));
-                    } else if matches!(
-                        look.status.network,
-                        Network::Offline
-                            | Network::Wifi {
-                                has_internet: false,
-                                ..
-                            }
-                    ) {
-                        f.hint(f.t("当前无法访问互联网", "No internet access"));
-                    }
-                    f.more(
-                        INFO,
-                        f.t("IP、网关与 DNS", "IP, gateway and DNS"),
-                        Cmd::Push(Page::Details),
-                    );
-                }
-                Err(err) => f.fault(*err),
-            }
-        } else {
-            self.placeholder(f, Source::Network);
-        }
-        if let Some(w) = wifi
-            && w.radio != RadioStatus::Off
-            && w.radio != RadioStatus::Missing
-        {
-            let known = w
-                .networks
-                .iter()
-                .filter(|n| !n.connected && !n.target.profile.is_empty());
-            let available = w
-                .networks
-                .iter()
-                .filter(|n| !n.connected && n.target.profile.is_empty());
-            if known.clone().count() > 0 {
-                f.divider();
-                f.section(f.t("已知网络", "Known networks"));
-                for v in known.clone().filter(|n| n.quality.is_some()) {
-                    self.ssid(f, v);
-                }
-                let hidden = known.filter(|n| n.quality.is_none()).collect::<Vec<_>>();
-                if !hidden.is_empty() {
-                    f.more(
-                        '\u{e8d7}',
-                        if self.known {
-                            f.t("收起不在范围内的网络", "Hide out-of-range networks")
-                        } else {
-                            f.t("查看其他已保存的网络", "More saved networks")
-                        },
-                        Cmd::Known,
-                    );
-                    if self.known {
-                        for item in hidden {
-                            self.ssid(f, item);
-                        }
-                    }
-                }
-            }
-            f.divider();
-            f.section(f.t("其他网络", "Other networks"));
-            let mut displayed = 0;
-            for v in available {
-                self.ssid(f, v);
-                displayed += 1;
-            }
-            if displayed == 0 && w.error.is_none() {
-                f.hint(f.t("附近没有其他可用网络", "No other networks in range"));
-            }
-            if w.radio == RadioStatus::On && w.error != Some(Fault::Permission) {
-                f.row(
-                    REFRESH,
-                    f.t("重新搜索网络", "Scan again"),
-                    "",
-                    (!self.bus.busy(Source::Wifi))
-                        .then_some(Cmd::Change(Change::Wifi(wifi::Change::Scan))),
-                    false,
-                );
-            }
-        }
-        f.divider();
-        let connected = data
-            .network
-            .as_ref()
-            .and_then(|n| n.vpn.as_ref().ok())
-            .and_then(|list| list.iter().find(|c| c.connected));
-        f.row(
-            VPN,
-            "VPN",
-            connected.map_or(f.t("管理", "Manage"), |v| v.name.as_str()),
-            Some(Cmd::Push(Page::Vpn)),
-            false,
-        );
-        let airplane = wifi.and_then(|w| w.airplane);
-        f.row(
-            glyph::AIRPLANE,
-            f.t("飞行模式", "Airplane mode"),
-            self.setting_state(f, airplane),
-            Some(Cmd::Open("ms-settings:network-airplanemode")),
-            false,
-        );
-        f.settings(
-            f.t("网络设置…", "Network settings…"),
-            "ms-settings:network-status",
-        );
-    }
     pub(super) fn setting_state(&self, f: &Frame, value: Option<bool>) -> &'static str {
         match value {
             Some(true) => f.t("已开启  ↗", "On  ↗"),
             Some(false) => f.t("已关闭  ↗", "Off  ↗"),
             None => f.t("设置…", "Settings…"),
         }
-    }
-    fn ssid(&self, f: &mut Frame, n: &wifi::Network) {
-        let p = f.palette;
-        let cmd = if n.connected {
-            Some(Cmd::Change(Change::Wifi(wifi::Change::Disconnect(
-                n.target.clone(),
-            ))))
-        } else if n.target.protected && n.target.profile.is_empty() {
-            Some(Cmd::Open("ms-settings:network-wifi"))
-        } else if n.connectable {
-            Some(Cmd::Change(Change::Wifi(wifi::Change::Connect(
-                n.target.clone(),
-            ))))
-        } else {
-            None
-        };
-        let rect = Rect::new(7., f.y, f.w - 14., 34.);
-        let active = cmd.is_some() && !self.bus.busy(Source::Wifi);
-        if let Some(cmd) = cmd
-            && active
-        {
-            f.hit(rect, cmd, 8.);
-        }
-        let y = f.y;
-        let left = Rect::new(13., y + 4., 26., 26.);
-        if n.connected {
-            f.fill(left, 13., p.on);
-        }
-        f.icon(left, WIFI, 15, if n.connected { 0xffffffff } else { p.sub });
-        let note = if n.connected {
-            f.t("断开", "Disconnect").to_owned()
-        } else if n.quality.is_none() {
-            f.t("范围外", "Out of range").to_owned()
-        } else if n.target.protected && n.target.profile.is_empty() {
-            f.t("设置…", "Settings…").to_owned()
-        } else if !n.connectable {
-            f.t("不可用", "Unavailable").to_owned()
-        } else {
-            f.t("连接", "Join").to_owned()
-        };
-        let trailing = if f.zh { 56. } else { 83. };
-        let x = f.w - 16. - trailing;
-        if n.target.protected {
-            f.icon(Rect::new(x - 19., y, 18., 34.), '\u{e72e}', 11, p.sub);
-        }
-        if let Some(quality) = n.quality {
-            for (i, threshold) in [0, 25, 50, 75].into_iter().enumerate() {
-                let h = 4. + i as f32 * 2.7;
-                f.fill(
-                    Rect::new(x - 41. + i as f32 * 4.7, y + 23. - h, 3., h),
-                    1.,
-                    if quality > threshold { p.fg } else { p.rail },
-                );
-            }
-        }
-        f.label(
-            Rect::new(46., y, x - 92., 34.),
-            &n.name,
-            if n.connected {
-                Font::strong(13)
-            } else {
-                Font::regular(13)
-            },
-            if active { p.fg } else { p.sub },
-        );
-        f.label(
-            Rect::new(x, y, trailing, 34.),
-            note,
-            Font::regular(12).end(),
-            if active { p.blue } else { p.sub },
-        );
-        f.y += 34.;
     }
     fn vpn(&self, f: &mut Frame) {
         if let Some(n) = &self.bus.data.network {
@@ -402,13 +166,8 @@ impl Flyout {
 
     fn bluetooth(&self, f: &mut Frame) {
         let bt = self.bus.data.bluetooth.as_ref();
+        self.radio_header(f, bt.map(|b| b.radio), RadioKind::Bluetooth);
         if let Some(bt) = bt {
-            f.radio(
-                glyph::BLUETOOTH,
-                f.t("蓝牙", "Bluetooth"),
-                bt.radio,
-                RadioKind::Bluetooth,
-            );
             if let Some(error) = bt.error {
                 f.fault(error);
             }
@@ -464,6 +223,13 @@ impl Flyout {
             }
         } else {
             self.placeholder(f, Source::Bluetooth);
+            f.row(
+                REFRESH,
+                f.t("刷新", "Refresh"),
+                "",
+                Some(Cmd::Refresh),
+                false,
+            );
         }
         f.settings(
             f.t("蓝牙设置…", "Bluetooth settings…"),
@@ -507,11 +273,11 @@ impl Flyout {
         if !self.bus.busy(Source::Bluetooth) {
             f.hit(Rect::new(7., y, f.w - 14., 44.), cmd, 8.);
         }
-        let disc = Rect::new(14., y + 7., 30., 30.);
-        f.fill(disc, 15., if connected { p.on } else { p.hover });
+        let disc = Rect::new(14., y + 9., 26., 26.);
+        f.fill(disc, 13., if connected { p.on } else { p.hover });
         f.icon(disc, icon, 16, if connected { 0xffffffff } else { p.fg });
         f.label(
-            Rect::new(54., y + 1., f.w - 144., 23.),
+            Rect::new(48., y + 1., f.w - 144., 23.),
             &d.name,
             Font::regular(13),
             p.fg,
@@ -541,7 +307,7 @@ impl Flyout {
             .filter(|_| connected)
             .map_or_else(|| status.to_owned(), |v| format!("{status} · {v}%"));
         f.label(
-            Rect::new(54., y + 21., f.w - 143., 21.),
+            Rect::new(48., y + 21., f.w - 143., 21.),
             value,
             Font::regular(11),
             p.sub,
@@ -554,89 +320,12 @@ impl Flyout {
         );
         f.y += 44.;
     }
-    fn sound(&self, f: &mut Frame, look: &Look) {
-        if let Some(v) = look.status.volume {
-            let value = self.preview(&Slider::Master, v.percent);
-            f.slider(
-                Slider::Master,
-                value,
-                v.muted,
-                speaker(value, v.muted),
-                Some(Cmd::Mute),
-            );
-        } else {
-            f.hint(f.t("没有可用的输出设备", "No active audio output"));
-        }
-        if let Some(a) = self.bus.data.audio.as_ref() {
-            f.divider();
-            let g = if self.mixer { '\u{e70d}' } else { '\u{e76c}' };
-            f.row(
-                g,
-                f.t("应用音量", "Application mixer"),
-                if self.mixer {
-                    f.t("点图标静音", "Click to mute")
-                } else {
-                    ""
-                },
-                Some(Cmd::Mixer),
-                false,
-            );
-            if self.mixer {
-                match &a.sessions {
-                    Some(rows) if rows.is_empty() => {
-                        f.hint(f.t("暂无活动音频会话", "No active audio sessions"))
-                    }
-                    Some(rows) => {
-                        self.app_faders(f, rows);
-                    }
-                    None if self.bus.loading(Source::Audio) => self.placeholder(f, Source::Audio),
-                    None => f.more(
-                        '\u{e9e9}',
-                        f.t("打开系统音量合成器…", "Open system mixer…"),
-                        Cmd::Open("ms-settings:apps-volume"),
-                    ),
-                }
-            }
-            f.divider();
-            f.section(f.t("输出", crate::strings::text().sound_output));
-            for d in &a.outputs {
-                let symbol = if d.name.to_ascii_lowercase().contains("head")
-                    || d.name.contains("耳")
-                {
-                    glyph::HEADSET
-                } else if d.name.to_ascii_lowercase().contains("display") || d.name.contains("HDMI")
-                {
-                    '\u{e7f4}'
-                } else {
-                    '\u{e767}'
-                };
-                f.row(symbol, &d.name, "", self.route(Flow::Output, d), d.default);
-            }
-            if a.outputs.is_empty() {
-                f.hint(f.t("未找到扬声器或耳机", "No speakers or headphones found"));
-            }
-            if a.spatial {
-                f.more(
-                    '\u{e8d6}',
-                    f.t("空间音频设置…", "Spatial sound settings…"),
-                    Cmd::Open("ms-settings:sound"),
-                );
-            }
-            f.divider();
-            self.inputs(f, a);
-        } else {
-            self.placeholder(f, Source::Audio);
-        }
-        f.settings(
-            f.t("声音设置…", crate::strings::text().sound_settings),
-            "ms-settings:sound",
-        );
-    }
     // Carry the upstream five-column mixer into the existing Sound flyout.
     // Wrap extra apps instead of dropping them on machines with many sessions.
-    fn app_faders(&self, f: &mut Frame, sessions: &[audio::Session]) {
+    pub(super) fn app_faders(&self, f: &mut Frame, sessions: &[audio::Session]) {
         let p = f.palette;
-        let columns = (((f.w - 24.) / 58.).floor() as usize).clamp(1, 5);
+        // 42pt hit targets plus 14pt clearance fit five apps in a 308pt panel.
+        let columns = (((f.w - 24.) / 56.).floor() as usize).clamp(1, 5);
         for row in sessions.chunks(columns) {
             let pitch = ((f.w - 24.) / row.len() as f32).min(92.);
             let start = (f.w - pitch * row.len() as f32) / 2.;
@@ -693,7 +382,11 @@ impl Flyout {
             f.y += 185.;
         }
     }
-    fn route(&self, flow: Flow, device: &muelle_shell::audio_devices::Device) -> Option<Cmd> {
+    pub(super) fn route(
+        &self,
+        flow: Flow,
+        device: &muelle_shell::audio_devices::Device,
+    ) -> Option<Cmd> {
         (!device.default && !self.bus.busy(Source::Audio)).then(|| {
             Cmd::Change(Change::Audio(audio::Change::Default(
                 flow,

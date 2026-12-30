@@ -45,6 +45,41 @@ fn record_created_window(pending: &mut Vec<isize>, hwnd: isize) {
     pending.push(hwnd);
 }
 
+/// The windows of `created` to look at again in the next `sync`: the frames of
+/// Store apps that are not on screen yet.
+fn still_opening(
+    created: &[isize],
+    windows: &[TrackedWindow],
+    is_app_frame: impl Fn(isize) -> bool,
+) -> Vec<isize> {
+    created
+        .iter()
+        .copied()
+        .filter(|&hwnd| windows.iter().all(|window| window.hwnd != hwnd) && is_app_frame(hwnd))
+        .collect()
+}
+
+fn pinned_only(mut apps: Vec<String>, roster: &Roster) -> Vec<String> {
+    apps.retain(|id| roster.is_pinned(id));
+    apps
+}
+
+/// Ends launching bounces at the current hop's landing once their app has a
+/// window on screen: one in the notification area is running without any.
+fn finish_launching_bounces(
+    bounces: &mut HashMap<String, Bounce>,
+    windows: &[TrackedWindow],
+    now: Instant,
+) {
+    for (id, bounce) in bounces {
+        if bounce.launching && windows.iter().any(|window| window.app_id == *id) {
+            let elapsed = now.duration_since(bounce.start).as_secs_f32();
+            let landing = bounce::end_of_hop(elapsed);
+            bounce.until = Some(bounce.until.map_or(landing, |limit| limit.min(landing)));
+        }
+    }
+}
+
 /// Apps that opened their first window from outside the dock (Start menu,
 /// File Explorer, Desktop, Search) in this `HSHELL_WINDOWCREATED` batch.
 ///
@@ -126,6 +161,23 @@ fn fit_slot(rect: Rect, aspect: f32) -> RECT {
         right: (left + width).round().max(left + 1.0) as i32,
         bottom: (top + height).round().max(top + 1.0) as i32,
     }
+}
+
+/// The windows a sync should fold into the Dock: minimized now, not already
+/// minimized or flying, and on screen at the previous sync. A window that
+/// comes back already minimized, as one does on returning to its virtual
+/// desktop (Windows cloaks it while another desktop is shown, so it leaves the
+/// tracked list), was never seen minimizing and must not replay the Genie.
+fn newly_minimized_for_genie(
+    minimized_after: &[isize],
+    minimized_before: &[isize],
+    visible_before: &[isize],
+) -> Vec<isize> {
+    minimized_after
+        .iter()
+        .copied()
+        .filter(|hwnd| !minimized_before.contains(hwnd) && visible_before.contains(hwnd))
+        .collect()
 }
 
 /// Picks the display that should host a Genie flight for a window rectangle.
@@ -418,6 +470,13 @@ impl App {
             }
         }
     }
+
+    /// Makes ordinary again the windows that came back "always on top".
+    ///
+    /// When Windows undoes Show Desktop it can put a window back right behind
+    /// a topmost one, such as the menu bar, which makes it topmost, too:
+    /// everything opened afterwards came up behind it (issue #374). A window
+    /// that was topmost before it minimized is left alone.
 
     /// Readies the stand-in for the next minimize shortly, once the focus
     /// has settled (see `STAND_IN_TIMER`).
@@ -931,7 +990,16 @@ impl App {
     /// Refreshes open windows and recomposes the dock if anything changed.
     pub(super) fn sync(&mut self) -> Result<()> {
         let created = std::mem::take(&mut self.pending_created);
+        let visible_before: Vec<isize> = self
+            .windows
+            .iter()
+            .filter(|window| !window.minimized)
+            .map(|window| window.hwnd)
+            .collect();
         let attention_changed = self.read_windows();
+        // Windows announces a Store app's window about half a second before
+        // showing it: wait for it, or the app would never bounce (issue #341).
+        self.pending_created = still_opening(&created, &self.windows, tracker::is_app_frame);
         let displays_changed = self.sync_display_apps();
         self.sync_preview()?;
         let windows = &self.windows;
@@ -1001,12 +1069,7 @@ impl App {
         }
 
         // The launching app has opened a window, so finish its current bounce.
-        for (id, bounce) in &mut self.bounces {
-            if bounce.until.is_none() && self.windows.iter().any(|win| win.app_id == *id) {
-                let elapsed = now.duration_since(bounce.start).as_secs_f32();
-                bounce.until = Some(bounce::end_of_hop(elapsed));
-            }
-        }
+        finish_launching_bounces(&mut self.bounces, &self.windows, now);
 
         let minimized_before = self.minimized.clone();
         let now_minimized: Vec<isize> = self
@@ -1035,12 +1098,8 @@ impl App {
         // Always revalidate shown thumbnail source sizes (and handle the case
         // where `refresh` hit its unchanged-stage early return).
         self.sync_thumbnails();
-        let newly_minimized: Vec<isize> = self
-            .minimized
-            .iter()
-            .copied()
-            .filter(|hwnd| !minimized_before.contains(hwnd))
-            .collect();
+        let newly_minimized =
+            newly_minimized_for_genie(&self.minimized, &minimized_before, &visible_before);
         if self.started {
             self.start_flights(&newly_minimized);
         }
@@ -1068,6 +1127,9 @@ impl App {
     pub(super) fn on_foreground_changed(&mut self) -> Result<()> {
         self.close_preview();
         let foreground = tracker::foreground_window();
+        if tracker::is_wallpaper(HWND(foreground as *mut _)) {
+            muelle_shell::desktop_icons::desktop_visited();
+        }
         let identity_changed = self.tracker.refresh_browser(foreground);
         self.flights.retain(|flight| flight.is_current(foreground));
         if identity_changed {
@@ -1084,7 +1146,17 @@ impl App {
         tracker::recover_browser_z_order(&self.windows, foreground);
         self.follow_focus();
         self.update_fullscreen()?;
+        // A maximized app relies on the shell's work area for its title bar.
+        if let Some(bar) = &mut self.menubar
+            && tracker::screen_rect(foreground).is_some_and(|(_, maximized)| maximized)
+            && let Some(display) = window_screen(foreground)
+            && let Some(hwnd) = bar.window_on(display)
+            && let Some(active) = bar.bar_mut(hwnd.0 as isize)
+        {
+            active.repair_work_area();
+        }
         self.schedule_stand_in();
+        self.settle_desktop_date();
         if attention_changed {
             self.sync_badge_visuals()?;
             self.render()?;
@@ -1274,10 +1346,13 @@ mod switcher_tests {
 mod external_launch_tests {
     use std::{collections::HashMap, time::Instant};
 
-    use muelle_core::roster::Roster;
+    use muelle_core::{bounce, roster::Roster};
     use muelle_shell::tracker::TrackedWindow;
 
-    use super::{MAX_PENDING_CREATED, newly_launched_apps, record_created_window};
+    use super::{
+        MAX_PENDING_CREATED, finish_launching_bounces, newly_launched_apps, pinned_only,
+        record_created_window, still_opening,
+    };
     use crate::app::Bounce;
 
     fn win(hwnd: isize, app_id: &str) -> TrackedWindow {
@@ -1303,6 +1378,7 @@ mod external_launch_tests {
             Bounce {
                 start: Instant::now(),
                 until: None,
+                launching: true,
             },
         );
 
@@ -1376,11 +1452,99 @@ mod external_launch_tests {
             Bounce {
                 start: Instant::now(),
                 until: None,
+                launching: true,
             },
         );
         let launched =
             newly_launched_apps(&[1], &[win(1, &default_profile)], &closed_roster, &bounces);
         assert!(launched.is_empty());
+    }
+
+    #[test]
+    fn finish_launching_bounces_stops_early_for_running_launch_only() {
+        let start = Instant::now();
+        let opened_at = start + std::time::Duration::from_millis(100);
+        let explorer = "c:\\windows\\explorer.exe";
+        let tray = "c:\\apps\\tray.exe";
+        let attention = "c:\\apps\\discord.exe";
+        let cold = "c:\\apps\\chrome.exe";
+        // The one in the notification area has no window on screen.
+        let windows = [win(1, explorer), win(2, attention), win(3, cold)];
+
+        let mut bounces = HashMap::from([
+            // Already-running process (e.g. explorer.exe) with pre-set 2-hop cap
+            // stops at the first landing once its window appears.
+            (
+                explorer.to_owned(),
+                Bounce {
+                    start,
+                    until: Some(2.0 * bounce::HOP_SECONDS),
+                    launching: true,
+                },
+            ),
+            // Already-running tray app with no window keeps its 2-hop cap.
+            (
+                tray.to_owned(),
+                Bounce {
+                    start,
+                    until: Some(2.0 * bounce::HOP_SECONDS),
+                    launching: true,
+                },
+            ),
+            // Attention request keeps its full 3-hop bounce even while running.
+            (
+                attention.to_owned(),
+                Bounce {
+                    start,
+                    until: Some(3.0 * bounce::HOP_SECONDS),
+                    launching: false,
+                },
+            ),
+            // Cold launch stops at the current hop's landing once its window opens.
+            (
+                cold.to_owned(),
+                Bounce {
+                    start,
+                    until: None,
+                    launching: true,
+                },
+            ),
+        ]);
+
+        finish_launching_bounces(&mut bounces, &windows, opened_at);
+
+        assert_eq!(bounces[explorer].until, Some(bounce::HOP_SECONDS));
+        assert_eq!(bounces[tray].until, Some(2.0 * bounce::HOP_SECONDS));
+        assert_eq!(bounces[attention].until, Some(3.0 * bounce::HOP_SECONDS));
+        assert_eq!(bounces[cold].until, Some(bounce::HOP_SECONDS));
+    }
+
+    #[test]
+    fn a_store_app_bounces_once_its_window_is_on_screen() {
+        let calculator = "shell:AppsFolder\\Calculator!App";
+        let is_frame = |hwnd| hwnd == 1;
+        let roster = Roster::new(Vec::new(), Vec::new());
+        // Announced, not shown yet. Window 2 is a helper that never will be.
+        let pending = still_opening(&[1, 2], &[], is_frame);
+        assert_eq!(pending, vec![1]);
+        let shown = [win(1, calculator)];
+        assert_eq!(
+            newly_launched_apps(&pending, &shown, &roster, &HashMap::new()),
+            vec![calculator.to_owned()]
+        );
+        assert!(still_opening(&pending, &shown, is_frame).is_empty());
+    }
+
+    #[test]
+    fn an_unpinned_app_that_hides_its_window_leaves_the_dock() {
+        let (pinned, unpinned) = ("c:\\pinned.exe", "c:\\unpinned.exe");
+        let mut roster = Roster::new(vec![pinned.into()], Vec::new());
+        roster.sync([pinned, unpinned]);
+        let hidden = pinned_only(vec![pinned.into(), unpinned.into()], &roster);
+        roster.sync(hidden.iter().map(String::as_str));
+        assert!(roster.is_running(pinned));
+        assert!(!roster.is_running(unpinned));
+        assert_eq!(roster.recent(), [unpinned.to_owned()]);
     }
 
     #[test]
@@ -1405,7 +1569,9 @@ mod multi_monitor_genie_tests {
     use muelle_core::frame::DockEdge;
     use windows::Win32::Foundation::RECT;
 
-    use super::{edge_fallback_slot, rect_intersects, resolve_flight_screen};
+    use super::{
+        edge_fallback_slot, newly_minimized_for_genie, rect_intersects, resolve_flight_screen,
+    };
 
     #[test]
     fn resolve_flight_screen_prefers_window_monitor_over_dock_monitor() {
@@ -1480,5 +1646,19 @@ mod multi_monitor_genie_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn newly_minimized_for_genie_skips_windows_uncloaked_already_minimized() {
+        // Window 20 was previously visible and is now minimized -> animate.
+        // Window 30 was not visible before (e.g. uncloaked from another virtual
+        // desktop already minimized) -> do not replay genie.
+        // Window 10 was already minimized before -> do not replay genie.
+        // Window 50 is still flying in from its minimize start: it reported as
+        // visible at the last sync but is already in the minimized list.
+        assert_eq!(
+            newly_minimized_for_genie(&[10, 20, 30, 50], &[10, 50], &[20, 40, 50]),
+            vec![20]
+        );
     }
 }

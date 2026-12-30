@@ -5,6 +5,7 @@ import claudeLogo from "./assets/usage/claude.svg";
 import codexLogo from "./assets/usage/codex.svg";
 import downloadsIcon from "./assets/icons/downloads.webp";
 import explorerIcon from "./assets/icons/file-explorer.webp";
+import finderIcon from "./assets/icons/finder.webp";
 import trashIcon from "./assets/icons/recycle-bin.webp";
 
 const PATHS = {
@@ -22,6 +23,7 @@ const PATHS = {
   folder: <path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />,
   windows: <><rect x="3" y="3" width="13" height="11" rx="2" /><path d="M8 17v2a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2" /><path d="M6 7h7" /></>,
   genie: <><path d="M4 4h16v9c0 4-8 3-8 7M4 4v9c0 4 8 3 8 7M9 21h6M7 8h10" /></>,
+  santaHat: <><path d="M6 16C7 9 10 4 15 4c3 0 4 6 4 12" /><path d="M15 4C10 3 6 5 4.5 9" /><circle cx="4" cy="11" r="2" /><rect x="4" y="16" width="17" height="4" rx="2" /></>,
   shimmer: <><path d="M4 5h16M4 12h16M4 19h16" /><path d="m8 9 4-4 4 4M8 15l4-4 4 4" /></>,
   menu: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18m-5-3h2M6 6h1" /></>,
   music: <><path d="M9 17V5l12-2v12M9 9l12-2" /><ellipse cx="6" cy="18" rx="3" ry="2" /><ellipse cx="18" cy="16" rx="3" ry="2" /></>,
@@ -32,6 +34,11 @@ const PATHS = {
   updates: <><path d="M20 8a8 8 0 0 0-14-3L3 8m0-5v5h5m-4 8a8 8 0 0 0 14 3l3-3m-5 0h5v5" /></>,
   reset: <><path d="M3 10a9 9 0 1 1 1 8M3 4v6h6" /></>,
   clipboard: <><rect x="8" y="3" width="8" height="4" rx="1" /><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" /></>,
+  tint: <path d="M12 3c3.5 4.200 6 7.300 6 10.6a6 6 0 0 1-12 0C6 10.300 8.5 7.200 12 3z" />,
+  click: <><path d="m9 9 11 4-5 2-2 5z" /><path d="M4 9H2m5.5-4.5L6 3M9 4V2" /></>,
+  spaces: <><rect x="3" y="5" width="8" height="6" rx="1.5" /><rect x="13" y="5" width="8" height="6" rx="1.5" /><rect x="3" y="13" width="8" height="6" rx="1.5" /><rect x="13" y="13" width="8" height="6" rx="1.5" /></>,
+  info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.5v.1" /></>,
+  import: <path d="M12 3v11m-4-4 4 4 4-4M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3" />,
   star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z" />,
   external: <><path d="M14 3h7v7m0-7L10 14M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" /></>,
 } satisfies Record<string, ReactNode>;
@@ -281,6 +288,7 @@ function BarStrip({ children }: { children: ReactNode }) {
 const BAR_ICONS = {
   mouse: <><rect x="6" y="2.5" width="12" height="19" rx="6" /><path d="M12 2.5v6" /></>,
   headset: <><path d="M4 15v-3a8 8 0 0 1 16 0v3" /><rect x="3.5" y="13" width="3.5" height="6" rx="1.5" /><rect x="17" y="13" width="3.5" height="6" rx="1.5" /><path d="M18.8 19c0 2-2 3-5 3" /><circle cx="12.5" cy="22" r="1.4" /></>,
+  keyboard: <><rect x="2" y="6" width="20" height="12" rx="2.5" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" /></>,
   bell: <><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" /><path d="M10 20.5a2 2 0 0 0 4 0" /></>,
   start: <><rect x="4" y="4" width="7" height="7" rx="1" /><rect x="13" y="4" width="7" height="7" rx="1" /><rect x="4" y="13" width="7" height="7" rx="1" /><rect x="13" y="13" width="7" height="7" rx="1" /></>,
 } satisfies Record<string, ReactNode>;
@@ -331,6 +339,13 @@ export function MonitorTilePreview() {
       <span><b>CPU</b> 39%</span><span><b>↑</b> 5 KB/s</span>
       <span><b>RAM</b> 83%</span><span><b>↓</b> 3 KB/s</span>
     </span>
+  </BarStrip>;
+}
+
+/** The sun behind a cloud and the degrees, as in the bar. */
+export function WeatherTilePreview() {
+  return <BarStrip>
+    <span className="bar-item"><svg className="bar-icon" viewBox="0 0 24 24"><circle cx="9" cy="9" r="5" fill="#ffc21a" /><path d="M8 20a4 4 0 0 1 .4-8 5 5 0 0 1 9.4 1.2A3.5 3.5 0 0 1 17.5 20z" fill="#fff" /></svg><b>21°</b></span>
   </BarStrip>;
 }
 
@@ -388,7 +403,7 @@ export function HidingPreview({ mode, target, wallpaper }: { mode: HidingMode; t
 /** The cards in the order the Dock shows them (`Config::dock_widgets`): the
  * saved order, then any card it lacks where that card first appears. */
 export function dockWidgets(saved: readonly string[] | undefined): DockWidget[] {
-  const all: DockWidget[] = ["clock", "weather", "media", "usage", "monitor", "shelf", "status"];
+  const all: DockWidget[] = ["clock", "weather", "media", "usage", "monitor", "shelf", "quote", "accessories", "status"];
   const order = (saved ?? []).filter((w, i, list): w is DockWidget => all.includes(w as DockWidget) && list.indexOf(w) === i);
   all.forEach((w, i) => { if (!order.includes(w)) order.splice(Math.min(i, order.length), 0, w); });
   return order;
@@ -414,8 +429,14 @@ export function WeatherStylePreview({ style, wallpaper }: { style: WeatherStyle;
 
 /** Width of each mini card, for `DockCardsPreview` to fit them all. */
 const MINI_CARD_WIDTH: Record<DockWidget, number> = {
-  clock: 66, weather: 136, media: 140, usage: 128, monitor: 146, shelf: 78, status: 92,
+  clock: 66, weather: 136, media: 140, usage: 128, monitor: 146, shelf: 78, quote: 112, accessories: 92, status: 92,
 };
+
+const MINI_ACCESSORIES = <span className="mini-accessories">
+      {([["mouse", 82], ["headset", 45], ["keyboard", 64]] as const).map(([name, charge]) => (
+        <span key={name}><BarIcon name={name} /><b>{charge}%</b></span>
+      ))}
+    </span>;
 
 function MiniClock({ locale }: { locale: string }) {
   const now = new Date();
@@ -505,13 +526,15 @@ function MiniStatus({ locale }: { locale: string }) {
 
 }
 
-type DockCardProps = { widget: DockWidget; config: Config; locale: string };
+type DockCardProps = { sampleQuote?: string; widget: DockWidget; config: Config; locale?: string };
 
-function MiniCard({ widget, config, locale }: DockCardProps) {
+function MiniCard({ widget, config, sampleQuote, locale = config.language === "auto" ? navigator.language : config.language }: DockCardProps) {
   switch (widget) {
     case "clock": return <MiniClock locale={locale} />;
     case "weather": return <MiniWeather style={config.weatherStyle ?? "sky"} compact={config.weatherCompact}
       degrees={config.weatherTemperatureUnit === "fahrenheit" ? "64°" : "18°"} />;
+    case "accessories": return MINI_ACCESSORIES;
+    case "quote": return <span className="mini-quote" dir="auto"><span>{config.quotes?.[0] ?? sampleQuote}</span></span>;
     case "media": return MINI_MEDIA;
     case "usage": return MINI_USAGE;
     case "monitor": return MINI_MONITOR;
@@ -532,7 +555,7 @@ export function DockCardsPreview({ config, locale, wallpaper }: {
 }) {
   const on: Record<DockWidget, boolean | undefined> = {
     clock: config.dockClock, weather: config.weather, media: config.dockMusic, usage: config.dockUsage,
-    monitor: config.dockSystemMonitor, shelf: config.dockShelf, status: config.dockStatus,
+    monitor: config.dockSystemMonitor, shelf: config.dockShelf, quote: config.dockQuote && !!config.quotes?.length, accessories: config.dockAccessories, status: config.dockStatus,
   };
   const compact = !!config.weatherCompact;
   const cards = dockWidgets(config.dockWidgetOrder).filter((w) => on[w]);
@@ -578,14 +601,20 @@ function tileScaleVars(scalePercent: number): Record<string, string> {
 }
 
 /** Original icons, or each on its tile as the Dock draws it: one-color art
- * in white on a tile of its color, any other art on a white tile. */
-export function IconStylePreview({ style, tint, tileScale = 100 }: {
+ * in white on a tile of its color, any other art on a white tile, and art
+ * that is a tile of its own (Finder) cut to the tile. Start and File
+ * Explorer are the ones chosen below. */
+export function IconStylePreview({ style, tint, tileScale = 100, start = "tile", explorer = "native" }: {
   style: "original" | "light" | "dark" | "tinted"; tint: string; tileScale?: number;
+  start?: "tile" | "logo"; explorer?: "native" | "finder";
 }) {
   const tiles = style !== "original";
-  // `tile`: the tile's top and bottom colors; `white`: drawn as a glyph.
-  const items: { art: ReactNode; plain: string; tile: [string, string]; white?: boolean }[] = [
-    { art: <img src={explorerIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
+  // `tile`: the tile's top and bottom colors; `white`: drawn as a glyph;
+  // `own`: a tile of its own.
+  const items: { art: ReactNode; plain: string; tile: [string, string]; white?: boolean; own?: boolean }[] = [
+    explorer === "finder"
+      ? { art: <img src={finderIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"], own: true }
+      : { art: <img src={explorerIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
     { art: SEND_GLYPH, plain: "#1f7ff2", tile: ["#6cb8ff", "#1e74ee"], white: true },
     { art: CHAT_GLYPH, plain: "#2fbf58", tile: ["#7ee08a", "#26b04c"], white: true },
     { art: <img src={trashIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
@@ -593,15 +622,46 @@ export function IconStylePreview({ style, tint, tileScale = 100 }: {
   return <span className="preview-density">
     <span className="preview-dock preview-icon-style" data-tiles={tiles ? "" : undefined} data-style={style}
       style={{ "--tint": tint || "var(--accent)", ...(tiles ? tileScaleVars(tileScale) : {}) } as CSSProperties}>
-      <DockItemPreview item="start" />
-      {items.map(({ art, plain, tile, white }, index) => <span key={index} className="icon-style-item"
-        data-white={white ? "" : undefined}
+      <DockItemPreview item={start === "logo" ? "start-logo" : "start"} />
+      {items.map(({ art, plain, tile, white, own }, index) => <span key={index} className="icon-style-item"
+        data-white={white ? "" : undefined} data-own={own ? "" : undefined}
         style={{ "--plain": plain, "--tile-top": tile[0], "--tile-bottom": tile[1] } as CSSProperties}>{art}</span>)}
     </span>
   </span>;
 }
 
-export function DockItemPreview({ item }: { item: "start" | "explorer" | "downloads" | "trash" }) {
+/** The Windows logo alone, as the Dock draws it (`Gfx::start_logo_brush`). */
+const START_LOGO = <svg className="dock-item" viewBox="-2.62 -2.62 14.5 14.5" aria-hidden="true">
+  <defs>
+    <radialGradient id="start-logo-grey" cx="4.625" cy="4.625" r="4.625" gradientUnits="userSpaceOnUse">
+      <stop stopColor="#cdcdcf" /><stop offset=".430686" stopColor="#c7c7c9" /><stop offset="1" stopColor="#d7d7d7" />
+    </radialGradient>
+    <linearGradient id="start-logo-lit" x1=".625" y1=".625" x2="4.625" y2="4.625" gradientUnits="userSpaceOnUse">
+      <stop offset=".514473" stopColor="#fff" /><stop offset=".870412" stopColor="#ccccce" />
+    </linearGradient>
+  </defs>
+  <rect width="4.42" height="4.42" fill="url(#start-logo-lit)" />
+  {[[4.83, 0], [0, 4.83], [4.83, 4.83]].map(([x, y]) => <rect key={`${x}-${y}`} x={x} y={y} width="4.42" height="4.42" fill="url(#start-logo-grey)" />)}
+</svg>;
+
+type DockItem = "start" | "start-logo" | "explorer" | "finder" | "downloads" | "trash";
+
+/** The one icon a choice changes, on a piece of the Dock. */
+export function DockIconPreview({ item }: { item: DockItem }) {
+  return <span className="preview-density">
+    <span className="preview-dock preview-icon-style" data-style="original">
+      <DockItemPreview item={item} />
+    </span>
+  </span>;
+}
+
+export function DockItemPreview({ item }: { item: DockItem }) {
+  if (item === "start-logo") {
+    return START_LOGO;
+  }
+  if (item === "finder") {
+    return <img className="dock-item" src={finderIcon} alt="" />;
+  }
   if (item === "start") {
     return <svg className="dock-item" viewBox="0 0 48 48" aria-hidden="true">
       <defs><linearGradient id="start-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#66ccff" /><stop offset="1" stopColor="#0a6bf2" /></linearGradient></defs>

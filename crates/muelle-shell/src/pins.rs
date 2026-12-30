@@ -36,6 +36,9 @@ use windows::{
 };
 
 const TASKBAND: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+/// File Explorer's identity, which its shortcuts and jump list carry but its
+/// windows do not: the dock tracks it as `explorer.exe`.
+pub const EXPLORER_APP_ID: &str = "Microsoft.Windows.Explorer";
 
 use crate::{
     tracker::{APPS_FOLDER, is_program, normalize_id},
@@ -461,14 +464,21 @@ pub fn dropped_shortcut_id(link: &Path) -> Option<String> {
     shortcut_id_with(link, true)
 }
 
+fn targetless_shortcut_id(aumid: Option<String>, exists: impl Fn(&str) -> bool) -> Option<String> {
+    // Store/MSIX shortcuts have no file target; they carry only an AUMID.
+    // File Explorer is a built-in pin tracked as `explorer.exe`, because its
+    // windows carry no AUMID.
+    aumid
+        .filter(|app| !app.eq_ignore_ascii_case(EXPLORER_APP_ID))
+        .filter(|app| exists(&format!("{APPS_FOLDER}{app}")))
+        .map(|app| format!("{APPS_FOLDER}{app}"))
+}
+
 fn shortcut_id_with(link: &Path, keep_argument_links: bool) -> Option<String> {
     let (target, arguments) = read_link(link)?;
     let aumid = link_app_id(link);
     let Some(target) = target.filter(|target| Path::new(target).exists()) else {
-        // Store/MSIX shortcuts have no file target; they carry only an AUMID.
-        return aumid
-            .filter(|app| app_exists(&format!("{APPS_FOLDER}{app}")))
-            .map(|app| format!("{APPS_FOLDER}{app}"));
+        return targetless_shortcut_id(aumid, app_exists);
     };
     if let Some(aumid) = aumid.as_deref()
         && let Some(id) = crate::browser_profiles::shortcut_id(link, &target, &arguments, aumid)
@@ -492,6 +502,66 @@ fn shortcut_id_with(link: &Path, keep_argument_links: bool) -> Option<String> {
     } else {
         normalize_id(&link.to_string_lossy())
     })
+}
+
+/// The dock's id for `target`, an app of the Start menu's list
+/// (`shell:AppsFolder\...`): the program itself for a plain shortcut to one,
+/// as its windows are tracked, else the app as Windows lists it. `None` for
+/// Explorer, which the dock pins by a setting.
+///
+/// Requires COM to be initialized on the calling thread.
+#[must_use]
+pub fn listed_app_id(target: &str) -> Option<String> {
+    let app = target.strip_prefix(APPS_FOLDER)?;
+    if app.eq_ignore_ascii_case(EXPLORER_APP_ID) {
+        return None;
+    }
+    // SAFETY: Reads two properties of an existing shell item.
+    let (program, arguments) = unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(target), None).ok()?;
+        let read = |key| item.GetString(key).ok().and_then(|text| take_string(text));
+        (
+            read(&PKEY_Link_TargetParsingPath),
+            read(&PKEY_Link_Arguments).unwrap_or_default(),
+        )
+    };
+    Some(match program {
+        Some(program)
+            if plain_arguments(&arguments)
+                && is_program(&program)
+                && Path::new(&program).is_file() =>
+        {
+            normalize_id(&program)
+        }
+        _ => target.to_owned(),
+    })
+}
+
+/// Whether a shortcut only opens its program: without arguments, or with the
+/// tag Chromium browsers add to say where they were opened from.
+fn plain_arguments(arguments: &str) -> bool {
+    let arguments = arguments.trim();
+    arguments.is_empty()
+        || (arguments.starts_with("--source-shortcut-location=") && !arguments.contains(' '))
+}
+
+/// The dock's pin, of `pins`, that stands for the app `id` of
+/// [`listed_app_id`]: the same one before a browser's default profile.
+#[must_use]
+pub fn pin_of<'a>(pins: &'a [String], id: &str) -> Option<&'a String> {
+    pins.iter()
+        .find(|pin| *pin == id)
+        .or_else(|| pins.iter().find(|pin| is_pin_of(pin, id)))
+}
+
+/// Whether the dock's `pin` stands for the app `id` of [`listed_app_id`]: the
+/// same one, or a browser pinned by its default profile.
+fn is_pin_of(pin: &str, id: &str) -> bool {
+    pin == id
+        || crate::browser_profiles::Profile::parse(pin).is_some_and(|profile| {
+            profile.is_default()
+                && crate::browser_profiles::program(pin).is_some_and(|program| program == id)
+        })
 }
 
 /// `true` when Windows lists `app_id` as an app of its own rather than as a
@@ -1232,6 +1302,33 @@ mod tests {
     }
 
     #[test]
+    fn targetless_shortcut_id_should_exclude_file_explorer() {
+        assert_eq!(
+            targetless_shortcut_id(Some(EXPLORER_APP_ID.to_owned()), |_| true),
+            None
+        );
+        assert_eq!(
+            targetless_shortcut_id(Some("microsoft.windows.explorer".to_owned()), |_| true),
+            None
+        );
+        assert_eq!(targetless_shortcut_id(None, |_| true), None);
+        assert_eq!(
+            targetless_shortcut_id(
+                Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()),
+                |_| true
+            ),
+            Some("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned())
+        );
+        assert_eq!(
+            targetless_shortcut_id(
+                Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()),
+                |_| false
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn custom_shortcut_icon_accepts_custom_files_and_alternate_exe_indices_only() {
         let exe = r"C:\Program Files\Mozilla Firefox\firefox.exe";
         let always_exists = |_: &Path| true;
@@ -1268,6 +1365,32 @@ mod tests {
         );
         // Missing icon file is ignored cleanly.
         assert_eq!(custom_icon_from_location(exe, "", ico, 0, |_| false), None);
+    }
+
+    #[test]
+    fn a_browser_is_pinned_as_itself_or_by_its_default_profile() {
+        let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        let id = normalize_id(edge);
+        let profile = |folder: &str| {
+            let command = format!("\"{edge}\" --profile-directory=\"{folder}\"");
+            crate::browser_profiles::Profile::from_command(edge, "MSEdge", &command)
+                .map(|profile| profile.id())
+                .unwrap_or_default()
+        };
+        assert!(is_pin_of(&id, &id) && is_pin_of(&profile("Default"), &id));
+        assert!(!is_pin_of(&profile("Profile 1"), &id));
+        assert!(!is_pin_of(&profile("Default"), "c:\\other\\msedge.exe"));
+        let pins = [profile("Profile 1"), profile("Default"), "a".to_owned()];
+        assert_eq!(pin_of(&pins, &id), Some(&pins[1]));
+        assert_eq!(pin_of(&pins, "a"), Some(&pins[2]));
+        assert_eq!(pin_of(&pins[..1], &id), None);
+        let both = [profile("Default"), id.clone()];
+        assert_eq!(pin_of(&both, &id), Some(&id));
+        assert!(plain_arguments("") && plain_arguments("--source-shortcut-location=start-menu"));
+        assert!(!plain_arguments("--app-id=abc") && !plain_arguments("-k start"));
+        assert!(!plain_arguments(
+            "--source-shortcut-location=start-menu --app-id=abc"
+        ));
     }
 
     #[test]

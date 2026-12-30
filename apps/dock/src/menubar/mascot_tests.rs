@@ -20,8 +20,7 @@ fn at(percent: Option<u8>) -> Snapshot {
                 resets_at: None,
             }],
             fetched_at: None,
-            local_account: None,
-            codex_scope: None,
+            ..Default::default()
         };
     }
     snapshot

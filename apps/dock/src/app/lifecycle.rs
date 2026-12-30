@@ -308,6 +308,7 @@ pub fn run() -> Result<()> {
         muelle_config::migrate_legacy_folder();
         let config = load_config();
         strings::set_language(config.language);
+        crate::mascot::custom::set(config.mascot_design.as_ref());
         crate::appearance::set(config.appearance);
         crate::appearance::set_menu_bar(config.menu_bar_appearance);
         let roster = roster_from(&config);
@@ -338,7 +339,10 @@ pub fn run() -> Result<()> {
             taskbar_retry: false,
             taskbar_attempts: 0,
             taskbar_repaired: None,
+            edge_free: false,
             fullscreen: false,
+            behind_lock_screen: false,
+            desktop_date: None,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -430,6 +434,10 @@ pub fn run() -> Result<()> {
             popup_screen: None,
             dock_monitor: super::dock_monitor::State::default(),
             dock_status: super::dock_status::State::default(),
+            dock_quote: super::dock_quote::State::default(),
+            dock_accessories: super::dock_accessories::State::default(),
+            focus: None,
+            postcards: super::postcards::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,
@@ -450,6 +458,9 @@ pub fn run() -> Result<()> {
         let _ = SetConsoleCtrlHandler(None, false);
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
+        // Replace any broken `shell:AppsFolder\Microsoft.Windows.Explorer` pin
+        // imported before File Explorer was excluded from targetless shortcuts.
+        app.migrate_legacy_explorer_pin();
         muelle_shell::log::line("inicio: composición inicial del Dock");
         app.sync().context("inicio: componer el Dock")?;
         // `sync` recomposes only when the list changes; run it unconditionally at startup.
@@ -725,6 +736,7 @@ impl App {
                     snapshots.remove(0);
                 }
                 snapshots.push((flight.hwnd, snapshot));
+                crate::flight::observe_snapshots(snapshots);
             }
             going
         });
@@ -759,14 +771,20 @@ impl App {
     pub(super) fn start_menu_bar(&mut self) -> Result<()> {
         let started = Instant::now();
         self.apply_menu_bar_setting();
+        let settings = started.elapsed();
+        self.sync_desktop_date();
+        let date = started.elapsed();
         self.watch_win_key();
+        let hotkeys = started.elapsed();
         // A dock that ended without exiting may have left Start's window on
         // another display.
         muelle_shell::launcher::restore_start_menu();
+        let restore = started.elapsed();
         // Otherwise the bar shows no app name until the user switches windows.
         if let Err(error) = self.update_menu_bar_app() {
             eprintln!("MAC-Flavor Windows: barra superior: {error:#}");
         }
+        let front = started.elapsed();
         // Otherwise no bar is dimmed until the user switches windows.
         if self.config.menu_bar_dim_inactive {
             self.follow_focus();
@@ -774,6 +792,15 @@ impl App {
                 eprintln!("MAC-Flavor Windows: atenuar la barra de otras pantallas: {error:#}");
             }
         }
+        if let Some(bar) = &mut self.menubar {
+            bar.arm_startup_probe(started);
+        }
+        muelle_shell::log::line(&format!(
+            "menubar startup us settings={} date={} hotkeys={} restore={} foreground={} displays={}",
+            settings.as_micros(), (date - settings).as_micros(), (hotkeys - date).as_micros(),
+            (restore - hotkeys).as_micros(), (front - restore).as_micros(),
+            (started.elapsed() - front).as_micros(),
+        ));
         muelle_shell::log::line(&format!(
             "inicio: barra superior lista en {} ms, tras el primer fotograma del Dock",
             started.elapsed().as_millis()
@@ -848,10 +875,16 @@ impl App {
                 muelle_shell::log::line(
                     "barra de Windows pendiente tras 50 intentos; se reintentará en cuanto se muestre, al reiniciarse Explorer o al reanudar Windows",
                 );
+                // Beside the taskbar, then, rather than under maximized windows.
+                if !std::mem::replace(&mut self.edge_free, true) {
+                    self.stage = None;
+                    return self.refresh();
+                }
             }
             return Ok(());
         }
         self.taskbar_attempts = 0;
+        self.edge_free = true;
         // The taskbar may have had the focus while it showed, as Windows gives
         // it at sign-in: it is invisible now, so the focus leaves it (#48).
         self.leave_hidden_taskbar()?;
@@ -869,6 +902,22 @@ impl App {
         }
         self.stage = None;
         self.refresh()
+    }
+
+    /// Refresh the Dock reservations on the next layout pass. A menu bar
+    /// can skip layout entirely when its appearance hasn't changed.
+    pub(super) fn invalidate_appbars(&mut self) {
+        if let Some(bar) = &mut self.menubar {
+            bar.repair_work_areas();
+        }
+        if let Some(appbar) = &mut self.appbar {
+            appbar.invalidate();
+        }
+        for mirror in &mut self.dock_mirrors {
+            if let Some(appbar) = &mut mirror.appbar {
+                appbar.invalidate();
+            }
+        }
     }
 
     pub(super) fn is_animating(&self) -> bool {

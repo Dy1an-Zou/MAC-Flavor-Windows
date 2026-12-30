@@ -19,6 +19,7 @@ use std::{
 use anyhow::Result;
 use muelle_shell::{
     icon_cache::{AppVisual, IconCache},
+    icons::IconImage,
     power,
 };
 use windows::Win32::{
@@ -49,6 +50,8 @@ pub struct Visuals {
     ready: HashMap<Request, Option<AppVisual>>,
     pending: HashSet<Request>,
     avatars: HashMap<String, Rc<muelle_shell::icons::IconImage>>,
+    /// Pictures drawn in place of an app's own (Finder for File Explorer).
+    replaced: HashMap<String, &'static IconImage>,
     generations: HashMap<String, u64>,
     generation: u64,
     window: Arc<AtomicIsize>,
@@ -56,26 +59,48 @@ pub struct Visuals {
 
 impl Visuals {
     pub fn new(window: HWND, message: u32) -> Result<Self> {
-        Self::start(
+        Self::with_cache(window, message, IconCache::default())
+    }
+
+    fn with_cache(window: HWND, message: u32, cache: IconCache) -> Result<Self> {
+        let cache = Arc::new(cache);
+        let saved = Arc::clone(&cache);
+        Self::start_checked(
             window,
             message,
-            |id, variant| IconCache::default().stored(id, variant, ICON_SIZE),
-            |id, variant| {
-                IconCache::default()
-                    .get_variant(id, variant, ICON_SIZE)
+            move |id, variant| saved.stored_versioned(id, variant, ICON_SIZE),
+            move |id, variant, previous| {
+                cache
+                    .recheck(id, variant, ICON_SIZE, previous)
                     .inspect_err(|error| eprintln!("MAC-Flavor Windows: {error}"))
                     .ok()
+                    .flatten()
             },
         )
     }
 
     /// `stored` gives what was saved last time without asking the shell;
     /// `load` the checked visual, from the shell when the saved one is stale.
+    #[cfg(test)]
     fn start(
         window: HWND,
         message: u32,
         stored: impl Fn(&str, &str) -> Option<AppVisual> + Send + Sync + 'static,
         load: impl Fn(&str, &str) -> Option<AppVisual> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        Self::start_checked(
+            window,
+            message,
+            move |id, variant| stored(id, variant).map(|visual| (visual, ())),
+            move |id, variant, _| load(id, variant),
+        )
+    }
+
+    fn start_checked<T: Send + 'static>(
+        window: HWND,
+        message: u32,
+        stored: impl Fn(&str, &str) -> Option<(AppVisual, T)> + Send + Sync + 'static,
+        load: impl Fn(&str, &str, Option<&T>) -> Option<AppVisual> + Send + Sync + 'static,
     ) -> Result<Self> {
         let (requests, incoming) = sync_channel::<Request>(QUEUE_CAPACITY);
         let (outgoing, results) = sync_channel(QUEUE_CAPACITY);
@@ -124,20 +149,24 @@ impl Visuals {
                                 let saved = com_ok
                                     .then(|| stored(&request.id, request.variant))
                                     .flatten();
-                                let visual = if saved.is_some() {
-                                    unchecked.push_back(request.clone());
-                                    saved
+                                let visual = if let Some((visual, version)) = saved {
+                                    unchecked.push_back((request.clone(), version));
+                                    Some(visual)
                                 } else {
-                                    com_ok.then(|| load(&request.id, request.variant)).flatten()
+                                    com_ok
+                                        .then(|| load(&request.id, request.variant, None))
+                                        .flatten()
                                 };
                                 Loaded { request, visual }
                             }
                             None => {
-                                let Some(request) = unchecked.pop_front() else {
+                                let Some((request, version)) = unchecked.pop_front() else {
                                     continue;
                                 };
-                                // A failed check keeps the saved icon on screen.
-                                let Some(visual) = load(&request.id, request.variant) else {
+                                // An unchanged or failed check keeps the first result.
+                                let Some(visual) =
+                                    load(&request.id, request.variant, Some(&version))
+                                else {
                                     continue;
                                 };
                                 Loaded {
@@ -175,6 +204,7 @@ impl Visuals {
             ready: HashMap::new(),
             pending: HashSet::new(),
             avatars: HashMap::new(),
+            replaced: HashMap::new(),
             generations: HashMap::new(),
             generation: 0,
             window,
@@ -221,6 +251,12 @@ impl Visuals {
     pub fn collect(&mut self) -> Vec<String> {
         let mut changed = Vec::new();
         for mut loaded in self.results.try_iter() {
+            if let Some(icon) = self.replaced.get(&loaded.request.id)
+                && let Some(visual) = loaded.visual.as_mut()
+            {
+                visual.icon = (*icon).clone();
+                visual.unbadged = None;
+            }
             self.pending.remove(&loaded.request);
             if loaded.request.generation
                 != self
@@ -280,6 +316,56 @@ impl Visuals {
     pub fn avatar(&self, id: &str) -> Option<Rc<muelle_shell::icons::IconImage>> {
         self.avatars.get(id).cloned()
     }
+
+    /// Draws `icon` for `id` in place of its own, or its own again with
+    /// None; its name stays the app's. Loaded again only when it changes.
+    pub fn replace_icon(&mut self, id: &str, icon: Option<&'static IconImage>) {
+        let current = self.replaced.get(id).copied();
+        if current.map(std::ptr::from_ref) == icon.map(std::ptr::from_ref) {
+            return;
+        }
+        match icon {
+            Some(icon) => self.replaced.insert(id.to_owned(), icon),
+            None => self.replaced.remove(id),
+        };
+        self.invalidate(id);
+    }
+}
+
+/// macOS's Finder, for File Explorer: 256 pixels, the largest the Dock draws
+/// an icon at. Decoded once, from the program itself.
+pub fn finder_icon() -> Option<&'static IconImage> {
+    static FINDER: std::sync::OnceLock<Option<IconImage>> = std::sync::OnceLock::new();
+    FINDER
+        .get_or_init(|| decode_png(include_bytes!("../../../assets/icons/finder.png")))
+        .as_ref()
+}
+
+/// An 8-bit RGBA PNG as the Dock's premultiplied BGRA.
+pub fn decode_png(bytes: &[u8]) -> Option<IconImage> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let output = reader.next_frame(&mut rgba).ok()?;
+    if output.color_type != png::ColorType::Rgba || output.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let mut bgra = Vec::with_capacity(output.buffer_size());
+    for pixel in rgba[..output.buffer_size()].as_chunks::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        bgra.extend_from_slice(&[
+            (u16::from(pixel[2]) * alpha / 255) as u8,
+            (u16::from(pixel[1]) * alpha / 255) as u8,
+            (u16::from(pixel[0]) * alpha / 255) as u8,
+            pixel[3],
+        ]);
+    }
+    Some(IconImage {
+        width: output.width,
+        height: output.height,
+        bgra,
+    })
 }
 
 impl Drop for Visuals {
@@ -542,6 +628,56 @@ mod tests {
     }
 
     #[test]
+    fn mfw7_icon_worker_checks_the_exact_saved_variant_without_a_second_result() -> Result<()> {
+        let (tx, rx) = channel();
+        let mut visuals = Visuals::start_checked(
+            HWND::default(),
+            0,
+            |id, variant| Some((named(variant), (id.to_owned(), variant.to_owned()))),
+            move |id, variant, version| {
+                let _ = tx.send((id.to_owned(), variant.to_owned(), version.cloned()));
+                (variant == "stale").then(|| named("replacement"))
+            },
+        )?;
+        for variant in ["valid", "stale"] {
+            visuals.get("app", variant);
+        }
+        let mut checks = Vec::new();
+        for _ in 0..2 {
+            let (id, variant, token) = rx.recv_timeout(Duration::from_secs(3))?;
+            assert_eq!(id, "app");
+            assert_eq!(token, Some((id, variant.clone())));
+            checks.push(variant);
+        }
+        checks.sort();
+        assert_eq!(checks, ["stale", "valid"]);
+        let mut changes = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            changes.extend(visuals.collect());
+            if visuals
+                .peek("app", "stale")
+                .is_some_and(|v| v.name == "replacement")
+                && visuals.pending.is_empty()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(visuals.pending.is_empty());
+        assert_eq!(
+            visuals.peek("app", "valid").map(|v| v.name.as_str()),
+            Some("valid")
+        );
+        assert_eq!(
+            visuals.peek("app", "stale").map(|v| v.name.as_str()),
+            Some("replacement")
+        );
+        assert_eq!(changes, ["app", "app", "app"]);
+        Ok(())
+    }
+
+    #[test]
     fn saved_icons_show_while_a_check_waits_for_the_shell() -> Result<()> {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let release = Arc::clone(&gate);
@@ -624,6 +760,59 @@ mod tests {
         assert_eq!(name_of(&mut visuals, "broken").as_deref(), Some("broken"));
         assert_eq!(name_of(&mut visuals, "same").as_deref(), Some("same"));
         assert!(visuals.pending.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn finder_is_decoded_once_at_the_size_icons_are_loaded() -> Result<()> {
+        let finder = finder_icon().ok_or_else(|| anyhow::anyhow!("Finder does not decode"))?;
+        assert_eq!((finder.width, finder.height), (ICON_SIZE, ICON_SIZE));
+        assert_eq!(finder.bgra.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+        // Transparent corners, opaque face: the PNG's alpha is kept.
+        assert_eq!(finder.bgra[3], 0);
+        let middle = ((ICON_SIZE / 2 * ICON_SIZE + ICON_SIZE / 2) * 4 + 3) as usize;
+        assert_eq!(finder.bgra[middle], 255);
+        assert!(finder_icon().is_some_and(|again| std::ptr::eq(finder, again)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_replaced_icon_keeps_the_app_name_and_comes_back_when_undone() -> Result<()> {
+        static OTHER: std::sync::LazyLock<muelle_shell::icons::IconImage> =
+            std::sync::LazyLock::new(|| muelle_shell::icons::IconImage {
+                width: 1,
+                height: 1,
+                bgra: vec![255, 0, 0, 255],
+            });
+        let mut visuals = Visuals::start(HWND::default(), 0, |_, _| None, |id, _| Some(named(id)))?;
+        let load = |visuals: &mut Visuals| -> Option<(String, Vec<u8>)> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                visuals.get("explorer", "");
+                visuals.collect();
+                if visuals.pending.is_empty() || Instant::now() > deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            visuals
+                .peek("explorer", "")
+                .map(|visual| (visual.name.clone(), visual.icon.bgra.clone()))
+        };
+        let own = load(&mut visuals);
+        assert_eq!(
+            own.as_ref().map(|(name, _)| name.as_str()),
+            Some("explorer")
+        );
+        visuals.replace_icon("explorer", Some(&OTHER));
+        // Choosing it again loads nothing more.
+        visuals.replace_icon("explorer", Some(&OTHER));
+        assert_eq!(
+            load(&mut visuals),
+            Some(("explorer".to_owned(), OTHER.bgra.clone()))
+        );
+        visuals.replace_icon("explorer", None);
+        assert_eq!(load(&mut visuals), own);
         Ok(())
     }
 

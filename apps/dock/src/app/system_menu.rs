@@ -54,11 +54,12 @@ const LOCK: u32 = 12;
 const SIGN_OUT: u32 = 13;
 const RECENT: u32 = 14;
 const RECENT_FILES: u32 = 15;
+const HIBERNATE: u32 = 16;
 const FIRST_APP: u32 = 100;
 /// Icon pixels asked for; the menu scales them to its rows.
 const ICON_PIXELS: u32 = 32;
 /// Space between the menu bar and the menu.
-const GAP: f32 = 4.;
+const GAP: f32 = 2.;
 
 /// A question is on screen: another waits for it.
 static ASKING: AtomicBool = AtomicBool::new(false);
@@ -90,6 +91,7 @@ pub(crate) struct Request {
 /// Something that ends what the user is doing, or pauses it.
 enum Act {
     Sleep,
+    Hibernate,
     Restart,
     ShutDown,
     Lock,
@@ -104,6 +106,7 @@ impl Act {
         match self {
             Self::Sleep => Some(format!("{}?", text.system_sleep.trim_end_matches('…'))),
             Self::Lock => Some(format!("{}?", text.system_lock.trim_end_matches('…'))),
+            Self::Hibernate => Some(format!("{}?", text.system_hibernate.trim_end_matches('…'))),
             Self::Restart => Some(text.system_ask_restart.into()),
             Self::ShutDown => Some(text.system_ask_shut_down.into()),
             Self::SignOut => Some(text.system_ask_sign_out.into()),
@@ -114,6 +117,7 @@ impl Act {
     fn run(self) {
         let done = match self {
             Self::Sleep => session::sleep(),
+            Self::Hibernate => session::hibernate(),
             Self::Restart => session::restart(),
             Self::ShutDown => session::shut_down(),
             Self::Lock => session::lock(),
@@ -224,12 +228,20 @@ fn label(name: &str) -> String {
     shorten(name, MENU_TITLE_CHARS).replace('&', "&&")
 }
 
-fn main_items(front: Option<&str>, extra_actions: bool, user: &str) -> Vec<MenuItem> {
+fn main_items(
+    front: Option<&str>,
+    hibernate: bool,
+    extra_actions: bool,
+    user: &str,
+) -> Vec<MenuItem> {
     let text = text();
     let mut items = vec![
         MenuItem::action(ABOUT, text.system_about),
         MenuItem::Separator,
-        MenuItem::action(WINDOWS_SETTINGS, text.system_windows_settings),
+        MenuItem::action(
+            WINDOWS_SETTINGS,
+            format!("{}\tWin + I", text.system_windows_settings),
+        ),
         MenuItem::action(MUELLE_SETTINGS, text.system_muelle_settings),
         MenuItem::action(
             RECENT,
@@ -245,16 +257,21 @@ fn main_items(front: Option<&str>, extra_actions: bool, user: &str) -> Vec<MenuI
     }
     items.extend([
         MenuItem::action(FORCE, text.system_force_quit),
-        MenuItem::action(TASK_MANAGER, text.task_manager),
+        MenuItem::action(TASK_MANAGER, format!("{}\tCtrl ⇧ Esc", text.task_manager)),
         MenuItem::Separator,
         MenuItem::action(SLEEP, text.system_sleep),
+    ]);
+    if hibernate {
+        items.push(MenuItem::action(HIBERNATE, text.system_hibernate));
+    }
+    items.extend([
         MenuItem::action(RESTART, text.system_restart),
         MenuItem::action(SHUT_DOWN, text.system_shut_down),
     ]);
     if extra_actions {
         items.extend([
             MenuItem::Separator,
-            MenuItem::action(LOCK, text.system_lock),
+            MenuItem::action(LOCK, format!("{}\tWin + L", text.system_lock)),
             MenuItem::action(
                 SIGN_OUT,
                 text.system_sign_out
@@ -297,10 +314,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         extra_actions,
         recent,
     } = request;
-    let below = |items: &[MenuItem]| match spring {
-        Some(origin) => menu::show_springing(&gfx, owner, items, anchor, look, origin),
-        None => menu::show_below(&gfx, owner, items, anchor, look),
-    };
+    let below = |items: &[MenuItem]| menu::show_system(&gfx, owner, items, anchor, look, spring);
     let (apps, peers) = running(&windows, &shown, &explorer_id());
     // Held before the menu opens: the app in front is the one meant.
     let mut front_target = apps
@@ -313,7 +327,8 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
     let front_name = front_target.as_ref().map(|(name, _)| name.as_str());
     let open = |id: &str| Some(Outside::Open(id.to_owned()));
     let user = env::var("USERNAME").unwrap_or_default();
-    match below(&main_items(front_name, extra_actions, &user))? {
+    let hibernate = session::offers_hibernate();
+    match below(&main_items(front_name, hibernate, extra_actions, &user))? {
         ABOUT => return open("ms-settings:about"),
         WINDOWS_SETTINGS => return open("ms-settings:"),
         MUELLE_SETTINGS => {
@@ -374,6 +389,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
             Act::ForceQuit(name, target).perform();
         }
         SLEEP => Act::Sleep.perform(),
+        HIBERNATE => Act::Hibernate.perform(),
         RESTART => Act::Restart.perform(),
         SHUT_DOWN => Act::ShutDown.perform(),
         LOCK => Act::Lock.perform(),
@@ -488,6 +504,7 @@ mod tests {
     fn interruptions_always_ask_first() {
         for act in [
             Act::Sleep,
+            Act::Hibernate,
             Act::Lock,
             Act::Restart,
             Act::ShutDown,
@@ -498,9 +515,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Synthetic offscreen system menu. No capture of desktop or input."]
+    fn system_menu_panel_pixels() -> Result<()> {
+        let old = crate::strings::language();
+        crate::strings::set_language(muelle_config::Language::Zh);
+        let items = main_items(Some("Google Chrome"), false, false, "");
+        crate::strings::set_language(old);
+        menu::tests::system_panel_pixels(&items)
+    }
+
+    #[test]
     fn the_menu_names_the_app_in_front_only_when_it_can_be_ended() {
-        let commands = |front, extra_actions| -> Vec<u32> {
-            main_items(front, extra_actions, "Ana")
+        let listed = |front, hibernate, extra_actions| -> Vec<u32> {
+            main_items(front, hibernate, extra_actions, "Ana")
                 .iter()
                 .filter_map(|item| match item {
                     MenuItem::Action { command, .. } => Some(*command),
@@ -508,13 +535,15 @@ mod tests {
                 })
                 .collect()
         };
+        let commands = |front, extra_actions| listed(front, false, extra_actions);
+        assert!(listed(None, true, false).ends_with(&[SLEEP, HIBERNATE, RESTART, SHUT_DOWN]));
         assert!(commands(Some("Notes"), false).contains(&FORCE_FRONT));
         let without = commands(None, false);
         assert!(!without.contains(&FORCE_FRONT));
         for wanted in [RECENT, FORCE, SLEEP, RESTART, SHUT_DOWN] {
             assert!(without.contains(&wanted));
         }
-        for removed in [4u32, 5, LOCK, SIGN_OUT] {
+        for removed in [4u32, 5, LOCK, SIGN_OUT, HIBERNATE] {
             assert!(!without.contains(&removed));
         }
         let with_extra = commands(None, true);

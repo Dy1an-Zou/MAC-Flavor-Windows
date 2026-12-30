@@ -32,6 +32,16 @@ use windows::Win32::{
 pub(super) const TIMER: usize = 0x4d46_4e54;
 const GUARD: Duration = Duration::from_millis(1100);
 
+/// Only a deliberate gesture on this card can request a shell operation.
+/// Native means restore without invoking anything (e.g. a secondary click).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Open,
+    Options,
+    Dismiss,
+    Native,
+}
+
 /// Position the shell frame. Windows already supplies a transparent 30 DIP
 /// top inset and 16 DIP side margin inside that frame. Avoid double-reserving
 /// the menu bar on displays whose work area already excludes it.
@@ -299,15 +309,24 @@ impl Banner {
         }
         let r = if let Some(preview) = &mut self.overlay {
             let home = preview.home();
-            if !preview.advance(
+            let valid = preview.advance(
                 r,
-                self.menu != app.config.menu_bar || handoff::nearby(self.hwnd, home, self.scale),
-            ) {
-                // Stay native for this banner, including the entire pointer
-                // interaction. Never pull a menu or a reply field out from it.
+                self.menu != app.config.menu_bar || handoff::requires_native(self.hwnd),
+            );
+            let action = if valid && self.checked.elapsed() <= GUARD {
+                preview.take_action()
+            } else {
+                Some(Action::Native)
+            };
+            if let Some(action) = action {
+                // Drop queues restoration before the worker can open a menu.
+                // Retire the reader after this one gesture, including on failure.
                 self.overlay = None;
-                self.last = None;
-                self.reader = None;
+                if let (Some((tx, _)), Some(card)) = (self.reader.take(), self.last.take())
+                    && action != Action::Native
+                {
+                    let _ = tx.send(visible::Click::new(action, card, home));
+                }
                 self.last_move = Instant::now();
                 return Ok(true);
             }
@@ -388,7 +407,7 @@ impl Banner {
             self.overlay = None;
             return Ok(true);
         };
-        if handoff::nearby(self.hwnd, r, self.scale) || crate::menu::needs_native_menu() {
+        if handoff::requires_native(self.hwnd) {
             self.reader = None;
             self.last = None;
             return Ok(true);

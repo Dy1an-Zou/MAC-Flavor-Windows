@@ -4,8 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "deps:locked": "pnpm install --frozen-lockfile",
     "dev": "vite",
     "test": "node --test tests/*.test.mjs",
+    "verify": "npm run build && npm test",
     "test:installer": "pwsh -NoProfile -File ../../scripts/Test-TaskbarRestore.ps1 && pwsh -NoProfile -File ../../scripts/Test-InstallerPrivacy.ps1",
     "build": "tsc --noEmit && vite build",
     "bundle:windows": "node scripts/bundle-windows.mjs",

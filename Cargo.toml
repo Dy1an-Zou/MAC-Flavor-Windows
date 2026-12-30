@@ -5,7 +5,7 @@ members = ["crates/*", "apps/dock", "apps/settings/src-tauri", "spikes"]
 exclude = ["crates/muelle-hook"]
 
 [workspace.package]
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 edition = "2024"
 license = "MIT"
 

@@ -37,7 +37,7 @@ impl Sizes {
     pub fn is_short(self, widget: DockWidget) -> bool {
         match widget {
             DockWidget::Weather => self.weather_compact || self.tight >= 1,
-            DockWidget::Monitor => self.tight >= 2,
+            DockWidget::Monitor | DockWidget::Quote => self.tight >= 2,
             DockWidget::Media => self.tight >= 3,
             DockWidget::Usage => self.tight >= 4,
             _ => false,
@@ -74,6 +74,13 @@ pub fn card_length(widget: DockWidget, icon: f32, edge: DockEdge, sizes: Sizes) 
         // Two buttons in every row on a side Dock, two in every column below.
         (DockWidget::Status, true) => 0.15 + 0.6 * columns,
         (DockWidget::Status, false) => 0.2 + 0.86 * columns,
+        // The same whatever the number of accessories.
+        (DockWidget::Accessories, true) => 1.8,
+        (DockWidget::Accessories, false) => 2.7,
+        // Two lines of a short phrase; longer ones take a smaller letter.
+        (DockWidget::Quote, true) => 1.8,
+        (DockWidget::Quote, false) if short => 2.4,
+        (DockWidget::Quote, false) => 3.4,
         (DockWidget::Unknown, _) => 0.0,
     }
 }

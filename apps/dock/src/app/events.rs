@@ -12,7 +12,7 @@ use windows::Win32::{
         Input::KeyboardAndMouse::GetCapture,
         WindowsAndMessaging::{
             DefWindowProcW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
-            EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+            EVENT_OBJECT_LOCATIONCHANGE, ReplyMessage, WM_COPYDATA, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
             EVENT_SYSTEM_MOVESIZEEND, HMENU, KillTimer, MA_ACTIVATE, MA_NOACTIVATE, OBJID_WINDOW,
             PostMessageW, PostQuitMessage, SPI_SETDESKWALLPAPER, SetTimer, WM_CAPTURECHANGED,
@@ -61,6 +61,15 @@ static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 /// Dock's host-backdrop composition surface once the coalesced refresh runs.
 static BACKDROP_HOST_REBUILD: AtomicBool = AtomicBool::new(false);
 
+/// Recovers every host backdrop, the menu bar's too, on the coalesced
+/// refresh of `hwnd`: after an unlock, and when the dock comes back from the
+/// lock screen, which may have covered the desktop when the bar was made.
+pub(super) fn queue_backdrop_recovery(hwnd: HWND) {
+    BACKDROP_HOST_REBUILD.store(true, Ordering::Relaxed);
+    // SAFETY: `hwnd` is the dock's live window on its owning UI thread.
+    unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+}
+
 fn queue_backdrop_refresh(hwnd: HWND) {
     if hwnd.0.is_null() || BACKDROP_PENDING.swap(true, Ordering::Relaxed) {
         return;
@@ -100,7 +109,10 @@ pub(super) unsafe extern "system" fn on_win_event(
         // Restored from outside the dock (Alt+Tab, the app itself): no shell
         // hook reports it, and a window the dock still thought minimized kept
         // its thumbnail and skipped the genie on its next minimize.
-        with_app("restaurar", App::sync);
+        with_app("restaurar", |app| {
+            app.schedule_stand_in();
+            app.sync()
+        });
     } else if event == EVENT_SYSTEM_FOREGROUND {
         if taskbar::is_exposed(hwnd) {
             // Windows gives the taskbar the focus at sign-in, which raises an
@@ -165,6 +177,20 @@ pub(super) unsafe extern "system" fn on_win_event(
             // SAFETY: A timer on our own window.
             unsafe { SetTimer(Some(main_window()), SYNC_TIMER, SYNC_DELAY_MS, None) };
         }
+    } else if event == EVENT_OBJECT_DESTROY {
+        // An app in the notification area that quits: the shell hook only
+        // reports windows that were on screen.
+        let mut closed = app_busy();
+        if child == 0 && !closed {
+            with_app("app de la bandeja cerrada", |app| {
+                closed = app.tracker.is_hidden_window(hwnd.0 as isize);
+                Ok(())
+            });
+        }
+        if child == 0 && closed {
+            // SAFETY: A timer on our own window.
+            unsafe { SetTimer(Some(main_window()), SYNC_TIMER, SYNC_DELAY_MS, None) };
+        }
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if app_busy() {
             super::display_apps::defer_display_app(hwnd.0 as isize);
@@ -187,6 +213,7 @@ pub(super) unsafe extern "system" fn on_win_event(
             }
             with_app("Inicio", |app| app.start_shown(shown));
         }
+
         // Shows the windows of the virtual desktop in front, as the Windows
         // taskbar does. A desktop switch cloaks many windows at once; the
         // timer turns the burst into one re-read.
@@ -225,6 +252,12 @@ pub fn dock_usage_popup_event(hwnd: HWND, event: crate::dock_usage::popup::Popup
 pub fn dock_shelf_popup_event(hwnd: HWND, event: crate::dock_shelf::PopupEvent) {
     with_app("estantería del dock", |app| {
         app.handle_dock_shelf_popup_event(hwnd, event)
+    });
+}
+
+pub fn postcard_event(hwnd: HWND, event: crate::postcards::sheet::Event) {
+    with_app("postal de la mascota", |app| {
+        app.handle_postcard_event(hwnd, event)
     });
 }
 
@@ -272,12 +305,31 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
     if let Some(request) = on(app, window, |bar| bar.global_at(x, y)) {
         return app.open_global(request);
     }
+    if let Some(button) = on(app, window, |bar| bar.weather_at(x, y)) {
+        // As for the Dock card, ignore queued clicks during Alt+Tab or a
+        // drag before touching another panel or requesting the forecast.
+        if app.switching || app.drag.is_some() || app.drag_over || !app.cards_unlocked() {
+            return Ok(None);
+        }
+        let gfx = app.gfx.clone();
+        if let Some(bar) = &mut app.menubar {
+            bar.with_bar(&gfx, window, |bar| bar.dismiss_island(&gfx))?;
+        }
+        return app.press_bar_weather(window, button);
+    }
     let gfx = app.gfx.clone();
     let Some(primary) = &mut app.menubar else {
         return Ok(None);
     };
     let mut opened_notifications = false;
     let outside = primary.with_bar(&gfx, window, |bar| {
+        if let Some(anchor) = bar.quote_anchor(x, y) {
+            bar.dismiss_island(&gfx)?;
+            return Ok(Some(Outside::StatusMenu {
+                gfx: gfx.clone(), anchor, look: crate::appearance::menu_bar(),
+                kind: crate::menubar::StatusMenu::Quotes, placement: crate::menu::Placement::Below,
+            }));
+        }
         opened_notifications = bar.notifications_at(x, y);
         bar.click(&gfx, x, y)?;
         Ok(None)
@@ -373,6 +425,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     if !bar.press_progress(&gfx, x, y)?
                         && !bar.press_library_search(&gfx, x, y)?
                         && !bar.press_library_scroll(&gfx, x, y)?
+                        && !bar.press_app_volume(&gfx, x, y)?
                     {
                         bar.press_volume(&gfx, x, y)?;
                     }
@@ -386,11 +439,12 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     let seek = bar.release_progress(Some(x));
                     let search = bar.release_library_search(&gfx, Some(x))?;
                     let library = bar.release_library_scroll(&gfx, Some(y))?;
+                    let app_volume = bar.release_app_volume(Some((x, y)));
                     let volume = bar.release_volume(Some((x, y)))?;
                     if seek {
                         bar.progress_tick(&gfx)?;
                     }
-                    if !seek && !search && !library && !volume {
+                    if !seek && !search && !library && !app_volume && !volume {
                         click = Some((x, y));
                     }
                 }
@@ -401,6 +455,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     bar.release_progress(None);
                     bar.release_library_search(&gfx, None)?;
                     bar.release_library_scroll(&gfx, None)?;
+                    bar.release_app_volume(None);
                     bar.release_volume(None)?;
                 }
                 MirrorEvent::PointerMoved(x, y) => bar.pointer_moved(&gfx, x, y)?,
@@ -415,9 +470,14 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     used = bar.scroll_usage_at(&gfx, point, delta)?
                 }
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
+                MirrorEvent::AppVolumeFlush => bar.flush_app_volume(),
+                MirrorEvent::AppSessionsLoaded => bar.app_sessions_loaded(&gfx)?,
                 MirrorEvent::ProgressTick => bar.progress_tick(&gfx)?,
                 MirrorEvent::Dismiss => bar.dismiss_island(&gfx)?,
                 MirrorEvent::OutsideClick => bar.dismiss_from_outside(&gfx)?,
+                MirrorEvent::Key(key, repeated) => bar.music_key(&gfx, key, repeated)?,
+                MirrorEvent::Char(unit) => bar.music_char(&gfx, unit)?,
+                MirrorEvent::FocusLost => bar.music_focus_lost(&gfx)?,
             }
             Ok(())
         })?;
@@ -455,6 +515,7 @@ pub fn menu_bar_slider_press(x: f32, y: f32) {
             && !bar.press_progress(&app.gfx, x, y)?
             && !bar.press_library_search(&app.gfx, x, y)?
             && !bar.press_library_scroll(&app.gfx, x, y)?
+            && !bar.press_app_volume(&app.gfx, x, y)?
         {
             bar.press_volume(&app.gfx, x, y)?;
         }
@@ -478,11 +539,12 @@ pub fn menu_bar_slider_release(point: Option<(f32, f32)>) -> bool {
             let seek = bar.release_progress(point.map(|point| point.0));
             let search = bar.release_library_search(&app.gfx, point.map(|point| point.0))?;
             let library = bar.release_library_scroll(&app.gfx, point.map(|point| point.1))?;
+            let app_volume = bar.release_app_volume(point);
             let volume = bar.release_volume(point)?;
             if seek {
                 bar.progress_tick(&app.gfx)?;
             }
-            Ok(seek || search || library || volume)
+            Ok(seek || search || library || app_volume || volume)
         }
         None => Ok(false),
     })
@@ -492,6 +554,24 @@ pub fn menu_bar_volume_flush() {
     with_app("volumen", |app| match &mut app.menubar {
         Some(bar) => bar.flush_volume(),
         None => Ok(()),
+    });
+}
+
+pub fn menu_bar_app_volume_flush() {
+    with_app("volumen por app", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.flush_app_volume();
+        }
+        Ok(())
+    });
+}
+
+pub fn menu_bar_app_sessions_loaded() {
+    with_app("sesiones de audio por app", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.app_sessions_loaded(&app.gfx)?;
+        }
+        Ok(())
     });
 }
 
@@ -546,10 +626,14 @@ pub fn menu_bar_monitor_tick() {
     });
 }
 
-pub fn menu_bar_input_tick() {
-    with_app("modo de entrada", |app| match &mut app.menubar {
-        Some(bar) => bar.input_tick(&app.gfx),
-        None => Ok(()),
+pub fn menu_bar_input_tick(poll: bool) {
+    with_app("modo de entrada", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.input_tick(&app.gfx, poll)?;
+            // A regular refresh may already have consumed this completion.
+            app.dock_status_input_changed();
+        }
+        Ok(())
     });
 }
 
@@ -813,7 +897,11 @@ pub fn menu_bar_check_pointer() {
             Ok(())
         } else {
             match &mut app.menubar {
-                Some(bar) => bar.check_pointer(&app.gfx),
+                Some(bar) => {
+                    let window = bar.window().0 as isize;
+                    bar.check_pointer(&app.gfx)?;
+                    Ok(())
+                }
                 None => Ok(()),
             }
         }
@@ -845,7 +933,10 @@ pub fn menu_bar_finish_window_shrink() {
 
 pub fn menu_bar_pointer_moved(x: f32, y: f32) {
     with_app("barra superior", |app| match &mut app.menubar {
-        Some(bar) => bar.pointer_moved(&app.gfx, x, y),
+        Some(bar) => {
+            bar.pointer_moved(&app.gfx, x, y)?;
+            Ok(())
+        }
         None => Ok(()),
     });
 }
@@ -1079,7 +1170,9 @@ pub(super) unsafe extern "system" fn wndproc(
             // SAFETY: `hwnd` is this live window on its owning UI thread.
             unsafe { SetTimer(Some(hwnd), BIN_TIMER, BIN_DELAY_MS, None) };
         }
-        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA => {}
+        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA => {
+            muelle_shell::desktop_icons::work_area_changed()
+        }
         WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
             // FindWindow can return either dock HWND. Both must accept Settings'
             // notification; broadcast duplicates share one queued brush update.
@@ -1239,8 +1332,6 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_TIMER if w.0 == super::DOCK_MONITOR_TIMER => {
             with_app("monitor del dock", App::dock_monitor_tick)
         }
-        // Tray context menus take a fresh snapshot on the next open.
-        super::STATUS_TRAY_CHANGED => {}
         STATUS_AUDIO_CHANGED => with_app("volumen del dock", App::dock_status_audio_changed),
         STATUS_NETWORK_CHANGED => with_app("red del dock", App::dock_status_network_changed),
         STATUS_REGISTRY_CHANGED => with_app("estado del dock", App::dock_status_registry_changed),
@@ -1267,7 +1358,12 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_TIMER if w.0 == super::DOCK_SHELF_TIMER => {
             with_app("estantería del dock", App::dock_shelf_tick)
         }
+        WM_TIMER if w.0 == super::DOCK_QUOTE_TIMER => {
+            with_app("frase del dock", App::dock_quote_tick)
+        }
+        WM_TIMER if w.0 == super::FOCUS_TIMER => with_app("concentración", App::focus_tick),
         crate::shelf::CHANGED => with_app("estantería del dock", App::dock_shelf_changed),
+        super::STATUS_TRAY_CHANGED => {}
         WM_TIMER if w.0 == super::CLOCK_TIMER => with_app("reloj del Dock", App::clock_tick),
         WM_TIMER if w.0 == super::weather::TIMER => {
             with_app("actualización del clima", App::weather_tick)
@@ -1295,14 +1391,16 @@ pub(super) unsafe extern "system" fn wndproc(
             super::toasts::session_locked(false);
             BACKDROP_HOST_REBUILD.store(true, Ordering::Relaxed);
             with_app("desbloqueo", |app| {
+                // Re-reserve AppBar work area immediately after unlock even if
+                // Explorer has not finished showing/hiding the taskbar yet.
+                app.invalidate_appbars();
                 app.companion_locked(false);
                 app.weather_locked(false);
                 app.weather_resumed()?;
                 app.arm_welcome();
                 Ok(())
             });
-            // SAFETY: `hwnd` is this live window on its owning UI thread.
-            unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+            queue_backdrop_recovery(hwnd);
         }
         edge_watch::CHANGED => with_app("borde de pantalla", App::edge_changed),
         WM_TIMER if w.0 == EDGE_TIMER => with_app("mostrar al llegar al borde", App::edge_rested),
@@ -1374,7 +1472,9 @@ pub(super) unsafe extern "system" fn wndproc(
         TASKBAR_TAKEN => with_app("reserva de espacio", |app| {
             app.taskbar_taken(w.0 != 0, l.0 != 0)
         }),
-        0x001E => with_app("horario del clima", App::weather_resumed), // WM_TIMECHANGE
+        0x001E => with_app("horario del clima", |app| { // WM_TIMECHANGE
+            app.weather_resumed()
+        }),
         WM_POWERBROADCAST if w.0 == 4 => {
             // PBT_APMSUSPEND
             with_app("suspender clima", |app| {
@@ -1409,6 +1509,18 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.schedule_update();
                 Ok(())
             });
+        }
+        WM_COPYDATA => {
+            // SAFETY: The data of the message being handled.
+            if let Some((id, pinned)) = unsafe { muelle_shell::dock_link::pin_request(l) } {
+                // Launchpad does not wait while the dock is drawn.
+                // SAFETY: Answers the message being handled.
+                let _ = unsafe { ReplyMessage(LRESULT(1)) };
+                with_app_then("fijar desde Launchpad", |app| {
+                    app.set_pinned_from_launchpad(&id, pinned)
+                });
+                return LRESULT(1);
+            }
         }
         _ if CONFIG_CHANGED.get() == Some(&msg) => with_app("ajustes", |app| {
             app.reload_config()?;
@@ -1472,6 +1584,9 @@ pub(super) unsafe extern "system" fn wndproc(
             // Changing the foreground window does not change the app list; it
             // can only enter or exit full-screen mode.
             HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
+                // A -> B -> A can complete before the first background read.
+                muelle_shell::keyboard::invalidate_readings();
+                menu_bar_input_tick(false);
                 with_app("ventana activa", App::on_foreground_changed);
             }
             // Terminals and browsers retitle their windows many times a minute.
@@ -1488,6 +1603,7 @@ pub(super) unsafe extern "system" fn wndproc(
             }
             // The input language indicator of the menu bar and Dock status card.
             HSHELL_LANGUAGE => {
+                muelle_shell::keyboard::invalidate_readings();
                 menu_bar_refresh();
                 with_app("idioma del teclado", |app| {
                     app.dock_status_input_changed();

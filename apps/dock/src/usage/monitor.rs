@@ -2,13 +2,12 @@
 //! short-lived worker process that queries the providers.
 
 use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
     env,
-    io::Read,
-    os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -17,13 +16,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use windows::Win32::{
-    Foundation::{HANDLE, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
-    System::Threading::WaitForSingleObject,
+    Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::PostMessageW,
 };
 
 use super::{
-    Provider, ProviderUsage, Snapshot, State,
+    ActiveProviders, Provider, ProviderUsage, Snapshot, State,
     claude::fetch_claude,
     clients::{ActiveClients, active_clients},
     codex::fetch_codex,
@@ -33,18 +31,19 @@ use super::{
     zai::fetch_zai,
 };
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Antigravity is queried through the official `agy usage --json` CLI at a
+/// lower cadence so background refreshes stay conservative while manual
+/// refreshes still run immediately.
+pub(super) const ANTIGRAVITY_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// How long a scan of the running clients stands. The menu bar refreshes on
 /// most window events (several times per minimize), and a scan walks every
 /// process: 8-23 ms each, which held the Dock's genie (issue #120).
 const CLIENTS_FRESH: Duration = Duration::from_secs(3);
-/// Upper bound for one `--usage-worker` run. Providers are queried one after
-/// another with a 6 s timeout per request, so a healthy run finishes well
-/// inside this. A worker that outlives it is killed, so a hung child can never
-/// keep `running` set and stop every later refresh.
-const WORKER_DEADLINE_MS: u32 = 60_000;
-/// Where the last readings wait for the next start: percentages and reset
-/// times only. Tests never touch the user's copy.
+/// Upper bound for the sequential provider queries and the worker's stdout.
+const WORKER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The cache holds readings and their source, never credentials or local accounts.
 fn cache_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -89,10 +88,83 @@ pub(super) fn save_cache(path: &Path, mut kept: Snapshot) {
     }
 }
 
+/// The parent sends exactly the provider slots it will merge. The worker's
+/// newer scan may veto a query but must never substitute another client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RefreshPlan {
+    pub(super) providers: ActiveProviders,
+    pub(super) antigravity: bool,
+}
+
+impl RefreshPlan {
+    fn should_query(self, provider: Provider, active: ActiveClients) -> bool {
+        self.providers.has(provider)
+            && active.providers.has(provider)
+            && (provider != Provider::Gemini || self.antigravity == active.antigravity)
+    }
+
+    fn merge(self, stored: &mut Snapshot, fetched: Snapshot) {
+        for (provider, reading) in Provider::ALL.into_iter().zip(fetched.providers) {
+            // Loading is the worker's empty slot when the client has closed
+            // or switched sources since scheduling.
+            if self.providers.has(provider) && reading.state != State::Loading {
+                merge(&mut stored.providers[provider as usize], reading);
+            }
+        }
+    }
+
+    /// Fallback snapshot when the worker itself fails or times out, keeping the
+    /// scheduled Gemini source so `merge` never mixes Gemini CLI and Antigravity.
+    fn unavailable(self) -> Snapshot {
+        let mut snapshot = unavailable_snapshot();
+        snapshot.providers[Provider::Gemini as usize].antigravity = self.antigravity;
+        snapshot
+    }
+}
+
+fn regular_providers(active: ActiveClients) -> ActiveProviders {
+    let mut providers = active.providers;
+    if active.antigravity {
+        providers.0[Provider::Gemini as usize] = false;
+    }
+    providers
+}
+
+pub(super) fn plan_refresh(
+    active: ActiveClients,
+    last_active: ActiveClients,
+    last_started_elapsed: Option<Duration>,
+    last_antigravity_elapsed: Option<Duration>,
+    force: bool,
+) -> RefreshPlan {
+    let antigravity_due = active.antigravity
+        && (force
+            || !last_active.antigravity
+            || !last_active.providers.has(Provider::Gemini)
+            || last_antigravity_elapsed
+                .is_none_or(|elapsed| elapsed >= ANTIGRAVITY_REFRESH_INTERVAL));
+    let mut providers = regular_providers(active);
+    let other_due = force
+        || providers != regular_providers(last_active)
+        || active.claude_desktop != last_active.claude_desktop
+        || last_started_elapsed.is_none_or(|elapsed| elapsed >= REFRESH_INTERVAL);
+    if !other_due {
+        providers = ActiveProviders::default();
+    }
+    if antigravity_due {
+        providers.0[Provider::Gemini as usize] = true;
+    }
+    RefreshPlan {
+        providers,
+        antigravity: antigravity_due,
+    }
+}
+
 pub struct Monitor {
     pub(super) current: Arc<Mutex<Snapshot>>,
     pub(super) running: Arc<AtomicBool>,
     pub(super) alive: Arc<AtomicBool>,
+    pub(super) last_antigravity_started: Cell<Option<Instant>>,
     pub(super) last_started: Cell<Option<Instant>>,
     pub(super) last_active: Cell<ActiveClients>,
     /// The last scan of the running clients, and when it was made.
@@ -111,6 +183,7 @@ impl Monitor {
             running: Arc::new(AtomicBool::new(false)),
             alive: Arc::new(AtomicBool::new(true)),
             last_started: Cell::new(None),
+            last_antigravity_started: Cell::new(None),
             last_active: Cell::new(ActiveClients::default()),
             clients: Arc::new(Mutex::new((ActiveClients::default(), None))),
             scanning: Arc::new(AtomicBool::new(false)),
@@ -228,6 +301,15 @@ impl Monitor {
         }
     }
 
+    fn record_start(&self, plan: RefreshPlan, now: Instant) {
+        if plan.providers.count() > usize::from(plan.antigravity) {
+            self.last_started.set(Some(now));
+        }
+        if plan.antigravity {
+            self.last_antigravity_started.set(Some(now));
+        }
+    }
+
     pub fn refresh(&self, force: bool) {
         self.refresh_for(self.active(), force);
     }
@@ -240,32 +322,30 @@ impl Monitor {
             self.mark_inactive();
             return;
         }
-        if !force
-            && active == self.last_active.get()
-            && self
-                .last_started
-                .get()
-                .is_some_and(|then| then.elapsed() < REFRESH_INTERVAL)
+        let now = SystemTime::now();
+        let mut plan = plan_refresh(
+            active,
+            self.last_active.get(),
+            self.last_started.get().map(|then| then.elapsed()),
+            self.last_antigravity_started.get().map(|then| then.elapsed()),
+            force,
+        );
         {
-            // Consume each reset once. The response may still describe the old
-            // period, so merge filters those results before another refresh.
-            let now = SystemTime::now();
-            let mut current = self
-                .current
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut reset = false;
+            // An expired quota must not wait for the next periodic refresh.
+            let mut stored = self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for provider in Provider::ALL {
-                if active.providers.has(provider) {
-                    reset |= expire_resets(&mut current.providers[provider as usize], now);
+                if active.providers.has(provider) && expire_resets(&mut stored.providers[provider as usize], now) {
+                    plan.providers.0[provider as usize] = true;
+                    if provider == Provider::Gemini { plan.antigravity = active.antigravity; }
                 }
             }
-            if !reset {
-                return;
-            }
+        }
+        if !plan.providers.any() {
+            if active != self.last_active.get() { self.record_active(active); }
+            return;
         }
         self.running.store(true, Ordering::Release);
-        self.last_started.set(Some(Instant::now()));
+        self.record_start(plan, Instant::now());
         self.record_active(active);
         let current = Arc::clone(&self.current);
         let running = Arc::clone(&self.running);
@@ -275,14 +355,12 @@ impl Monitor {
         let started = thread::Builder::new()
             .name("muelle-usage".into())
             .spawn(move || {
-                let fetched = fetch_in_child();
+                let fetched = fetch_in_child(plan).unwrap_or_else(|_| plan.unavailable());
                 let save = {
                     let mut stored = current
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (previous, fetched) in stored.providers.iter_mut().zip(fetched.providers) {
-                        merge(previous, fetched);
-                    }
+                    plan.merge(&mut stored, fetched);
                     cache_path().map(|path| (path, stored.clone()))
                 };
                 // File I/O must not block the UI thread's snapshot mutex.
@@ -304,53 +382,28 @@ impl Monitor {
     }
 }
 
-pub fn worker_main() -> anyhow::Result<()> {
-    serde_json::to_writer(std::io::stdout().lock(), &fetch_all())?;
+pub fn worker_main(scope: Option<&str>) -> anyhow::Result<()> {
+    let active = active_clients();
+    let plan = match scope {
+        Some(scope) => serde_json::from_str(scope)?,
+        None => RefreshPlan {
+            providers: active.providers,
+            antigravity: active.antigravity,
+        },
+    };
+    serde_json::to_writer(std::io::stdout().lock(), &fetch_all(plan, active))?;
     // This one-shot process exits before the Dock's normal log drain runs.
     muelle_shell::log::flush();
     Ok(())
 }
 
-pub(super) fn fetch_in_child() -> Snapshot {
-    let Ok(executable) = env::current_exe() else {
-        return unavailable_snapshot();
-    };
-    let Ok(mut child) = Command::new(executable)
-        .arg("--usage-worker")
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return unavailable_snapshot();
-    };
-    // Drain stdout on its own thread so a large snapshot can't fill the pipe
-    // and block the worker while this thread waits for it to exit.
-    let reader = child.stdout.take().map(|mut stdout| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stdout.read_to_end(&mut bytes);
-            bytes
-        })
-    });
-    // SAFETY: `child` owns this process handle throughout the bounded wait.
-    let timed_out = unsafe {
-        WaitForSingleObject(HANDLE(child.as_raw_handle()), WORKER_DEADLINE_MS) == WAIT_TIMEOUT
-    };
-    if timed_out {
-        muelle_shell::log::line("uso de IA: el proceso auxiliar no terminó en 60 s; se detuvo");
-        // Killing closes the pipe, which also ends the reader thread.
-        let _ = child.kill();
-    }
-    let status = child.wait();
-    let stdout = reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
-    if timed_out || !status.is_ok_and(|status| status.success()) {
-        return unavailable_snapshot();
-    }
-    serde_json::from_slice(&stdout).unwrap_or_else(|_| unavailable_snapshot())
+fn fetch_in_child(plan: RefreshPlan) -> anyhow::Result<Snapshot> {
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args(["--usage-worker", "--scope"])
+        .arg(serde_json::to_string(&plan)?);
+    let stdout = super::process::output(&mut command, WORKER_DEADLINE)?;
+    Ok(serde_json::from_slice(&stdout)?)
 }
 
 impl Drop for Monitor {
@@ -376,6 +429,7 @@ pub(super) fn merge(previous: &mut ProviderUsage, mut fetched: ProviderUsage) {
     // A logout (`SignIn`) does clear it.
     if fetched.state == State::Unavailable
         && previous.local_account.is_none()
+        && previous.antigravity == fetched.antigravity
         && (fetched.codex_scope.is_none() || previous.codex_scope == fetched.codex_scope)
         && !previous.windows.is_empty()
     {
@@ -385,22 +439,21 @@ pub(super) fn merge(previous: &mut ProviderUsage, mut fetched: ProviderUsage) {
     }
 }
 
-pub(super) fn fetch_all() -> Snapshot {
+fn fetch_all(plan: RefreshPlan, active: ActiveClients) -> Snapshot {
     let Ok(client) = Client::builder().timeout(Duration::from_secs(6)).build() else {
         return unavailable_snapshot();
     };
-    let active = active_clients();
     Snapshot {
         providers: std::array::from_fn(|index| {
             let provider = Provider::ALL[index];
-            if !active.providers.has(provider) {
+            if !plan.should_query(provider, active) {
                 return ProviderUsage::default();
             }
             match provider {
                 Provider::Claude => fetch_claude(&client, active.claude_desktop),
                 Provider::Codex => fetch_codex(&client),
                 Provider::OpenCode => fetch_opencode(&client),
-                Provider::Gemini => fetch_gemini(&client, active.antigravity),
+                Provider::Gemini => fetch_gemini(&client, plan.antigravity),
                 Provider::Zai => fetch_zai(&client),
             }
         }),
@@ -423,7 +476,7 @@ mod cache_tests {
             }],
             fetched_at: Some(SystemTime::now()),
             local_account: None,
-            codex_scope: None,
+            codex_scope: None, antigravity: false,
         }
     }
 
@@ -521,4 +574,138 @@ mod cache_tests {
         }
         assert!(monitor.last_started.get().is_none());
     }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+    use crate::usage::Window;
+    fn reading(resets_in: i64) -> ProviderUsage {
+        ProviderUsage {
+            state: State::Ready,
+            windows: vec![Window {
+                label: None,
+                minutes: 300,
+                used_percent: 42,
+                resets_at: Some(chrono::Utc::now() + chrono::Duration::minutes(resets_in)),
+            }],
+            fetched_at: Some(SystemTime::now()),
+            ..Default::default()
+        }
+    }
+
+    fn antigravity_and_codex() -> ActiveClients {
+        let mut active = ActiveClients::default();
+        active.providers.0[Provider::Gemini as usize] = true;
+        active.providers.0[Provider::Codex as usize] = true;
+        active.antigravity = true;
+        active
+    }
+
+    #[test]
+    fn antigravity_alone_becoming_due_preserves_the_codex_reading_and_schedule()
+    -> anyhow::Result<()> {
+        let both = antigravity_and_codex();
+        let elapsed = Duration::from_secs(60);
+        let plan = plan_refresh(
+            both,
+            both,
+            Some(elapsed),
+            Some(ANTIGRAVITY_REFRESH_INTERVAL),
+            false,
+        );
+        let worker: RefreshPlan = serde_json::from_str(&serde_json::to_string(&plan)?)?;
+        assert!(worker.should_query(Provider::Gemini, both));
+        assert!(!worker.should_query(Provider::Codex, both));
+
+        let monitor = Monitor::new(0, 0);
+        let codex_start = Instant::now();
+        monitor.last_started.set(Some(codex_start));
+        monitor.record_start(plan, codex_start + elapsed);
+        assert_eq!(monitor.last_started.get(), Some(codex_start));
+        assert_eq!(
+            monitor.last_antigravity_started.get(),
+            Some(codex_start + elapsed)
+        );
+
+        let mut stored = Snapshot::default();
+        stored.providers[Provider::Codex as usize] = reading(60);
+        let mut fetched = unavailable_snapshot();
+        fetched.providers[Provider::Gemini as usize] = ProviderUsage {
+            antigravity: true,
+            ..reading(30)
+        };
+        plan.merge(&mut stored, fetched);
+        assert!(stored.get(Provider::Codex).state == State::Ready);
+        assert_eq!(stored.get(Provider::Gemini).compact_text(), "58%");
+        Ok(())
+    }
+
+    #[test]
+    fn a_skipped_gemini_slot_stays_skipped_when_the_worker_sees_gemini_cli() -> anyhow::Result<()> {
+        let both = antigravity_and_codex();
+        let plan = plan_refresh(
+            both,
+            both,
+            Some(REFRESH_INTERVAL),
+            Some(REFRESH_INTERVAL),
+            false,
+        );
+        let worker: RefreshPlan = serde_json::from_str(&serde_json::to_string(&plan)?)?;
+        let mut fresh = both;
+        fresh.antigravity = false;
+        fresh.providers.0[Provider::Zai as usize] = true;
+        assert!(!worker.should_query(Provider::Gemini, fresh));
+        assert!(!worker.should_query(Provider::Zai, fresh));
+        assert!(worker.should_query(Provider::Codex, fresh));
+
+        let mut stored = Snapshot::default();
+        stored.providers[Provider::Gemini as usize] = ProviderUsage {
+            antigravity: true,
+            ..reading(60)
+        };
+        plan.merge(&mut stored, unavailable_snapshot());
+        assert_eq!(stored.get(Provider::Gemini).compact_text(), "58%");
+        assert!(stored.get(Provider::Gemini).state == State::Ready);
+        assert!(stored.get(Provider::Gemini).antigravity);
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_client_cannot_substitute_its_own_quota_for_the_scheduled_source() {
+        let agy = antigravity_and_codex();
+        let cli = ActiveClients {
+            antigravity: false,
+            ..agy
+        };
+        for (scheduled, changed) in [(agy, cli), (cli, agy)] {
+            let plan = plan_refresh(
+                scheduled,
+                scheduled,
+                Some(Duration::ZERO),
+                Some(Duration::ZERO),
+                true,
+            );
+            assert!(plan.should_query(Provider::Gemini, scheduled));
+            assert!(!plan.should_query(Provider::Gemini, changed));
+            assert!(plan.should_query(Provider::Codex, changed));
+
+            let mut stored = Snapshot::default();
+            stored.providers[Provider::Gemini as usize] = ProviderUsage {
+                antigravity: scheduled.antigravity,
+                ..reading(60)
+            };
+            plan.merge(&mut stored, Snapshot::default());
+            assert_eq!(stored.get(Provider::Gemini).compact_text(), "58%");
+        }
+        let plan = plan_refresh(
+            cli,
+            cli,
+            Some(REFRESH_INTERVAL),
+            Some(Duration::ZERO),
+            false,
+        );
+        assert!(plan.should_query(Provider::Gemini, cli));
+    }
+
 }

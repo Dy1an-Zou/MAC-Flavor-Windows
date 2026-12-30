@@ -244,7 +244,9 @@ impl App {
         match &self.stage {
             Some(stage) => {
                 let slide = self.slide.value * stage.slide_distance;
-                !self.fullscreen && !shimmer::slid_away(slide, stage.layout.height)
+                self.display_session_active()
+                    && !self.fullscreen
+                    && !shimmer::slid_away(slide, stage.layout.height)
             }
             None => false,
         }
@@ -316,9 +318,6 @@ impl App {
                     .iter()
                     .map(|&hwnd| icon(&window_id(hwnd), Role::Window, false)),
             );
-        }
-        if let Some(folder) = &self.config.shortcuts_folder {
-            entries.push(icon(folder, Role::Shortcuts, false));
         }
         for folder in &self.config.pinned_folders {
             entries.push(icon(&folder.path, Role::PinnedFolder, false));
@@ -406,6 +405,7 @@ impl App {
             top_inset: self.menu_bar_inset(monitor.screen, edge),
             scale: monitor.scale,
             look: crate::appearance::current(),
+            holiday_theme: self.config.holiday_theme,
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
@@ -416,6 +416,8 @@ impl App {
             widgets: self.shown_widgets(),
             card_sizes: self.card_sizes(edge),
             tiles: self.icon_tiles(),
+            explorer_icon: self.config.explorer_icon,
+            start_icon: self.config.start_icon,
             entries: self.entries_on_display(monitor.screen),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
@@ -515,10 +517,11 @@ impl App {
         );
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
         // A hidden dock leaves the whole screen to maximized windows.
+        let depth = (dock.height + margin + px(key.window_gap as f32)) as i32;
         let strip = if self.config.hides_automatically() {
             0
         } else {
-            (dock.height + margin + px(key.window_gap as f32)) as i32
+            depth
         };
         // The resting dock's box on screen: across the edge it is as deep as
         // the layout is tall.
@@ -607,6 +610,7 @@ impl App {
                 scale,
                 frame: window_frame,
                 shimmer_enabled: self.config.dock_shimmer,
+                holiday_theme: self.config.holiday_theme,
                 remove_label: self.remove_label.as_ref(),
             },
         )?;
@@ -710,6 +714,7 @@ impl App {
                 },
             },
             slide_distance: dock.height + margin + room,
+            depth,
             places: Default::default(),
             sizes,
             layout: dock,
@@ -723,7 +728,9 @@ impl App {
         // Last: reserving space is a synchronous call to Explorer (40-60 ms
         // measured), and the dock is already on screen meanwhile.
         let automatic = self.config.hides_automatically();
-        if let Some(appbar) = &mut self.appbar {
+        if self.edge_free
+            && let Some(appbar) = &mut self.appbar
+        {
             // Auto-hide reserves zero height. Moving the dock must never
             // change the destination monitor's work area.
             let reservation = if automatic {
@@ -740,6 +747,7 @@ impl App {
         }
         self.sync_dock_mirrors(screen)?;
         self.update_glass_films(false);
+        self.sync_desktop_icons();
         self.sync_desktop_corner();
         Ok(())
     }
@@ -808,13 +816,49 @@ impl App {
         }
     }
 
+    /// Pause compositor loops immediately even if the idle Dock has no
+    /// next tick. On wake, apply the latest positions before restoring cards.
+    pub(super) fn sync_dock_session(&mut self) {
+        let result = if self.display_session_active() {
+            let primary = self.render_primary();
+            primary.and(self.render_dock_mirrors())
+        } else {
+            self.sync_dock_shimmer()
+        };
+        if let Err(error) = result {
+            crate::recovery::graphics_error(&error);
+            muelle_shell::log::line(&format!("sesión Dock: {error:#}"));
+        }
+    }
+
     pub(super) fn render(&mut self) -> Result<()> {
         self.sync_companion();
+        let primary = self.render_primary();
+        // A card's own sync also visits the mirrors. Give it this frame's
+        // placements on every display and dispatch only once.
+        let mirrors = self.render_dock_mirrors();
+        self.sync_frame_cards();
+        primary.and(mirrors)
+    }
+
+    pub(super) fn render_primary(&mut self) -> Result<()> {
+        let active = self.display_session_active();
         let on_screen = self.dock_on_screen();
         let Some(stage) = &mut self.stage else {
-            self.sync_weather();
             return Ok(());
         };
+        let slide = self.slide.value * stage.slide_distance;
+        if !on_screen
+            && (!active || self.fullscreen || (self.slide.value == 1.0 && self.slide.is_settled()))
+            && stage.reorder.is_none()
+            && self.drag.is_none()
+            && self.clock.drag.is_none()
+            && !self.hovering
+            && !self.pointed
+            && stage.scene.hidden_at(slide)
+        {
+            return Ok(());
+        }
         // Keep the Download arrow under the measured origin when the cursor
         // leaves the magnified Dock and travels up through the fan.
         let (cursor, amount) = self
@@ -918,7 +962,6 @@ impl App {
             && self.slide.is_settled()
             && stage.reorder.is_none()
             && drag.is_none();
-        let slide = self.slide.value * stage.slide_distance;
         let places = super::clock::card_places(stage, self.clock.drag.as_ref(), state.right, slide);
         stage.places = places;
         stage.scene.apply(&Frame {
@@ -962,8 +1005,6 @@ impl App {
                 self.thumbnails.place(hwnd, slot, corners, opacity);
             }
         }
-        self.sync_weather();
-        self.render_dock_mirrors()?;
         Ok(())
     }
 }

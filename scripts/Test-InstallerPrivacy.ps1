@@ -34,6 +34,7 @@ Var UpdateMode
 Page custom MuellePrivacyPage MuellePrivacyLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "Spanish"
 !insertmacro MUI_LANGUAGE "French"
 Name "Muelle privacy test"
@@ -79,7 +80,7 @@ SectionEnd
     if ($fresh.checkUpdates -ne $false -or $fresh.aiUsage -ne $false -or $fresh.weather -ne $false) { throw 'Fresh configuration did not disable optional background connections.' }
     if ([IO.File]::ReadAllText($existing) -cne $original) { throw 'An existing user configuration was modified.' }
     if (Test-Path -LiteralPath (Join-Path $root 'blocked/config.json')) { throw 'Blocked destination was not rejected.' }
-    Write-Host 'PASS: privacy UI compiles in three languages; fresh opt-out is valid UTF-8 JSON; existing config is unchanged; write failure is reported'
+    Write-Host 'PASS: privacy UI compiles in four languages; fresh opt-out is valid UTF-8 JSON; existing config is unchanged; write failure is reported'
 } finally {
     $resolved = [IO.Path]::GetFullPath($root)
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())

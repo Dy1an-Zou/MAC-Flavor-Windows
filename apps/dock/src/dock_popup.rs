@@ -82,7 +82,7 @@ impl Popup {
         Ok(())
     }
 
-    fn root(&self) -> Option<ContainerVisual> {
+    pub(crate) fn root(&self) -> Option<ContainerVisual> {
         self.target.Root().ok()?.cast().ok()
     }
 
@@ -92,6 +92,17 @@ impl Popup {
         gfx: &Gfx,
         context: Context,
         size: (f32, f32),
+        paint: impl FnOnce(&VisualCollection, IslandGeometry, &mut Vec<IslandHit>) -> Result<()>,
+    ) -> Result<()> {
+        self.draw_rounded(gfx, context, size, PANEL_RADIUS, paint)
+    }
+
+    pub(crate) fn draw_rounded(
+        &mut self,
+        gfx: &Gfx,
+        context: Context,
+        size: (f32, f32),
+        corner: f32,
         paint: impl FnOnce(&VisualCollection, IslandGeometry, &mut Vec<IslandHit>) -> Result<()>,
     ) -> Result<()> {
         let scale = context.scale;
@@ -120,7 +131,7 @@ impl Popup {
             scale,
             light,
         };
-        let radius = px(PANEL_RADIUS).min(height / 2.0);
+        let radius = px(corner).min(height / 2.0);
         let content = popup_surface(gfx, theme, &root.Children()?, geometry, height, radius)?;
         self.hits.clear();
         paint(&content, geometry, &mut self.hits)?;

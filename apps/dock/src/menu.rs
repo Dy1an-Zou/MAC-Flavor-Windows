@@ -16,7 +16,10 @@ use std::{
 };
 
 use anyhow::Result;
-use muelle_shell::icons::IconImage;
+use muelle_shell::{
+    icons::IconImage,
+    launcher::{self, PanelFocus},
+};
 use windows::{
     Foundation::TimeSpan,
     UI::{
@@ -161,25 +164,16 @@ pub fn show_below(
     show_at(gfx, owner, items, anchor, look, Placement::Below, None)
 }
 
-/// Like `show_below`, springing out of `origin` on screen and folding back
-/// into it, as the control center does from its button.
-pub fn show_springing(
+/// Keep the system menu aligned to its button, including when motion is off.
+pub fn show_system(
     gfx: &Gfx,
     owner: HWND,
     items: &[MenuItem],
     anchor: POINT,
     look: Look,
-    origin: POINT,
+    spring: Option<POINT>,
 ) -> Option<u32> {
-    show_at(
-        gfx,
-        owner,
-        items,
-        anchor,
-        look,
-        Placement::Below,
-        Some(origin),
-    )
+    show_at(gfx, owner, items, anchor, look, Placement::System, spring)
 }
 
 /// Where a menu opens from its anchor point: above it, centred (an icon on
@@ -191,6 +185,8 @@ pub enum Placement {
     Below,
     /// A global menu hangs from the leading edge of its highlighted heading.
     Heading,
+    /// Same alignment, but the system button owns the open/close animation.
+    System,
     Right,
     Left,
 }
@@ -202,7 +198,7 @@ impl Placement {
         match self {
             Self::Above => TPM_CENTERALIGN | TPM_BOTTOMALIGN,
             Self::Below => TPM_CENTERALIGN | TPM_TOPALIGN,
-            Self::Heading => TPM_LEFTALIGN | TPM_TOPALIGN,
+            Self::Heading | Self::System => TPM_LEFTALIGN | TPM_TOPALIGN,
             Self::Right => TPM_LEFTALIGN | TPM_VCENTERALIGN,
             Self::Left => TPM_RIGHTALIGN | TPM_VCENTERALIGN,
         }
@@ -214,7 +210,7 @@ impl Placement {
         match self {
             Self::Above => (anchor.x - w / 2, anchor.y - h),
             Self::Below => (anchor.x - w / 2, anchor.y),
-            Self::Heading => (anchor.x, anchor.y),
+            Self::Heading | Self::System => (anchor.x, anchor.y),
             Self::Right => (anchor.x, anchor.y - h / 2),
             Self::Left => (anchor.x - w, anchor.y - h / 2),
         }
@@ -338,6 +334,8 @@ struct Popup {
     opened: Instant,
     armed: bool,
     previous: HWND,
+    /// Set when a Windows panel was in front: it closes first.
+    panel: Option<PanelFocus>,
     /// The room around the menu inside its window.
     pad: f32,
     /// The rows of a menu that springs out of a point, which move together.
@@ -397,7 +395,12 @@ impl Panel {
         let c = &gfx.compositor;
         let dark = !look.light;
         let px = |logical: f32| (logical * scale).round();
-        let ink = if dark { Ink::Light } else { Ink::Dark };
+        let ink = match (heading, dark) {
+            (true, true) => Ink::Rgb(249, 249, 251),
+            (true, false) => Ink::Rgb(28, 28, 30),
+            (false, true) => Ink::Light,
+            (false, false) => Ink::Dark,
+        };
 
         // Labels first: they decide the width.
         struct Label {
@@ -424,7 +427,7 @@ impl Panel {
                     let (text, _) = strip_mnemonic(main);
                     let draw = |ink| {
                         if heading {
-                            gfx.text_brush_fitted(&text, scale, FONT, false, ink, px(410.))
+                            gfx.text_brush_fitted(&text, scale, 13., false, ink, px(410.))
                         } else {
                             gfx.text_brush_sized(&text, scale, FONT, false, ink)
                         }
@@ -454,7 +457,8 @@ impl Panel {
             .iter()
             .any(|item| matches!(item, MenuItem::Action { icon: Some(_), .. }));
         let text_left = px(if has_icons { ICON_TEXT_LEFT } else { TEXT_LEFT });
-        let width = (text_width + text_left + px(TEXT_RIGHT)).max(px(MIN_WIDTH));
+        let width = (text_width + text_left + px(if heading { 16. } else { TEXT_RIGHT }))
+            .max(px(if heading { 204. } else { MIN_WIDTH }));
         let mut height = px(PAD_Y) * 2.0;
         for item in items {
             height += px(match item {
@@ -470,7 +474,14 @@ impl Panel {
         let menu = c.CreateContainerVisual()?;
         menu.SetSize(size)?;
         let layers = menu.Children()?;
-        draw_popup_background(gfx, &layers, look, width, height, scale)?;
+        if heading {
+            // One physical pixel even on a 2× display. The corner and shadow
+            // radius still scale with the menu.
+            let panel = Theme::for_menu_bar_list(look).panel(gfx, size, px(SPRING_RADIUS), 1.)?;
+            layers.InsertAtBottom(&panel)?;
+        } else {
+            draw_popup_background(gfx, &layers, look, width, height, scale)?;
+        }
         if spring {
             // Without Windows' frame, the shadow is drawn under the panel.
             let radius = px(SPRING_RADIUS);
@@ -651,7 +662,7 @@ impl Panel {
                         px(INSET) + px(5.0),
                         top + (row_height / 2.0).floor(),
                         width - (px(INSET) + px(5.0)) * 2.0,
-                        scale.max(1.0).floor(),
+                        if heading { 1. } else { scale.max(1.0).floor() },
                     )?;
                     rows.push(Row {
                         command: None,
@@ -696,7 +707,7 @@ impl Popup {
             });
         let c = &gfx.compositor;
         let px = |logical: f32| (logical * scale).round();
-        let heading = placement == Placement::Heading;
+        let heading = matches!(placement, Placement::Heading | Placement::System);
         let Panel {
             menu,
             rows,
@@ -736,7 +747,7 @@ impl Popup {
         root.SetSize(Vector2::new(width + pad * 2.0, height + pad * 2.0))?;
         menu.SetOffset(Vector3::new(pad, pad, 0.0))?;
         root.Children()?.InsertAtTop(&menu)?;
-        if heading && muelle_shell::system::animations_enabled() {
+        if placement == Placement::Heading && muelle_shell::system::animations_enabled() {
             // Keep the hit rectangle fixed. A short fade also works when the pointer
             // crosses several headings without waiting between them.
             let fade = c.CreateScalarKeyFrameAnimation()?;
@@ -776,16 +787,25 @@ impl Popup {
 
         DISMISSED.store(false, Ordering::Relaxed);
         // SAFETY: Our own window; the previous foreground is restored on close.
-        let previous = unsafe {
+        let (previous, panel) = unsafe {
             let previous = GetForegroundWindow();
             SetWindowPos(hwnd, None, left, top, w, h, SWP_NOACTIVATE)?;
             let _ = ShowWindow(hwnd, SW_SHOWNA);
             // In front with the focus, so keys reach it and clicks elsewhere
             // close it, as the native menu does.
             let _ = SetForegroundWindow(hwnd);
+            let panel = (GetForegroundWindow() != hwnd)
+                .then(|| launcher::take_focus_from_panel(hwnd.0 as isize))
+                .flatten();
             SetCapture(hwnd);
             SetTimer(Some(hwnd), FOCUS_TIMER, 250, None);
-            previous
+            // A closed panel must not get the focus back.
+            let previous = if panel.is_some() {
+                HWND::default()
+            } else {
+                previous
+            };
+            (previous, panel)
         };
         Ok(Self {
             hwnd,
@@ -800,6 +820,7 @@ impl Popup {
             opened: Instant::now(),
             armed: false,
             previous,
+            panel,
             pad,
             spring,
         })
@@ -908,7 +929,10 @@ impl Popup {
             WM_TIMER if own && msg.wParam.0 == FOCUS_TIMER => {
                 // SAFETY: Read-only query.
                 let front = unsafe { GetForegroundWindow() };
-                if front != self.hwnd && self.opened.elapsed() > ARM_DELAY {
+                if front != self.hwnd
+                    && self.opened.elapsed() > ARM_DELAY
+                    && !self.panel.as_ref().is_some_and(PanelFocus::waiting)
+                {
                     return Handled::Close(None);
                 }
                 Handled::Yes
@@ -1050,7 +1074,12 @@ impl Popup {
             if restore {
                 // Restore after a selection as well, but never override a
                 // different app the user activated while dismissing the menu.
-                let _ = SetForegroundWindow(self.previous);
+                let previous = self
+                    .panel
+                    .as_ref()
+                    .and_then(PanelFocus::previous)
+                    .map_or(self.previous, |window| HWND(window as *mut _));
+                let _ = SetForegroundWindow(previous);
             }
         }
     }
@@ -1395,7 +1424,7 @@ pub fn apply_theme(dark: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1403,6 +1432,7 @@ mod tests {
         let anchor = POINT { x: -1012, y: 56 };
         for width in [180, 480, 830] {
             assert_eq!(Placement::Heading.corner(anchor, width, 280), (-1012, 56));
+            assert_eq!(Placement::System.corner(anchor, width, 280), (-1012, 56));
             assert_eq!(
                 Placement::Below.corner(anchor, width, 280),
                 (-1012 - width / 2, 56)
@@ -1412,6 +1442,74 @@ mod tests {
             Placement::Heading.native_flags(),
             TPM_LEFTALIGN | TPM_TOPALIGN
         );
+        assert_eq!(
+            Placement::System.native_flags(),
+            Placement::Heading.native_flags()
+        );
+    }
+
+    /// Supplied with the live menu builder's rows, never a real app or window.
+    pub(crate) fn system_panel_pixels(items: &[MenuItem]) -> Result<()> {
+        use crate::{
+            appearance::{Glass, Material},
+            gfx::visual_test,
+        };
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        // SAFETY: A private fixture thread with no windows or desktop input.
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        for light in [true, false] {
+            for scale in [1., 1.5, 2.] {
+                // An offscreen visual has no host. Exercise the fallback here
+                // and verify the host brush separately in the material test.
+                let look = Look {
+                    material: Material::LiquidGlass,
+                    light,
+                    glass: Glass::Translucent,
+                };
+                let face = Panel::compose(&gfx, items, look, scale, true, true)?;
+                assert!((204. * scale..=276. * scale).contains(&face.width));
+                assert_eq!(face.rows.len(), items.len());
+                assert_eq!(face.rows[2].top, face.rows[1].top + face.rows[1].height);
+                Panel::highlight(&face.rows, &face.selection, scale, None, Some(2));
+                assert_eq!(face.selection.Offset()?.Y, face.rows[2].top);
+                let (w, h, pixels) = visual_test::pixels(&gfx, &face.menu)?;
+                assert_eq!((w, h), (face.width as u32, face.height as u32));
+                let sample = |x: u32, y: u32| {
+                    let pos = ((y * w + x) * 4) as usize;
+                    &pixels[pos..pos + 4]
+                };
+                let background = sample(w / 2, (face.rows[1].top + 1.) as u32);
+                assert!(background[3] >= 230);
+                assert_eq!(background[0] > 180, light);
+                let active = sample((9. * scale) as u32, (face.rows[2].top + 10.) as u32);
+                assert!(active[2] > 180 && active[0] < 40);
+                if scale == 2.
+                    && let Some(dir) = std::env::var_os("MAC_FLAVOR_FIXTURES")
+                {
+                    let file = if light {
+                        "system-light.png"
+                    } else {
+                        "system-dark.png"
+                    };
+                    let path = std::path::Path::new(&dir).join(file);
+                    let mut png = png::Encoder::new(std::fs::File::create(path)?, w, h);
+                    png.set_color(png::ColorType::Rgba);
+                    png.set_depth(png::BitDepth::Eight);
+                    png.write_header()?.write_image_data(&pixels)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1555,6 +1653,18 @@ mod tests {
                             .ok_or_else(|| anyhow::anyhow!("missing shared panel tint"))?
                             .Color()?;
                         assert_eq!(colors[0], expected);
+                        let list = Theme::for_menu_bar_list(look).panel(
+                            &gfx,
+                            Vector2::new(240. * scale, 300. * scale),
+                            10. * scale,
+                            1.,
+                        )?;
+                        let (backdrops, gradients, colors) = inspect(&list)?;
+                        assert_eq!(backdrops, usize::from(glass.has_backdrop()));
+                        assert_eq!(gradients, 0);
+                        assert_eq!(colors.len(), 1);
+                        assert_eq!(colors[0].A == 255, !glass.is_translucent());
+                        assert!(colors[0].A >= if glass.has_backdrop() { 193 } else { 236 });
                     }
                 }
             }

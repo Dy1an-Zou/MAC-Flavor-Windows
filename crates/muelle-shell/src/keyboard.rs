@@ -1,7 +1,7 @@
 //! Installed keyboard layouts and a nonblocking change request to the window
 //! the user was typing in before opening Muelle's menu.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
 use windows::{
     Win32::{
@@ -19,12 +19,49 @@ use windows::{
     core::{HSTRING, Result, w},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
     window: isize,
+    window_thread: u32,
+    window_process: u32,
     target: isize,
+    process: u32,
     thread: u32,
     pub layout: isize,
+}
+
+// A display sample may not cross a queued or running choice, even if the
+// layout handle is unchanged (e.g. Chinese native -> Latin). No UI lock.
+static CHANGES: AtomicUsize = AtomicUsize::new(0);
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+#[must_use]
+pub struct InputChange(());
+
+impl InputChange {
+    pub fn begin() -> Self {
+        CHANGES.fetch_add(1, Ordering::SeqCst);
+        invalidate_readings();
+        Self(())
+    }
+}
+
+impl Drop for InputChange {
+    fn drop(&mut self) {
+        invalidate_readings();
+        CHANGES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn invalidate_readings() {
+    REVISION.fetch_add(1, Ordering::SeqCst);
+}
+
+#[must_use]
+pub fn input_revision() -> Option<u64> {
+    let before = REVISION.load(Ordering::SeqCst);
+    (CHANGES.load(Ordering::SeqCst) == 0 && REVISION.load(Ordering::SeqCst) == before)
+        .then_some(before)
 }
 
 pub struct Layout {
@@ -105,8 +142,9 @@ impl Context {
             if window.is_invalid() {
                 return None;
             }
-            let thread = GetWindowThreadProcessId(window, None);
-            if thread == 0 {
+            let mut window_process = 0;
+            let window_thread = GetWindowThreadProcessId(window, Some(&mut window_process));
+            if window_thread == 0 || window_process == 0 {
                 return None;
             }
             let mut info = GUITHREADINFO {
@@ -114,21 +152,48 @@ impl Context {
                 ..Default::default()
             };
             let target =
-                if GetGUIThreadInfo(thread, &mut info).is_ok() && !info.hwndFocus.is_invalid() {
+                if GetGUIThreadInfo(window_thread, &mut info).is_ok() && !info.hwndFocus.is_invalid() {
                     info.hwndFocus
                 } else {
                     window
                 };
-            let thread = GetWindowThreadProcessId(target, None);
-            if thread == 0 {
+            let mut process = 0;
+            let thread = GetWindowThreadProcessId(target, Some(&mut process));
+            if thread == 0 || process == 0 {
+                return None;
+            }
+            let layout = GetKeyboardLayout(thread).0 as isize;
+            if layout == 0 {
                 return None;
             }
             Some(Self {
                 window: window.0 as isize,
+                window_thread,
+                window_process,
                 target: target.0 as isize,
+                process,
                 thread,
-                layout: GetKeyboardLayout(thread).0 as isize,
+                layout,
             })
+        }
+    }
+
+    /// Do not follow focus on the reader thread. Validate the exact captured
+    /// windows before touching their IME, including recycled HWNDs and HKLs.
+    #[must_use]
+    pub fn still_valid(self) -> bool {
+        let mut owner = 0;
+        let mut process = 0;
+        // SAFETY: Read-only queries. No message is sent by these checks.
+        unsafe {
+            self.window_thread != 0 && self.thread != 0
+                && GetWindowThreadProcessId(HWND(self.window as *mut _), Some(&mut owner))
+                    == self.window_thread
+                && owner == self.window_process
+                && GetWindowThreadProcessId(HWND(self.target as *mut _), Some(&mut process))
+                    == self.thread
+                && process == self.process
+                && GetKeyboardLayout(self.thread).0 as isize == self.layout
         }
     }
 
@@ -142,7 +207,7 @@ impl Context {
         unsafe {
             if !IsWindow(Some(window)).as_bool()
                 || !IsWindow(Some(target)).as_bool()
-                || GetWindowThreadProcessId(target, None) != self.thread
+                || !self.still_valid()
             {
                 return Err(ERROR_INVALID_WINDOW_HANDLE.into());
             }
@@ -369,13 +434,37 @@ impl Context {
         Ok(())
     }
 
+    /// Refresh the HKL after a preceding ordered choice, but never retarget
+    /// another window, focused control, thread or process.
+    #[must_use]
+    pub fn recapture(self) -> Option<Self> {
+        // When our own menu borrowed focus, GetGUIThreadInfo may no
+        // longer report the previous child. Keep the original validated
+        // target rather than switching to its top-level parent.
+        let front = unsafe { GetForegroundWindow() };
+        if !front.is_invalid() && is_shell_window(front) {
+            if typing_window(front).0 as isize != self.window {
+                return None;
+            }
+            // SAFETY: Read-only query on the captured thread.
+            let layout = unsafe { GetKeyboardLayout(self.thread).0 as isize };
+            let live = Self { layout, ..self };
+            return (layout != 0 && live.still_valid()).then_some(live);
+        }
+        let live = Self::current()?;
+        let expected = Self { layout: live.layout, ..self };
+        (expected == live && live.still_valid()).then_some(live)
+    }
+
     /// Switches to `layout` and then, for an IME layout, to `mode`: one
     /// "language: mode" choice in the menu. The layout change is posted to
     /// the target and applied asynchronously, so the mode waits for it.
     pub fn choose(self, layout: isize, mode: Option<ImeMode>) -> Result<()> {
-        let mut context = self;
-        if layout != self.layout {
-            self.request(layout)?;
+        let _change = InputChange::begin();
+        let mut context = self.recapture()
+            .ok_or_else(|| windows::core::Error::from(ERROR_INVALID_WINDOW_HANDLE))?;
+        if layout != context.layout {
+            context.request(layout)?;
             for _ in 0..LAYOUT_SETTLE_TRIES {
                 std::thread::sleep(std::time::Duration::from_millis(IME_SETTLE_MS));
                 // SAFETY: Read-only query of the captured thread's layout.
@@ -387,6 +476,9 @@ impl Context {
             if context.layout != layout {
                 return Err(ERROR_INVALID_WINDOW_HANDLE.into());
             }
+        }
+        if context.recapture() != Some(context) {
+            return Err(ERROR_INVALID_WINDOW_HANDLE.into());
         }
         match mode {
             Some(mode) => context.set_ime(mode),
@@ -629,10 +721,41 @@ mod tests {
     }
 
     #[test]
+    fn mfw4_read_identity_includes_owner_target_process_thread_and_layout() {
+        let c = Context {
+            window: 1, window_thread: 2, window_process: 3,
+            target: 4, thread: 5, process: 6, layout: 7,
+        };
+        for changed in [
+            Context { window: 11, ..c }, Context { window_thread: 11, ..c },
+            Context { window_process: 11, ..c }, Context { target: 11, ..c },
+            Context { process: 11, ..c }, Context { thread: 11, ..c },
+            Context { layout: 11, ..c },
+        ] {
+            assert_ne!(c, changed);
+        }
+        let invalid = Context { window: 0, target: 0, thread: 0, window_thread: 0, ..c };
+        assert_eq!(crate::system::read_input_language(invalid), crate::system::InputReading::Unavailable);
+        let before = input_revision();
+        let outer = InputChange::begin();
+        assert_eq!(input_revision(), None);
+        {
+            let _inner = InputChange::begin();
+            assert_eq!(input_revision(), None);
+        }
+        assert_eq!(input_revision(), None);
+        drop(outer);
+        assert!(input_revision().is_some() && input_revision() != before);
+    }
+
+    #[test]
     fn a_closed_input_target_has_no_ime_mode() {
         let context = Context {
             window: 0,
+            window_process: 0,
+            window_thread: 0,
             target: 0,
+            process: 0,
             thread: 0,
             layout: 0x04120412,
         };
@@ -659,7 +782,10 @@ mod tests {
     fn a_closed_input_target_cannot_receive_a_layout_request() {
         let context = Context {
             window: 0,
+            window_process: 0,
+            window_thread: 0,
             target: 0,
+            process: 0,
             thread: 0,
             layout: 0,
         };
@@ -693,7 +819,10 @@ mod tests {
             let layout = GetKeyboardLayout(0).0 as isize;
             let context = Context {
                 window: window.0 as isize,
+                window_thread: GetCurrentThreadId(),
+                window_process: windows::Win32::System::Threading::GetCurrentProcessId(),
                 target: window.0 as isize,
+                process: windows::Win32::System::Threading::GetCurrentProcessId(),
                 thread: GetCurrentThreadId(),
                 layout,
             };

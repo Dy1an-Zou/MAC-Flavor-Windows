@@ -81,19 +81,19 @@ impl Palette {
         }
         if light {
             Self {
-                fg: 0xff171920,
-                sub: 0xff555b65,
+                fg: 0xff1d1d1f,
+                sub: 0xff68696d,
                 quiet: 0xff6a707a,
-                line: 0x26263244,
+                line: 0x243c3c43,
                 blue: 0xff0065d6,
                 tile: 0x77ffffff,
                 rim: 0xafffffff,
                 hover: 0x15202b3c,
                 press: 0x24202b3c,
-                rail: 0x34233347,
-                on: 0xff1680f5,
+                rail: 0x303c3c43,
+                on: 0xff0088ff,
                 warn: 0xffae4619,
-                base: 0xffedf0f4,
+                base: 0xfff8f9fa,
                 strong: false,
                 liquid: false,
             }
@@ -127,6 +127,7 @@ enum Draw {
     Hot(usize, f32),
     Slide(Slider, u8, bool),
     Switch(char, bool),
+    Speaker(bool, Tone),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Hit {
@@ -178,6 +179,7 @@ pub(super) struct Frame {
     pub zh: bool,
     pub hits: Vec<Hit>,
     pub panes: Vec<Pane>,
+    pub islands: Vec<(Rect, f32)>,
     list: Vec<(Rect, Draw)>,
 }
 #[derive(Default)]
@@ -200,6 +202,7 @@ impl Frame {
             zh,
             hits: Vec::new(),
             panes: Vec::new(),
+            islands: Vec::new(),
             list: Vec::with_capacity(96),
         }
     }
@@ -264,6 +267,15 @@ impl Frame {
     pub fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
         if self.zh { zh } else { en }
     }
+    pub(super) fn island(&mut self, r: Rect, radius: f32) {
+        self.islands.push((r, radius));
+    }
+    pub(super) fn switch(&mut self, r: Rect, g: char, on: bool) {
+        self.list.push((r, Draw::Switch(g, on)));
+    }
+    pub(super) fn speaker_icon(&mut self, r: Rect, loud: bool, tone: Tone) {
+        self.list.push((r, Draw::Speaker(loud, tone)));
+    }
     pub fn fill(&mut self, r: Rect, radius: f32, col: Tone) {
         self.list.push((r, Draw::Fill(radius, col)));
     }
@@ -299,31 +311,38 @@ impl Frame {
         if back {
             self.button(Rect::new(7., y, 30., 30.), '\u{e76b}', Cmd::Back, 15);
         }
-        let x = if back { 40. } else { 17. };
+        let x = if back { 40. } else { 14. };
         self.label(
             Rect::new(x, y, self.w - x - 44., 30.),
             title,
-            Font::strong(15),
+            Font::strong(13),
             self.palette.fg,
         );
         if let Some((g, cmd)) = tool {
             self.button(Rect::new(self.w - 39., y, 30., 30.), g, cmd, 15);
+            self.y += 34.;
+        } else {
+            self.y += 28.;
         }
-        self.y += 34.;
     }
     pub fn section(&mut self, s: &str) {
-        self.y += 5.;
+        // Toolbars and the tray's independent drop zones reserve their
+        // full header space. Only compact status pickers omit this gap.
+        self.y += 6.;
+        self.compact_section(s);
+    }
+    pub(super) fn compact_section(&mut self, s: &str) {
         self.label(
-            Rect::new(17., self.y, self.w - 34., 22.),
+            Rect::new(14., self.y, self.w - 28., 22.),
             s,
             Font::strong(12),
             self.palette.sub,
         );
-        self.y += 24.;
+        self.y += 23.;
     }
     pub fn divider(&mut self) {
         self.fill(
-            Rect::new(16., self.y + 5., self.w - 32., 0.8),
+            Rect::new(14., self.y + 5., self.w - 28., 0.75),
             0.,
             self.palette.line,
         );
@@ -374,42 +393,68 @@ impl Frame {
         if let Some(cmd) = cmd {
             self.hit(r, cmd, 8.);
         }
-        let right = if selected {
-            29.
+        let has_icon = icon != ' ';
+        let right = if !has_icon && selected {
+            26.
         } else if note.is_empty() {
-            4.
+            0.
         } else {
-            (note.chars().count() as f32 * 11. + 9.).min(self.w * 0.38)
+            (note.chars().count() as f32 * 10. + 8.).min(self.w * 0.41)
         };
-        if icon != ' ' {
-            self.icon(
-                Rect::new(12., self.y, 26., 32.),
-                icon,
-                15,
-                if selected { p.blue } else { p.fg },
-            );
-        }
-        let x = if icon == ' ' { 17. } else { 44. };
-        self.label(
-            Rect::new(x, self.y, self.w - x - right - 17., 32.),
-            name,
-            if selected {
-                Font::strong(13)
+        let disc = Rect::new(14., self.y + 3., 26., 26.);
+        if has_icon {
+            let (background, ink) = match (selected, p.strong) {
+                (true, true) => (p.on, p.base),
+                (true, false) => (p.on, 0xffffffff),
+                (false, true) => (p.base, p.fg),
+                (false, false) => (p.hover, p.sub),
+            };
+            self.fill(disc, 13., background);
+            if p.strong {
+                self.rim(disc, 13., p.fg);
+            }
+            if icon == '\u{e950}' {
+                let chip = Rect::new(disc.x + 4.5, disc.y + 9.5, 17., 7.);
+                self.fill(chip, 1.75, ink);
+                for x in [2., 4., 12., 14.] {
+                    self.fill(
+                        Rect::new(chip.x + x, chip.y + 3., 1., 1.4),
+                        0.5,
+                        if selected { background } else { p.base },
+                    );
+                }
+            } else if icon == '\u{e7f4}' {
+                self.fill(Rect::new(disc.x + 5., disc.y + 6.5, 16., 11.5), 2., ink);
+                self.fill(
+                    Rect::new(disc.x + 6.5, disc.y + 8., 13., 8.5),
+                    0.8,
+                    if selected { background } else { p.base },
+                );
+                self.fill(Rect::new(disc.x + 9., disc.y + 19., 8., 1.25), 0.6, ink);
+            } else if icon == '\u{e767}' {
+                self.speaker_icon(disc, true, ink);
             } else {
-                Font::regular(13)
-            },
-            if active || selected { p.fg } else { p.sub },
-        );
-        if selected {
+                self.icon(disc, icon, 15, ink);
+            }
+        }
+        if selected && !has_icon {
             self.icon(
-                Rect::new(self.w - 39., self.y, 25., 32.),
+                Rect::new(self.w - 37., self.y, 24., 32.),
                 '\u{e73e}',
-                15,
+                14,
                 p.blue,
             );
-        } else if !note.is_empty() {
+        }
+        let x = if has_icon { 48. } else { 14. };
+        self.label(
+            Rect::new(x, self.y, (self.w - x - right - 14.).max(1.), 32.),
+            name,
+            Font::regular(13),
+            if active || selected { p.fg } else { p.sub },
+        );
+        if !(note.is_empty() || (selected && !has_icon)) {
             self.label(
-                Rect::new(self.w - right - 18., self.y, right, 32.),
+                Rect::new(self.w - right - 14., self.y, right, 32.),
                 note,
                 Font::regular(12).end(),
                 p.sub,
@@ -418,7 +463,8 @@ impl Frame {
         self.y += 32.;
     }
     pub fn more(&mut self, g: char, name: &str, cmd: Cmd) {
-        self.row(g, name, "", Some(cmd), false);
+        // Reserve the disclosure column before the text is measured.
+        self.row(g, name, "  ", Some(cmd), false);
         self.icon(
             Rect::new(self.w - 36., self.y - 32., 22., 32.),
             '\u{e76c}',
@@ -455,24 +501,6 @@ impl Frame {
         ));
         self.y += 34.;
     }
-    pub fn radio(
-        &mut self,
-        g: char,
-        name: &str,
-        status: RadioStatus,
-        kind: windows::Devices::Radios::RadioKind,
-    ) {
-        if let Some(on) = status.enabled() {
-            self.toggle(
-                g,
-                name,
-                on,
-                Cmd::Change(super::native::Change::Radio(kind, !on)),
-            );
-        } else {
-            self.row(g, name, self.radio_text(status), None, false);
-        }
-    }
     pub fn radio_text(&self, status: RadioStatus) -> &'static str {
         match status {
             RadioStatus::On => self.t("已开启", "On"),
@@ -484,6 +512,27 @@ impl Frame {
     }
     pub fn slider(&mut self, key: Slider, percent: u8, muted: bool, g: char, mute: Option<Cmd>) {
         let p = self.palette;
+        if key == Slider::Master {
+            let tone = if muted { p.quiet } else { p.sub };
+            let left = Rect::new(9., self.y - 2., 24., 26.);
+            if let Some(action) = mute {
+                self.hit(left, action, 8.);
+            }
+            if muted {
+                self.icon(left, g, 14, tone);
+            } else {
+                self.speaker_icon(left, false, tone);
+            }
+            self.speaker_icon(Rect::new(self.w - 39., self.y - 2., 24., 26.), true, tone);
+            self.track(
+                key,
+                Rect::new(34., self.y + 11., (self.w - 78.).max(6.), 6.),
+                percent,
+                muted,
+            );
+            self.y += 24.;
+            return;
+        }
         let r = Rect::new(12., self.y, 28., 30.);
         if let Some(action) = mute {
             self.hit(r, action, 8.);
@@ -577,8 +626,8 @@ impl Frame {
                         .or(ui.focus)
                         .and_then(|i| self.hits.get(i))
                         .is_some_and(|h| matches!(&h.command,Cmd::Slide(k) if k==key));
-                    if p.liquid && !matches!(key, Slider::Session(_)) {
-                        paint_capsule(c, r, fraction, p, *muted, hot || preview.is_some())?;
+                    if !p.strong && !matches!(key, Slider::Session(_)) {
+                        paint_track(c, r, fraction, p, *muted, hot || preview.is_some())?;
                         continue;
                     }
                     let (x, y, rail, filled) = if matches!(key, Slider::Session(_)) {
@@ -622,23 +671,27 @@ impl Frame {
                         if hot { 1.5 } else { 0.65 },
                     );
                 }
+                Draw::Speaker(loud, tone) => paint_speaker(c, r, *loud, *tone)?,
                 Draw::Switch(g, on) => {
-                    c.round(r, 10., if *on { p.on } else { p.rail });
+                    c.round(r, r.h / 2., if *on { p.on } else { p.rail });
                     if ui.separate_thumb == Some(*g) {
                         continue;
                     }
-                    let x = r.x + if *on { 16. } else { 2. };
-                    let knob = Rect::new(x, r.y + 2., 16., 16.);
+                    let knob = switch_thumb(r, *on);
                     c.round(
                         Rect {
                             y: r.y + 2.8,
                             ..knob
                         },
-                        8.,
+                        knob.h / 2.,
                         0x23000000,
                     );
-                    c.round(knob, 8., if p.strong { p.base } else { 0xffffffff });
-                    c.shape(knob, 8., 0x28000000, 0.65);
+                    c.round(
+                        knob,
+                        knob.h / 2.,
+                        if p.strong { p.base } else { 0xffffffff },
+                    );
+                    c.shape(knob, knob.h / 2., 0x28000000, 0.65);
                 }
             }
         }
@@ -700,9 +753,50 @@ impl Frame {
         Ok(())
     }
 }
-/// The stored track is the thumb's center travel, shared with Hit::level.
-/// The two end caps exactly fill the horizontal hit slop at 0% and 100%.
-fn paint_capsule(
+pub(super) fn switch_thumb(r: Rect, on: bool) -> Rect {
+    let width = if r.w >= 50. { 32. } else { r.h - 4. };
+    Rect::new(
+        r.x + if on { r.w - width - 2. } else { 2. },
+        r.y + 2.,
+        width,
+        r.h - 4.,
+    )
+}
+
+fn paint_speaker(c: &mut Canvas<'_>, r: Rect, loud: bool, tone: Tone) -> Result<()> {
+    let scale = (r.w.min(r.h) / 24.).min(1.);
+    let x = r.x + r.w * 0.5 - if loud { 10. } else { 4.5 } * scale;
+    let y = r.y + r.h * 0.5;
+    let pt = |a: f32, b: f32| (x + a * scale, y + b * scale);
+    c.polygon(
+        &[
+            pt(0., -2.4),
+            pt(3., -2.4),
+            pt(7.4, -6.4),
+            pt(8.6, -6.4),
+            pt(8.6, 6.4),
+            pt(7.4, 6.4),
+            pt(3., 2.4),
+            pt(0., 2.4),
+        ],
+        tone,
+        0.,
+    )?;
+    if loud {
+        for radius in [5.0_f32, 8.5, 12.] {
+            let points: [_; 13] = std::array::from_fn(|i| {
+                let theta = (i as f32 - 6.) * 0.106;
+                pt(8. + radius * theta.cos(), radius * theta.sin())
+            });
+            c.polyline(&points, tone, 1.38 * scale)?;
+        }
+    }
+    Ok(())
+}
+
+// The thin track and the hit target are intentionally independent. The
+// endpoints are always reachable; a thumb appears on hover or keyboard focus.
+fn paint_track(
     c: &mut Canvas<'_>,
     track: Rect,
     fraction: f32,
@@ -710,42 +804,44 @@ fn paint_capsule(
     muted: bool,
     active: bool,
 ) -> Result<()> {
-    const R: f32 = 8.;
-    let rail = Rect::new(track.x - R, track.y - R, track.w + 2. * R, 2. * R);
+    let height = track.h.clamp(4., 6.);
+    let radius = height / 2.;
+    let rail = Rect::new(track.x, track.y - radius, track.w, height);
     let x = track.x + track.w * fraction;
-    c.round(rail, R, p.rail);
+    c.round(rail, radius, p.rail);
     if fraction > 0. {
-        // The end of this clip is behind the thumb, so even a one-percent
-        // fill keeps the same curvature as a full rail.
+        let fill = if muted {
+            p.quiet
+        } else if p.fg & 0xff > 150 {
+            0xfaffffff
+        } else {
+            p.on
+        };
         c.clip(
             Rect {
                 w: x - rail.x,
                 ..rail
             },
             |c| {
-                c.round(rail, R, if muted { p.quiet } else { 0xfaffffff });
+                c.round(rail, radius, fill);
                 Ok(())
             },
         )?;
     }
-    c.shape(rail, R, 0x21233449, 0.65);
-    let knob = Rect::new(x - R, track.y - R, 2. * R, 2. * R);
-    c.round(
-        Rect {
-            y: knob.y + 0.8,
-            ..knob
-        }
-        .inset(-0.55),
-        R + 1.,
-        0x24000000,
-    );
-    c.round(knob, R, 0xffffffff);
-    c.shape(
-        knob,
-        R,
-        if active { p.blue } else { 0x38232b38 },
-        if active { 1.5 } else { 0.6 },
-    );
+    if active {
+        let knob = Rect::new(x - 7., track.y - 7., 14., 14.);
+        c.round(
+            Rect {
+                y: knob.y + 1.,
+                ..knob
+            }
+            .inset(-0.65),
+            8.,
+            0x23000000,
+        );
+        c.round(knob, 7., 0xffffffff);
+        c.shape(knob, 7., p.blue, 0.9);
+    }
     Ok(())
 }
 

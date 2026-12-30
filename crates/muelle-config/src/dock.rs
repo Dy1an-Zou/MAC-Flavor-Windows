@@ -126,6 +126,8 @@ pub enum MascotCharacter {
     Capybara,
     Mochi,
     Girl,
+    /// The user's own (`Config::mascot_design`); Santa while there is none.
+    Custom,
     /// Santa. Also what an unknown value from a newer version reads
     /// as (serde needs the fallback variant last).
     #[default]
@@ -156,6 +158,8 @@ pub enum DockWidget {
     Usage,
     Monitor,
     Shelf,
+    Quote,
+    Accessories,
     /// A card from a newer version; ignored.
     #[serde(other)]
     Unknown,
@@ -163,13 +167,15 @@ pub enum DockWidget {
 
 impl DockWidget {
     /// Every card, in the order they first appear.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Clock,
         Self::Weather,
         Self::Media,
         Self::Usage,
         Self::Monitor,
         Self::Shelf,
+        Self::Quote,
+        Self::Accessories,
         Self::Status,
     ];
 }
@@ -188,6 +194,30 @@ pub enum WindowPreviews {
     /// version reads as (serde needs the fallback variant last).
     #[serde(other)]
     Always,
+}
+
+/// The picture of File Explorer on the Dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExplorerIcon {
+    /// macOS's Finder, which has the same role.
+    Finder,
+    /// The icon Windows gives it.
+    #[default]
+    #[serde(other)]
+    Native,
+}
+
+/// The picture of the Start button on the Dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartIcon {
+    /// The white Windows logo on a blue tile.
+    Tile,
+    /// The Windows logo alone, in light greys, with no tile under it.
+    #[default]
+    #[serde(other)]
+    Logo,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

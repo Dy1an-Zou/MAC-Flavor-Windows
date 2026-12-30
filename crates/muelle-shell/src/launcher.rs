@@ -1,4 +1,8 @@
 mod flyouts;
+mod focus;
+pub use focus::{PanelFocus, take_focus_from_panel};
+mod programs;
+pub(crate) use programs::canonical_program_path;
 mod panels;
 pub use panels::{Origin, Side, StartAnchor, follow_start};
 
@@ -142,9 +146,8 @@ fn shell_execute_from(
     unsafe {
         let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     }
-    let target = profile
-        .as_ref()
-        .map_or(id, |profile| profile.executable.as_str());
+    let resolved = canonical_program_path(profile.as_ref().map_or(id, |profile| profile.executable.as_str()));
+    let target = resolved.as_ref();
     let file = HSTRING::from(target);
     let arguments = profile_arguments
         .as_deref()

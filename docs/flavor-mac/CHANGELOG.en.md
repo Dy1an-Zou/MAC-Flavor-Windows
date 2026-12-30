@@ -2,7 +2,21 @@
 
 # MAC-Flavor Windows release notes
 
-[Illustrated Hive Log](updates.en.md) · [This release](#alpha-2) · [Alpha 1](#alpha-1) · [In development](#unreleased) · [Build instructions](BUILD.md) · [Privacy](PRIVACY.md#english)
+[Illustrated Hive Log](updates.en.md) · [This release](#alpha-3) · [Alpha 2](#alpha-2) · [Alpha 1](#alpha-1) · [In development](#unreleased) · [Build instructions](BUILD.md) · [Privacy](PRIVACY.md#english)
+
+<a id="alpha-3"></a>
+## 0.2.0-alpha.3 · Xiatiao, hit it!
+
+[EXE installer](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64-setup.exe) · [Portable ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64.zip) · [Release & SHA-256](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/tag/mac-flavor-windows-0.2.0-alpha.3) · [Install and roll back](../../README.en.md#install)
+
+- **Setup**　The portable ZIP now has company. The per-user installer supports Simplified Chinese, English, Spanish and French. New profiles can opt out of update checks, AI usage and weather together. Existing preferences carry over.
+- **Menu bar**　Clock and input labels can update independently at the same width. Full redraws fell from 1,000 to zero in a paired offscreen replay. All 1,000 frame pairs matched pixel for pixel. Width or layout changes still take the full path.
+- **Dock**　Unchanged icon properties stay put. A 240-frame sweep over 24 icons at 100% scaling went from 17,280 position, size and opacity writes to 3,814, a 77.9% drop. Cards check visibility across displays when hiding or returning. [Replay the tests](BUILD.md#replay)
+- **Audio**　Right-click the speaker to open the per-app mixer directly. Left-click still lists devices. Apps at zero volume now look silent.
+- **Desktop**　Pin a date to your wallpaper, add a quote or accessory battery card, or make a mascot.
+- **Antigravity**　Checks prefer the desktop session. The CLI fallback only requests usage and suppresses self-update for that call so the updater does not open a terminal.
+
+This release rebuilds both the Dock and Settings. Both downloads are unsigned Windows x64 community prereleases. Quit the previous version and back up `%APPDATA%\Muelle` first.
 
 <a id="alpha-2"></a>
 ## 0.2.0-alpha.2 · Under the starry quilt

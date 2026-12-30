@@ -85,7 +85,6 @@ const SCROLLBAR_WIDTH: f32 = 4.0;
 const SCROLLBAR_MARGIN: f32 = 6.0;
 const WHEEL_STEP: f32 = 56.0;
 const OPEN_SECONDS: f32 = 0.20;
-const FAN_MAX: usize = 10;
 const GLOW: f32 = 6.0;
 
 pub struct StackPlacement {
@@ -510,7 +509,7 @@ impl FolderStackView {
                 let glow_brush = hover_brush(c, self.theme)?;
                 let glow = (GLOW * s).round();
                 for index in 0..fan.count {
-                    let explorer = self.kind == Kind::Downloads && index + 1 == fan.count;
+                    let explorer = index + 1 == fan.count;
                     let entry = self.entries.get(index);
                     let title = if explorer {
                         text().open_in_explorer
@@ -1004,7 +1003,7 @@ impl FolderStackView {
         match &self.layout {
             StackLayout::Fan(fan) => {
                 for (&index, cell) in &self.loaded_cells {
-                    let target = if self.kind == Kind::Downloads && index + 1 == fan.count {
+                    let target = if index + 1 == fan.count {
                         HitTarget::OpenExplorer
                     } else {
                         HitTarget::Item(index)
@@ -1372,14 +1371,14 @@ fn compute_layout(
     has_header: bool,
     kind: Kind,
 ) -> StackLayout {
-    let downloads = kind == Kind::Downloads;
-    let rows = count + usize::from(downloads);
+    // The last row always opens the folder, even when only its first few items fit.
+    let rows = count.saturating_add(1);
     if view_mode == FolderView::Fan
         && !has_header
         && count > 0
-        && (downloads || count <= FAN_MAX)
+        && matches!(kind, Kind::Downloads | Kind::Pinned)
         && let Some(fan) = fan::Metrics::fit(place, rows)
-        && ((downloads && fan.count >= 2) || fan.count == rows)
+        && fan.count >= 2
     {
         return StackLayout::Fan(fan);
     }
@@ -1720,7 +1719,7 @@ mod tests {
     }
 
     #[test]
-    fn downloads_keep_an_explorer_exit_while_pinned_overflow_stays_a_grid() {
+    fn downloads_and_pinned_folders_keep_an_explorer_exit_on_long_fans() {
         let mut p = StackPlacement {
             anchor: RECT {
                 left: 1220,
@@ -1741,9 +1740,30 @@ mod tests {
             theme: Theme::new(crate::appearance::current()),
         };
         assert!(compute_layout(&p, FolderView::Fan, 15, false, Kind::Downloads).is_fan());
-        assert!(!compute_layout(&p, FolderView::Fan, 15, false, Kind::Pinned).is_fan());
+        assert!(compute_layout(&p, FolderView::Fan, 15, false, Kind::Pinned).is_fan());
         assert!(!compute_layout(&p, FolderView::Fan, 0, false, Kind::Downloads).is_fan());
         assert!(!compute_layout(&p, FolderView::Fan, 3, true, Kind::Pinned).is_fan());
+        // As installed: 200% scaling, 56-DIP icon, 76-DIP magnified anchor.
+        p.screen = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        p.anchor = RECT {
+            left: 3100,
+            top: 1970,
+            right: 3252,
+            bottom: 2122,
+        };
+        p.scale = 2.;
+        p.icon = 112.;
+        for count in [1, 3, 15, 250] {
+            let layout = compute_layout(&p, FolderView::Fan, count, false, Kind::Downloads);
+            assert!(layout.is_fan());
+            let b = layout.bounds();
+            assert!(b.left >= 0 && b.top >= 0 && b.right <= 3840 && b.bottom <= 2160);
+        }
         p.edge = DockEdge::Left;
         assert!(!compute_layout(&p, FolderView::Fan, 3, false, Kind::Downloads).is_fan());
     }

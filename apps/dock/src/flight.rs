@@ -59,7 +59,7 @@ pub mod stand_in;
 use std::{
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError, channel},
     },
     thread,
@@ -190,6 +190,58 @@ pub struct Snapshot {
     /// The same at full resolution, compressed, for the restore's last
     /// frame (see `sharp`). `None` if it was not ready in time.
     sharp: Option<Arc<[u8]>>,
+}
+
+// Observation only. This counts retained CPU payloads after insertion,
+// not allocations in flight, GPU surfaces, or process working set.
+const SNAPSHOT_WATCH_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default, Debug, PartialEq)]
+struct SnapshotBytes {
+    reduced: usize,
+    sharp: usize,
+}
+
+impl SnapshotBytes {
+    fn retained(snapshots: &[(isize, Snapshot)]) -> Self {
+        let mut usage = Self::default();
+        for (_, snapshot) in snapshots {
+            usage.reduced += snapshot.image.bgra.len();
+            usage.sharp += snapshot.sharp.as_ref().map_or(0, |bytes| bytes.len());
+        }
+        usage
+    }
+
+    fn total(&self) -> usize {
+        self.reduced + self.sharp
+    }
+
+    fn over_budget(&self) -> bool {
+        self.total() > SNAPSHOT_WATCH_BYTES
+    }
+}
+
+pub(crate) fn observe_snapshots(snapshots: &[(isize, Snapshot)]) {
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+    static OVER: AtomicUsize = AtomicUsize::new(0);
+    let retained = SnapshotBytes::retained(snapshots);
+    let total = retained.total();
+    let peak = PEAK.fetch_max(total, Ordering::Relaxed);
+    let over = retained.over_budget();
+    let count = if over {
+        OVER.fetch_add(1, Ordering::Relaxed) + 1
+    } else {
+        OVER.load(Ordering::Relaxed)
+    };
+    if total > peak || over {
+        muelle_shell::log::line(&format!(
+            "snapshots count={} reduced_bytes={} sharp_bytes={} peak_bytes={} over_64_mib_inserts={count}",
+            snapshots.len(),
+            retained.reduced,
+            retained.sharp,
+            peak.max(total)
+        ));
+    }
 }
 
 impl Snapshot {
@@ -888,6 +940,7 @@ impl Flight {
             edge,
             behind,
         } = placement;
+        let preparing = Instant::now();
         // A copy turned for another edge (the dock moved meanwhile) would
         // fly sideways: the window just comes back.
         let source = intersect(snapshot.window, screen);
@@ -944,6 +997,12 @@ impl Flight {
             unpacking: snapshot.sharp.clone().and_then(sharp::unpack_later),
         };
         show_overlay(flight.overlay, behind).ok()?;
+        // Time to prepare and request the overlay, not time to first present.
+        static PEAK_US: AtomicUsize = AtomicUsize::new(0);
+        let us = preparing.elapsed().as_micros() as usize;
+        if us > PEAK_US.fetch_max(us, Ordering::Relaxed) {
+            muelle_shell::log::line(&format!("snapshot restore_setup_peak_us={us}"));
+        }
         Some(flight)
     }
 
@@ -1392,6 +1451,45 @@ mod tests {
         assert!(activation_is_current(true, 10, 30, 10));
         assert!(activation_is_current(true, 10, 30, 30));
         assert!(activation_is_current(true, 10, 30, 0));
+    }
+
+    #[test]
+    fn mfw7_snapshot_watch_includes_sharp_without_evicting_or_changing_pixels() {
+        let snapshot = |sharp| Snapshot {
+            image: IconImage {
+                width: 1,
+                height: 1,
+                bgra: vec![1, 2, 3, 4],
+            },
+            window: RECT::default(),
+            edge: DockEdge::Left,
+            sharp,
+        };
+        let snapshots = [
+            (1, snapshot(None)),
+            (2, snapshot(Some(Arc::from([9u8, 8, 7])))),
+        ];
+        let usage = SnapshotBytes::retained(&snapshots);
+        assert_eq!(
+            usage,
+            SnapshotBytes {
+                reduced: 8,
+                sharp: 3
+            }
+        );
+        assert_eq!(usage.total(), 11);
+        assert_eq!(snapshots[1].1.image.bgra, [1, 2, 3, 4]);
+        assert_eq!(snapshots[1].1.sharp.as_deref(), Some(&[9, 8, 7][..]));
+        let mut four = SnapshotBytes {
+            reduced: 4 * 1920 * 1080 * 4,
+            sharp: 0,
+        };
+        assert_eq!(four.total(), 33_177_600);
+        assert!(!four.over_budget());
+        four.sharp = 64 * 1024 * 1024 - four.reduced;
+        assert!(!four.over_budget());
+        four.sharp += 1;
+        assert!(four.over_budget());
     }
 
     #[test]

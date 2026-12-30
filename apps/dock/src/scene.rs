@@ -6,6 +6,9 @@
 #[cfg(test)]
 #[path = "scene/material_tests.rs"]
 mod material_tests;
+#[cfg(test)]
+#[path = "scene/slot_tests.rs"]
+mod slot_tests;
 
 #[path = "scene/download.rs"]
 mod download;
@@ -40,6 +43,7 @@ use windows_numerics::{Vector2, Vector3};
 use crate::{
     appearance::{Glass, Look, Material},
     gfx::{Gfx, LabelBrush},
+    holiday::Holiday,
 };
 use muelle_shell::{
     app_badges::Badge,
@@ -395,13 +399,44 @@ impl Theme {
         Ok(Some(coating.cast()?))
     }
 
-    /// All custom popups share the owner's material and text-panel translucency.
-    /// No second context-menu palette; Windows' solid fallback is preserved.
+    /// Default popup material for the owner's palette.
     pub(crate) fn for_popup_look(look: Look) -> Self {
         let theme = Self::new(look);
         Self {
             tint: theme.panel_tint,
             ..theme
+        }
+    }
+
+    /// Text menus can straddle a dark title bar and a white document. Keep a
+    /// single neutral veil above the live blur, without the Dock's lens bevel.
+    pub(crate) fn for_menu_bar_list(look: Look) -> Self {
+        let base = Self::for_popup_look(look);
+        let alpha = if look.glass.has_backdrop() {
+            match look.material {
+                Material::Clear => 193,
+                Material::Frosted => 222,
+                Material::Standard | Material::LiquidGlass => 206,
+            }
+        } else {
+            base.panel_tint.A
+        };
+        let tint = if look.light {
+            rgba(248, 248, 250, alpha)
+        } else {
+            rgba(38, 38, 41, alpha)
+        };
+        Self {
+            tint,
+            panel_tint: tint,
+            lens: false,
+            sheen: 0,
+            rim: if look.light {
+                [160, 84, 66, 96]
+            } else {
+                [76, 48, 42, 58]
+            },
+            ..base
         }
     }
 
@@ -461,6 +496,14 @@ impl Shimmer {
 
 /// The sweep's band, in relative coordinates. The shared core owns it so its tests run
 /// off Windows.
+fn reflection_axis(edge: DockEdge) -> (Vector2, Vector2) {
+    match edge {
+        DockEdge::Bottom => (v2(0.0, 0.0), v2(0.0, 1.0)),
+        DockEdge::Left => (v2(1.0, 0.0), v2(0.0, 0.0)),
+        DockEdge::Right => (v2(0.0, 0.0), v2(1.0, 0.0)),
+    }
+}
+
 fn shimmer_points(edge: DockEdge) -> (Vector2, Vector2, Vector2, Vector2) {
     let sweep = shimmer::sweep(edge);
     let [s0, e0, s1, e1] =
@@ -692,15 +735,6 @@ fn v3(x: f32, y: f32) -> Vector3 {
     Vector3 { X: x, Y: y, Z: 0.0 }
 }
 
-/// The highlight follows the dock's depth, even when its long axis is vertical.
-fn reflection_axis(edge: DockEdge) -> (Vector2, Vector2) {
-    match edge {
-        DockEdge::Bottom => (v2(0.0, 0.0), v2(0.0, 1.0)),
-        DockEdge::Left => (v2(1.0, 0.0), v2(0.0, 0.0)),
-        DockEdge::Right => (v2(0.0, 0.0), v2(1.0, 0.0)),
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 pub struct SlotContent<'a> {
     pub icon: Option<&'a CompositionSurfaceBrush>,
@@ -720,6 +754,8 @@ pub struct SceneInput<'a> {
     pub frame: DockFrame,
     /// Whether the Dock's continuous glass highlight is enabled.
     pub shimmer_enabled: bool,
+    /// Whether it wears the Santa hat and the snow.
+    pub holiday_theme: bool,
     /// Shown above an icon dragged out of the dock.
     pub remove_label: Option<&'a LabelBrush>,
 }
@@ -1013,6 +1049,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 shimmer_enabled: true,
+                holiday_theme: false,
                 remove_label: None,
             },
         )?;
@@ -1041,6 +1078,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 shimmer_enabled: false,
+                holiday_theme: false,
                 remove_label: None,
             },
         )?;
@@ -1090,6 +1128,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 shimmer_enabled: true,
+                holiday_theme: false,
                 remove_label: None,
             },
         )?;
@@ -1179,6 +1218,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 shimmer_enabled: true,
+                holiday_theme: false,
                 remove_label: None,
             },
         )?;
@@ -1370,6 +1410,7 @@ mod attention_tests {
                 scale,
                 frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                 shimmer_enabled: true,
+                holiday_theme: false,
                 remove_label: None,
             },
         )?;
@@ -1509,6 +1550,7 @@ mod attention_tests {
                         scale,
                         frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
                         shimmer_enabled: true,
+                        holiday_theme: false,
                         remove_label: None,
                     },
                 )?;
@@ -1616,6 +1658,79 @@ impl Label {
     }
 }
 
+// These are the final Composition arguments, after lift, drag, edge and snap.
+// A new visual (including a reordered or rebuilt scene) always starts empty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SlotValues {
+    offset: (f32, f32),
+    size: (f32, f32),
+    opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SlotWrite {
+    Offset(f32, f32),
+    Size(f32, f32),
+    Opacity(f32),
+}
+
+impl SlotValues {
+    fn submit(
+        self,
+        last: &Cell<Option<Self>>,
+        mut write: impl FnMut(SlotWrite) -> Result<()>,
+    ) -> Result<()> {
+        let previous = last.get();
+        if previous == Some(self) {
+            return Ok(());
+        }
+        // A later setter may fail after an earlier one succeeded. In that
+        // case even a return to the old frame must replay all three.
+        last.set(None);
+        if previous.is_none_or(|old| old.offset != self.offset) {
+            write(SlotWrite::Offset(self.offset.0, self.offset.1))?;
+        }
+        if previous.is_none_or(|old| old.size != self.size) {
+            write(SlotWrite::Size(self.size.0, self.size.1))?;
+        }
+        if previous.is_none_or(|old| old.opacity != self.opacity) {
+            write(SlotWrite::Opacity(self.opacity))?;
+        }
+        last.set(Some(self));
+        Ok(())
+    }
+}
+
+struct SceneSlot {
+    visual: SpriteVisual,
+    submitted: Cell<Option<SlotValues>>,
+    #[cfg(test)]
+    writes: Cell<[usize; 3]>,
+}
+
+impl SceneSlot {
+    fn place(&self, values: SlotValues) -> Result<()> {
+        values.submit(&self.submitted, |change| {
+            match change {
+                SlotWrite::Offset(x, y) => self.visual.SetOffset(v3(x, y))?,
+                SlotWrite::Size(w, h) => self.visual.SetSize(v2(w, h))?,
+                SlotWrite::Opacity(opacity) => self.visual.SetOpacity(opacity)?,
+            }
+            #[cfg(test)]
+            {
+                let mut writes = self.writes.get();
+                writes[match change {
+                    SlotWrite::Offset(..) => 0,
+                    SlotWrite::Size(..) => 1,
+                    SlotWrite::Opacity(_) => 2,
+                }] += 1;
+                self.writes.set(writes);
+            }
+            Ok(())
+        })
+    }
+}
+
 pub struct Scene {
     pub root: ContainerVisual,
     frame: DockFrame,
@@ -1627,6 +1742,8 @@ pub struct Scene {
     frames: Vec<Visual>,
     reflection: Option<SpriteVisual>,
     glint: Option<lens::Glint>,
+    /// The season's hat, snow and mist, over the glass and under the icons.
+    holiday: Option<Holiday>,
     outline: CompositionRoundedRectangleGeometry,
     rim_geometry: CompositionRoundedRectangleGeometry,
     bevel: Option<(CompositionRoundedRectangleGeometry, f32)>,
@@ -1638,7 +1755,9 @@ pub struct Scene {
     /// The slot brought to the front for the current drag, so it passes
     /// over the icons it is dropped on.
     raised: Cell<Option<usize>>,
-    slots: Vec<SpriteVisual>,
+    slots: Vec<SceneSlot>,
+    // Only a completed off-screen frame can be skipped on later ticks.
+    hidden_slide: Cell<Option<f32>>,
     badges: Vec<Option<SpriteVisual>>,
     attention: Vec<Option<AttentionBadge>>,
     /// Each app's own overlay icon, from its taskbar button, and the image
@@ -1680,17 +1799,28 @@ impl Scene {
         {
             glint.hide()?;
         }
+        if !visible && let Some((_, dial)) = &self.download {
+            dial.stop()?;
+        }
+        self.show_holiday(visible)?;
         apply_shimmer(self.shimmer.as_ref(), visible)
+    }
+
+    fn show_holiday(&self, visible: bool) -> Result<()> {
+        self.holiday
+            .as_ref()
+            .map_or(Ok(()), |holiday| holiday.set_visible(visible))
     }
 
     /// Where the slot is drawn now, along the dock, in dock coordinates.
     pub(crate) fn slot_visual(&self, index: usize) -> Option<&SpriteVisual> {
-        self.slots.get(index)
+        self.slots.get(index).map(|slot| &slot.visual)
     }
 
     pub fn slot_along(&self, index: usize) -> Option<f32> {
-        let offset = self.slots.get(index)?.Offset().ok()?;
-        let size = self.slots.get(index)?.Size().ok()?;
+        let visual = self.slot_visual(index)?;
+        let offset = visual.Offset().ok()?;
+        let size = visual.Size().ok()?;
         // The box's top-left maps from a different dock corner on each edge;
         // its centre maps from its centre on all of them.
         let (along, _) = self
@@ -1712,6 +1842,7 @@ impl Scene {
             scale,
             frame,
             shimmer_enabled,
+            holiday_theme,
             ..
         } = *input;
         let radius = layout.height * if theme.lens { 0.32 } else { 0.36 };
@@ -1786,6 +1917,15 @@ impl Scene {
         }
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
+        let holiday = Holiday::new(
+            gfx,
+            &layers,
+            &glass,
+            (layout.width, layout.height),
+            frame.edge,
+            scale,
+            holiday_theme,
+        )?;
 
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
@@ -1823,7 +1963,12 @@ impl Scene {
                 (ItemKind::Icon, None) => {}
             }
             children.InsertAtTop(&visual)?;
-            slots.push(visual);
+            slots.push(SceneSlot {
+                visual,
+                submitted: Cell::new(None),
+                #[cfg(test)]
+                writes: Cell::new([0; 3]),
+            });
             badges.push(match item.badge {
                 Some(brush) => {
                     let badge = c.CreateSpriteVisual()?;
@@ -1869,6 +2014,7 @@ impl Scene {
             frames,
             reflection,
             glint,
+            holiday,
             outline,
             rim_geometry,
             bevel,
@@ -1877,6 +2023,7 @@ impl Scene {
             merge_geometry,
             merge_stroke,
             raised: Cell::new(None),
+            hidden_slide: Cell::new(None),
             slots,
             badges,
             attention: (0..layout.slots.len()).map(|_| None).collect(),
@@ -2058,11 +2205,16 @@ impl Scene {
         Ok(())
     }
 
+    pub(crate) fn hidden_at(&self, slide: f32) -> bool {
+        self.hidden_slide.get() == Some(slide)
+    }
+
     /// - `lifts`: how far each slot rises above its resting position (bounce).
     /// - `snap`: whether to align to pixels. Used at rest for sharpness; fractional
     ///   positions are retained during movement for smooth animation.
     /// - `visible`: whether the dock is on screen; a hidden dock stops the shimmer.
     pub fn apply(&self, frame: &Frame<'_>) -> Result<()> {
+        self.hidden_slide.set(None);
         let Frame {
             state,
             light,
@@ -2079,6 +2231,7 @@ impl Scene {
         let (slide_x, slide_y) = self.frame.outward(slide);
         self.root.SetOffset(v3(slide_x, slide_y))?;
         apply_shimmer(self.shimmer.as_ref(), visible)?;
+        self.show_holiday(visible)?;
         self.raise(drag.map(|drag| drag.index))?;
         self.place_merge(target.and_then(|index| {
             Some((
@@ -2106,6 +2259,9 @@ impl Scene {
         for frame in &self.frames {
             frame.SetSize(size)?;
             frame.SetOffset(offset)?;
+        }
+        if let Some(holiday) = &self.holiday {
+            holiday.apply((plate.x, plate.y), slide)?;
         }
         self.outline.SetSize(size)?;
         self.rim_geometry
@@ -2148,15 +2304,17 @@ impl Scene {
                 height,
             });
 
-            if let Some(visual) = self.slots.get(index) {
-                visual.SetOffset(v3(fit(x), fit(y)))?;
-                visual.SetSize(v2(fit(width), fit(height)))?;
+            if let Some(slot) = self.slots.get(index) {
                 let opacity = match dragged {
                     Some(drag) if drag.removing => 0.55,
                     Some(drag) if drag.ghost => 0.35,
                     _ => 1.0,
                 };
-                visual.SetOpacity(opacity)?;
+                slot.place(SlotValues {
+                    offset: (fit(x), fit(y)),
+                    size: (fit(width), fit(height)),
+                    opacity,
+                })?;
             }
             if let Some(Some(badge)) = self.badges.get(index) {
                 let side = width * BADGE_SIZE;
@@ -2298,6 +2456,9 @@ impl Scene {
         {
             label.visual.SetIsVisible(false)?;
         }
+        if !visible {
+            self.hidden_slide.set(Some(slide));
+        }
         Ok(())
     }
 
@@ -2307,7 +2468,7 @@ impl Scene {
         if index.is_none() || self.raised.get() == index {
             return Ok(());
         }
-        if let Some(visual) = index.and_then(|index| self.slots.get(index)) {
+        if let Some(visual) = index.and_then(|index| self.slot_visual(index)) {
             let children = self.content.Children()?;
             children.Remove(visual)?;
             children.InsertAtTop(visual)?;

@@ -26,9 +26,12 @@ pub(super) struct State {
     pub(super) hovering: bool,
     /// The minute the timer is set to end.
     armed: Option<u64>,
+    #[cfg(test)]
+    pub(super) timer_changes: usize,
     /// The minute a card failed to draw: no retry until the next one.
     failed: Option<u64>,
     pub(super) drag: Option<CardDrag>,
+    pub(super) dispatch: super::mirror_cards::CardDispatch,
 }
 
 /// A card following the pointer along the Dock.
@@ -75,6 +78,9 @@ pub(super) fn card_places(
     slide: f32,
 ) -> CardPlaces {
     let order = drag.map_or(&stage.key.widgets, |drag| &drag.order);
+    if order.is_empty() {
+        return CardPlaces::default();
+    }
     let (edge, sizes) = (stage.frame.edge, stage.sizes);
     let run = cards_length(order, stage.icon, edge, sizes);
     let mut places = CardPlaces::default();
@@ -133,7 +139,7 @@ fn order_for(
 }
 
 /// The local time to the minute, as one number that changes every minute.
-pub(super) fn minute_now() -> (u64, u32) {
+pub(crate) fn minute_now() -> (u64, u32) {
     // SAFETY: Plain query.
     let now = unsafe { GetLocalTime() };
     let stamp = ((u64::from(now.wYear) * 13 + u64::from(now.wMonth)) * 32 + u64::from(now.wDay))
@@ -211,6 +217,10 @@ impl App {
     /// Wakes at the next minute; the same id replaces an earlier timer.
     fn arm_clock(&mut self, minute: u64, wait: u32) {
         if self.clock.armed != Some(minute) {
+            #[cfg(test)]
+            {
+                self.clock.timer_changes += 1;
+            }
             self.clock.armed = Some(minute);
             // SAFETY: Our own window, on its thread.
             unsafe { SetTimer(Some(self.input), CLOCK_TIMER, wait, None) };
@@ -277,7 +287,14 @@ impl App {
             .drag
             .take()
             .filter(|drag| drag.widget != DockWidget::Clock);
-        if self.clock.armed.take().is_some() {
+        // The target placements are current even before sync_mirror_card.
+        // Don't kill and re-arm the same minute while a mirror still needs it.
+        if self.clock.armed.is_some() && !self.card_visible_on_any_dock(DockWidget::Clock) {
+            self.clock.armed = None;
+            #[cfg(test)]
+            {
+                self.clock.timer_changes += 1;
+            }
             // SAFETY: Our own window, on its thread.
             unsafe {
                 let _ = KillTimer(Some(self.input), CLOCK_TIMER);
@@ -321,6 +338,8 @@ impl App {
             DockWidget::Usage => self.dock_usage.card.as_ref(),
             DockWidget::Monitor => self.dock_monitor.card.as_ref(),
             DockWidget::Shelf => self.dock_shelf.card.as_ref(),
+            DockWidget::Quote => self.dock_quote.card.as_ref(),
+            DockWidget::Accessories => self.dock_accessories.card.as_ref(),
             DockWidget::Status => self.dock_status.card.as_ref(),
             DockWidget::Unknown => None,
         }
@@ -349,6 +368,12 @@ impl App {
         }
         if widget == DockWidget::Shelf {
             return self.dock_shelf_card_event(event);
+        }
+        if widget == DockWidget::Quote {
+            return self.dock_quote_card_event(event);
+        }
+        if widget == DockWidget::Accessories {
+            return self.dock_accessories_card_event(event);
         }
         if widget == DockWidget::Status {
             return self.dock_status_card_event(event);

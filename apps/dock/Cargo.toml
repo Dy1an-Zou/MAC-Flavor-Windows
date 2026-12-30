@@ -115,4 +115,5 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+muelle-shell = { workspace = true, features = ["test-logs-to-stderr"] }
 windows = { workspace = true, features = ["Win32_System_Pipes", "Win32_System_StationsAndDesktops", "Win32_System_ProcessStatus", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT_Direct3D11"] }

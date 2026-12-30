@@ -17,6 +17,48 @@ use super::{
     Stage, preferences::save_pinned_folders,
 };
 
+// The built-in Downloads item has Role::Folder, separate from a pinned
+// directory. Only the trash goes straight to Explorer on a primary click.
+pub(super) fn folder_click(
+    role: Role,
+    id: String,
+    pressed_open: Option<&str>,
+    stack: impl FnOnce(Option<&str>) -> Result<Option<Outside>>,
+) -> Result<Option<Outside>> {
+    match role {
+        Role::Folder | Role::PinnedFolder => {
+            stack((pressed_open != Some(id.as_str())).then_some(id.as_str()))
+        }
+        Role::Trash => Ok(Some(Outside::Open(id))),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn downloads_primary_click_dispatches_stack_and_second_click_dismisses() {
+    let path = r"C:\Example\Downloads";
+    for role in [Role::Folder, Role::PinnedFolder] {
+        for (before, expect) in [
+            (None, Some(path)),
+            (Some(path), None),
+            (Some("other"), Some(path)),
+        ] {
+            let mut called = false;
+            let action = folder_click(role, path.into(), before, |received| {
+                called = true;
+                assert_eq!(received, expect);
+                Ok(None)
+            })
+            .unwrap();
+            assert!(called && action.is_none());
+        }
+    }
+    assert!(
+        matches!(folder_click(Role::Trash,"bin".into(),None,|_| panic!()).unwrap(),Some(Outside::Open(s)) if s=="bin")
+    );
+}
+
 pub(super) fn normalize_folder_path(path: &str) -> Option<String> {
     let trimmed = path.trim().trim_end_matches(['\\', '/']);
     let normalized = if trimmed.len() == 2 && trimmed.ends_with(':') {
@@ -115,8 +157,12 @@ impl App {
             view.magnification = Some((cursor, amount));
         }
         view.mark_slot(&self.gfx, stage.scene.slot_visual(index))?;
+        let fan = view.kind == Kind::Downloads && view.is_fan();
         self.folder_stack = Some(view);
         self.render()?;
+        if fan {
+            muelle_shell::log::line("downloads: fan opened");
+        }
         Ok(None)
     }
 

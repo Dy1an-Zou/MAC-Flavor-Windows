@@ -28,14 +28,19 @@ mod dock_popup;
 mod dock_shelf;
 mod dock_status;
 mod dock_usage;
+mod desktop_date;
+mod dock_accessories;
+mod dock_quote;
 mod drop;
 mod edge_watch;
 mod flight;
+mod focus;
 mod folder_menu;
 mod folder_stack_view;
 mod gfx;
 mod group_view;
 mod guard;
+mod holiday;
 mod jump_lists;
 mod mascot;
 mod media;
@@ -44,6 +49,8 @@ mod menubar;
 mod moments;
 mod multi_window_view;
 mod overlays;
+mod postcards;
+mod quote;
 mod recovery;
 mod scene;
 mod search_worker;
@@ -107,7 +114,10 @@ fn main() -> Result<()> {
         }
         ["--restore"] => {
             app::request_quit();
-            if !taskbar::give_back() {
+            let restored = taskbar::give_back();
+            muelle_shell::desktop_icons::release();
+            muelle_shell::desktop_icons::finish();
+            if !restored {
                 bail!(
                     "no se confirmó la restauración de la barra de Windows; se conserva el respaldo"
                 );
@@ -129,7 +139,8 @@ fn main() -> Result<()> {
         [guard::LAUNCH_FLAG, pid, recovery::RECOVERED_FLAG] => {
             guard::launch_detached(pid.parse().context("pid no válido")?, true)
         }
-        ["--usage-worker"] => usage::worker_main(),
+        ["--usage-worker"] => usage::worker_main(None),
+        ["--usage-worker", "--scope", scope] => usage::worker_main(Some(scope)),
         [accessories::FLAG] => accessories::worker_main(None),
         [accessories::FLAG, visibility] => accessories::worker_main(Some(visibility)),
         [accessories::USB_FLAG] => accessories::usb_worker_main(),
@@ -185,6 +196,8 @@ fn run_dock(recovered: bool) -> Result<()> {
     }
     // Keep the recovery channel alive through startup errors and final cleanup.
     let _recovery_event = guard::spawn(recovered)?;
+    // Before anything reads or changes the work area.
+    muelle_shell::desktop_icons::recover();
     let result = initialize_dock();
     if let Err(error) = &result {
         recovery::graphics_error(error);
@@ -194,6 +207,10 @@ fn run_dock(recovered: bool) -> Result<()> {
         ));
     }
     taskbar::give_back_on_exit();
+    muelle_shell::desktop_icons::release();
+    // Icons the work-area changes moved to another display go back before
+    // the process, and the thread putting them back, end.
+    muelle_shell::desktop_icons::finish();
     muelle_shell::log::flush();
     result
 }

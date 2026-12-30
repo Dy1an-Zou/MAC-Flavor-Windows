@@ -3,7 +3,7 @@
 //! menus open there. Dragging a card to another place is the main Dock's.
 
 use anyhow::Result;
-use muelle_config::{DockWidget, WeatherStyle};
+use muelle_config::{Config, DockWidget, WeatherStyle};
 use muelle_core::frame::DockEdge;
 use windows::Win32::{
     Foundation::{HWND, RECT},
@@ -12,15 +12,84 @@ use windows::Win32::{
 
 use super::{App, HIDE_DELAY_MS, HIDE_TIMER, Stage, mirrors::DockMirror};
 use crate::{
+    dock_accessories::AccessoriesFace,
     dock_media::{MediaFace, ProgressSlot},
     dock_monitor::MonitorFace,
     dock_popup::Context,
+    dock_quote::QuoteFace,
     dock_shelf::{DropZone, ShelfFace},
     dock_status::StatusFace,
     dock_usage::UsageFace,
     strings,
     weather::{Card, Face, Key, Sizes, event},
 };
+
+#[cfg(test)]
+mod tests;
+
+// Dispatch order is independent of visual order. In particular Status
+// determines whether Accessories needs to share its reader.
+const SYNC_ORDER: [DockWidget; DockWidget::ALL.len()] = [
+    DockWidget::Clock,
+    DockWidget::Media,
+    DockWidget::Usage,
+    DockWidget::Monitor,
+    DockWidget::Shelf,
+    DockWidget::Status,
+    DockWidget::Quote,
+    DockWidget::Accessories,
+    DockWidget::Weather,
+];
+
+fn enabled(config: &Config, focus: bool, widget: DockWidget) -> bool {
+    match widget {
+        DockWidget::Clock => config.dock_clock,
+        DockWidget::Media => config.dock_music,
+        DockWidget::Usage => config.dock_usage,
+        DockWidget::Monitor => config.dock_system_monitor,
+        DockWidget::Shelf => config.dock_shelf,
+        DockWidget::Status => config.dock_status,
+        DockWidget::Quote => focus || (config.dock_quote && !config.quotes.is_empty()),
+        DockWidget::Accessories => config.dock_accessories,
+        DockWidget::Weather => config.weather,
+        DockWidget::Unknown => false,
+    }
+}
+
+fn bit(widget: DockWidget) -> u16 {
+    1 << widget as u32
+}
+
+#[derive(Default)]
+pub(super) struct CardDispatch {
+    active: u16,
+    awake: bool,
+    #[cfg(test)]
+    pub(super) calls: usize,
+}
+
+impl CardDispatch {
+    fn schedule(&mut self, config: &Config, focus: bool, awake: bool, frame: bool) -> u16 {
+        let mut next = 0;
+        for widget in SYNC_ORDER {
+            if enabled(config, focus, widget) {
+                next |= bit(widget);
+            }
+        }
+        if config.shows_bar_weather() {
+            next |= bit(DockWidget::Weather);
+        }
+        // Only repeated animation frames can be suppressed. Configuration,
+        // display, session, timer and data events still run their handlers.
+        if frame && !awake && !self.awake && self.active == next {
+            return 0;
+        }
+        self.awake = awake;
+        // A disappearing widget receives one last sync to release its
+        // windows, popup, timer and shared demand, even without a placement.
+        std::mem::replace(&mut self.active, next) | next
+    }
+}
 
 pub(super) struct MirrorCard {
     pub(super) widget: DockWidget,
@@ -31,13 +100,65 @@ pub(super) struct MirrorCard {
 }
 
 impl App {
+    pub(super) fn sync_frame_cards(&mut self) {
+        self.dispatch_cards(true);
+    }
+
+    pub(super) fn sync_cards(&mut self) {
+        self.dispatch_cards(false);
+    }
+
+    // Existing event entry point used by configuration and shell transitions.
+    pub(super) fn sync_weather(&mut self) {
+        self.sync_cards();
+    }
+
+    fn dispatch_cards(&mut self, frame: bool) {
+        let focus = self.focus_needs_card();
+        let awake = self.cards_awake();
+        let pending = self
+            .clock
+            .dispatch
+            .schedule(&self.config, focus, awake, frame);
+        if pending == 0 {
+            return;
+        }
+        for widget in SYNC_ORDER {
+            if pending & bit(widget) == 0 {
+                continue;
+            }
+            #[cfg(test)]
+            {
+                self.clock.dispatch.calls += 1;
+            }
+            match widget {
+                DockWidget::Clock => self.sync_clock(),
+                DockWidget::Media => self.sync_dock_media(),
+                DockWidget::Usage => self.sync_dock_usage(),
+                DockWidget::Monitor => self.sync_dock_monitor(),
+                DockWidget::Shelf => self.sync_dock_shelf(),
+                DockWidget::Status => self.sync_dock_status(),
+                DockWidget::Quote => self.sync_dock_quote(),
+                DockWidget::Accessories => self.sync_dock_accessories_card(),
+                DockWidget::Weather => self.sync_weather_card(),
+                DockWidget::Unknown => {}
+            }
+        }
+    }
+
     /// The cards that are on and have something to show, on every Dock.
     pub(super) fn shown_widgets(&self) -> Vec<DockWidget> {
-        self.config.dock_widgets_showing(|widget| match widget {
+        let mut shown = self.config.dock_widgets_showing(|widget| match widget {
             DockWidget::Media => self.dock_media_active(),
             DockWidget::Usage => self.dock_usage_active(),
+            DockWidget::Accessories => self.dock_accessories_active(),
             _ => true,
-        })
+        });
+        // The time left to concentrate, where the phrase would be.
+        if self.focus_needs_card() && !shown.contains(&DockWidget::Quote) {
+            shown.push(DockWidget::Quote);
+        }
+        shown
     }
 
     pub(super) fn card_sizes(&self, edge: DockEdge) -> Sizes {
@@ -53,7 +174,13 @@ impl App {
     }
 
     fn mirror_allows_cards(&self, mirror: &DockMirror) -> bool {
-        self.cards_unlocked() && !mirror.fullscreen && mirror.slide.value < 1.0
+        self.cards_unlocked()
+            && !mirror.fullscreen
+            && mirror.slide.value < 1.0
+            && mirror
+                .stage
+                .as_ref()
+                .is_some_and(|stage| stage.key.screen == mirror.screen)
     }
 
     /// Whether the cards may show on any Dock.
@@ -80,9 +207,25 @@ impl App {
             .filter_map(|card| card.progress.as_ref())
     }
 
+    /// Desired visibility, not the previous frame's window count. A card
+    /// clipped off one screen may still be fully visible on another.
+    pub(super) fn card_visible_on_any_dock(&self, widget: DockWidget) -> bool {
+        if !enabled(&self.config, self.focus_needs_card(), widget) {
+            return false;
+        }
+        let visible = |stage: &Stage| self.card_key(stage, widget, 0).is_some();
+        (self.cards_allowed() && self.stage.as_ref().is_some_and(visible))
+            || self.dock_mirrors.iter().any(|mirror| {
+                self.mirror_allows_cards(mirror) && mirror.stage.as_ref().is_some_and(visible)
+            })
+    }
+
     fn mirror_key(&self, mirror: &DockMirror, widget: DockWidget) -> Option<Key> {
         let stage = mirror.stage.as_ref()?;
-        if !self.mirror_allows_cards(mirror) {
+        // A settings event can precede the rebuild of the mirror layout.
+        if !self.mirror_allows_cards(mirror)
+            || !enabled(&self.config, self.focus_needs_card(), widget)
+        {
             return None;
         }
         let revision = match widget {
@@ -92,12 +235,18 @@ impl App {
             DockWidget::Usage => self.dock_usage_model()?.0,
             DockWidget::Monitor => self.dock_monitor_model().0,
             DockWidget::Shelf => self.dock_shelf_model().0,
+            DockWidget::Quote => self.dock_quote_model().0,
+            DockWidget::Accessories => self.dock_accessories_model()?.0,
             DockWidget::Status => self.dock_status_model().0,
             DockWidget::Unknown => return None,
         };
+        self.card_key(stage, widget, revision)
+    }
+
+    fn card_key(&self, stage: &Stage, widget: DockWidget, revision: u64) -> Option<Key> {
         let key = Key {
             placement: stage.places.get(widget)?,
-            screen: mirror.screen,
+            screen: stage.key.screen,
             look: stage.key.look,
             scale: stage.scale,
             revision,
@@ -138,6 +287,12 @@ impl App {
             }
             DockWidget::Monitor => draw(&MonitorFace(self.dock_monitor_model().1))?,
             DockWidget::Shelf => draw(&ShelfFace(self.dock_shelf_model().1))?,
+            DockWidget::Quote => draw(&QuoteFace(self.dock_quote_model().1))?,
+            DockWidget::Accessories => {
+                if let Some((_, model)) = self.dock_accessories_model() {
+                    draw(&AccessoriesFace(model))?;
+                }
+            }
             DockWidget::Status => {
                 let mut snapshot = self.dock_status_model().1.clone();
                 snapshot.edge = edge;
@@ -151,6 +306,12 @@ impl App {
 
     /// Draws, moves or removes `widget`'s card on every other display.
     pub(super) fn sync_mirror_card(&mut self, widget: DockWidget) {
+        // A data event may create the first card before the first render.
+        if enabled(&self.config, self.focus_needs_card(), widget)
+            || (widget == DockWidget::Weather && self.config.shows_bar_weather())
+        {
+            self.clock.dispatch.active |= bit(widget);
+        }
         for index in 0..self.dock_mirrors.len() {
             let mirror = &self.dock_mirrors[index];
             let key = self.mirror_key(mirror, widget);
@@ -212,18 +373,6 @@ impl App {
         self.dock_mirrors[index].cards.remove(at);
         crate::recovery::graphics_error(error);
         muelle_shell::log::line(&format!("tarjeta en otra pantalla: {error:#}"));
-    }
-
-    /// Every card there, after those Docks were drawn or moved.
-    pub(super) fn sync_mirror_cards(&mut self) {
-        let before = self.mirror_cards().count();
-        for widget in DockWidget::ALL {
-            self.sync_mirror_card(widget);
-        }
-        if self.mirror_cards().count() != before {
-            // What feeds them starts and stops with them.
-            self.sync_weather();
-        }
     }
 
     pub(super) fn mirror_cards_after_menu(&mut self, pointer: HWND) {
@@ -362,6 +511,7 @@ impl App {
             || self.dock_usage.popup.is_some()
             || self.dock_shelf.popup.is_some()
             || self.dock_status.volume_popup.is_some()
+            || self.postcards.shown.is_some()
     }
 
     /// Only one card's popup is open at a time.
@@ -373,5 +523,6 @@ impl App {
         self.close_dock_usage_popup();
         self.close_dock_shelf_popup();
         self.close_dock_volume_popup();
+        self.close_postcard();
     }
 }

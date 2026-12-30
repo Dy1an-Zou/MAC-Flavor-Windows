@@ -24,7 +24,7 @@ use crate::{
     gfx::Gfx,
     mascot,
     media::{self, Control as MediaControl, Track},
-    strings, tray,
+    strings,
     usage::{ActiveProviders, Monitor as UsageMonitor, Snapshot},
 };
 
@@ -122,12 +122,29 @@ impl MenuBar {
         {
             monitor.audio_changed();
         }
+        if route_changed && self.panel == Some(Island::Volume) {
+            self.request_app_sessions_refresh();
+        }
         self.apply_volume_reading(gfx, volume)?;
         let topology = self
             .audio
             .as_ref()
             .is_some_and(AudioWatch::take_devices_changed);
         self.status_audio(gfx, route_changed || topology)
+    }
+
+    pub fn app_sessions_loaded(&mut self, gfx: &Gfx) -> Result<()> {
+        let Some(sessions) = self.app_volume_worker.take_ready() else {
+            return Ok(());
+        };
+        if self.panel != Some(Island::Volume) || self.app_volume_drag.is_some() {
+            return Ok(());
+        }
+        self.app_sessions = sessions;
+        if self.app_sessions.is_empty() {
+            self.volume_mixer_expanded = false;
+        }
+        self.refresh(gfx)
     }
 
     pub(super) fn apply_volume_reading(&mut self, gfx: &Gfx, volume: Option<Volume>) -> Result<()> {
@@ -259,12 +276,9 @@ impl MenuBar {
             return Ok(());
         }
         if let Some(mut look) = self.look.clone() {
-            look.tray = self
-                .tray
-                .as_ref()
-                .map_or_else(tray::Snapshot::default, tray::Watch::snapshot);
+            look.tray = self.tray.as_ref().map(|watch| watch.snapshot()).unwrap_or_default();
             self.apply_look(gfx, look)?;
-            if self.tray.as_ref().is_some_and(tray::Watch::take_failed) {
+            if self.tray.as_ref().is_some_and(|watch| watch.take_failed()) {
                 self.tray_action_failed(gfx)?;
             }
         }
@@ -302,7 +316,10 @@ impl MenuBar {
             .map(|hit| hit.action)
         {
             match action {
-                IslandAction::Notice(button) => return self.press_notice(gfx, button),
+                IslandAction::Notice(button) => {
+                    self.press_notice(button);
+                    return Ok(());
+                }
                 // The shelf tells the primary bar of the change, which
                 // redraws itself and its copies.
                 IslandAction::ShelfRemove(id) => {
@@ -385,7 +402,34 @@ impl MenuBar {
                     }
                     return Ok(());
                 }
-                IslandAction::Volume(_) | IslandAction::Seek(_) => return Ok(()), // Handled on press/drag.
+                IslandAction::Volume(_) | IslandAction::AppVolume(_, _) | IslandAction::Seek(_) => {
+                    return Ok(());
+                } // Handled on press/drag.
+                IslandAction::ToggleVerticalMixer => {
+                    if !self.volume_mixer_expanded {
+                        self.volume_mixer_expanded = !self.app_sessions.is_empty();
+                        if self.volume_mixer_expanded {
+                            self.request_app_sessions_refresh();
+                        }
+                    } else {
+                        self.volume_mixer_expanded = false;
+                    }
+                }
+                IslandAction::ToggleAppMute(idx) => {
+                    if let Some(entry) = self.app_sessions.get_mut(idx) {
+                        if entry.session.percent == 0 {
+                            entry.session.muted = false;
+                            entry.session.percent = 50;
+                            self.app_volume_worker
+                                .set_volume(entry.session.pids.clone(), 50);
+                        } else {
+                            let next = !entry.session.muted;
+                            self.app_volume_worker
+                                .set_mute(entry.session.pids.clone(), next);
+                            entry.session.muted = next;
+                        }
+                    }
+                }
                 IslandAction::Mute => {
                     if let Some(audio) = &mut self.audio {
                         audio.toggle_mute()?;
@@ -430,8 +474,7 @@ impl MenuBar {
                     | IslandAction::ToggleLibrary
                     | IslandAction::FocusSearch
                     | IslandAction::ClearSearch
-            ) && self.mirror.is_none()
-            {
+            ) {
                 self.focus_music();
             }
             return Ok(());
@@ -493,7 +536,7 @@ impl MenuBar {
                 | Action::InputLanguage,
             ) => {}
             // The dock opens it: it knows the apps that are running.
-            Some(Action::SystemMenu) => {}
+            Some(Action::Quote | Action::SystemMenu | Action::Weather) => {}
             Some(
                 Action::QuickSettings
                 | Action::Sound
@@ -559,6 +602,25 @@ impl MenuBar {
     /// Shows the circle pressed while its menu is open.
     pub fn set_system_menu(&mut self, gfx: &Gfx, open: bool) -> Result<()> {
         self.hold(gfx, Action::SystemMenu, open)
+    }
+
+    /// The weather, on screen, if `x`, `y` (window pixels) are on it.
+    pub fn weather_at(&self, x: f32, y: f32) -> Option<RECT> {
+        self.button_at(Action::Weather, x, y)
+    }
+
+    /// Where the weather is on screen, while the bar shows it.
+    pub fn weather_button(&self) -> Option<RECT> {
+        let (left, ..) = self
+            .zones
+            .iter()
+            .find(|(_, _, action)| *action == Action::Weather)?;
+        self.weather_at(*left, 0.0)
+    }
+
+    /// Keeps the bar on screen while the forecast hangs from it.
+    pub fn set_weather_open(&mut self, gfx: &Gfx, open: bool) -> Result<()> {
+        self.hold(gfx, Action::Weather, open)
     }
 
     /// Whether `x`, `y` (window pixels) are on the notification bell button.
@@ -766,14 +828,10 @@ impl MenuBar {
             self.flyout.is_some(),
         );
         let appearance = appearance::menu_bar();
-        let input = system::input_language();
+        let input = self.input_feed.sample(true);
         let tint = self.window_color.filter(|_| self.widgets.window_tint);
-        self.sync_input_timer(shown, input.is_some());
         let look = Look {
-            tray: self
-                .tray
-                .as_ref()
-                .map_or_else(tray::Snapshot::default, tray::Watch::snapshot),
+            tray: self.tray.as_ref().map(|watch| watch.snapshot()).unwrap_or_default(),
             accessories: self
                 .accessories
                 .as_ref()
@@ -781,6 +839,7 @@ impl MenuBar {
                     accessory_readings(&monitor.snapshot())
                 }),
             monitor: self.monitor_lines(),
+            weather: self.weather.as_ref().map(|(_, weather)| weather.clone()),
             language: strings::language(),
             screen: monitor.screen,
             scale: monitor.scale,
@@ -797,6 +856,10 @@ impl MenuBar {
                     .active_display
                     .is_some_and(|display| display != monitor.screen),
             clock: super::clock::text(self.widgets.clock_format, self.status.clock_seconds),
+            quote: self
+                .focus
+                .clone()
+                .or_else(|| self.quotes.text().map(str::to_owned)),
             input,
             battery: system::battery(),
             status: self.status,
@@ -832,8 +895,18 @@ impl MenuBar {
                 crate::shelf::Snapshot::default()
             },
             shelf_dropping: self.shelf_dropping,
+            volume_mixer_expanded: self.volume_mixer_expanded && !self.app_sessions.is_empty(),
+            app_sessions: self
+                .app_sessions
+                .iter()
+                .map(super::volume_mixer::AppSessionView::from)
+                .collect(),
         };
-        self.apply_look(gfx, look)
+        let has_input = look.input.is_some();
+        self.apply_look(gfx, look)?;
+        // place() reads the previous Look during a full rebuild.
+        self.sync_input_timer(self.any_bar_shown(), has_input);
+        Ok(())
     }
 
     /// A visible Dock can borrow the primary bar's sampler even if the bar
@@ -896,20 +969,36 @@ impl MenuBar {
         }
     }
 
-    /// Redraws when the foreground keyboard layout or IME mode changed.
-    pub fn input_tick(&mut self, gfx: &Gfx) -> Result<()> {
+    pub(crate) fn shared_input(&self) -> Option<String> {
+        self.look.as_ref()?.input.clone()
+    }
+
+    pub(crate) fn input_ready(&self) -> bool {
+        self.look.as_ref().and_then(|look| look.input.as_deref())
+            .is_some_and(|s| s != super::input_feed::UNKNOWN)
+    }
+
+    /// Timer, foreground change or a completion on the UI dispatcher.
+    pub fn input_tick(&mut self, gfx: &Gfx, poll: bool) -> Result<()> {
+        if self.mirror.is_some() {
+            return Ok(());
+        }
+        self.note_startup_progress(false);
         let Some(look) = &self.look else {
             return self.refresh(gfx);
         };
-        let input = system::input_language();
-        if input == look.input {
-            return Ok(());
+        if poll || !self.input_feed.sync {
+            let input = self.input_feed.sample(poll);
+            if input != look.input {
+                let mut look = look.clone();
+                look.input = input;
+                self.apply_look(gfx, look)?;
+            }
+            let has_input = self.look.as_ref().is_some_and(|look| look.input.is_some());
+            self.sync_input_timer(self.any_bar_shown(), has_input);
         }
-        let mut look = look.clone();
-        let shown = self.any_bar_shown();
-        self.sync_input_timer(shown, input.is_some());
-        look.input = input;
-        self.apply_look(gfx, look)
+        self.note_startup_progress(true);
+        Ok(())
     }
 
     /// A new sample of the system monitor; redraws if what it shows changed.
@@ -941,7 +1030,7 @@ impl MenuBar {
         let reading = self.monitor_reading;
         let comma = matches!(
             strings::language(),
-            Language::Es | Language::Fr | Language::De | Language::Pt | Language::Ru
+            Language::Es | Language::Fr | Language::De | Language::Pt | Language::Ru | Language::Tr
         );
         let share = |label: &str, value: Option<u8>| {
             value.map_or_else(|| format!("{label} —"), |value| format!("{label} {value}%"))
@@ -1033,6 +1122,7 @@ impl MenuBar {
     }
 
     pub(super) fn apply_look(&mut self, gfx: &Gfx, mut look: Look) -> Result<()> {
+        self.metrics.requests += 1;
         if let Some(color) = look.contrast {
             look.glass = muelle_config::Glass::Solid;
             look.light = muelle_shell::sample::is_light(color);
@@ -1049,7 +1139,7 @@ impl MenuBar {
             self.flyout.is_some(),
         );
         // The notice takes the popup's place while it is up.
-        if self.notice.is_some() && self.mirror.is_none() {
+        if self.notice.is_some() {
             self.panel = Some(Island::Notice);
         }
         if self.panel != Some(Island::Status) && self.flyout.is_some() {
@@ -1097,7 +1187,8 @@ impl MenuBar {
         self.hive
             .configure(self.hwnd, self.mirror.is_none(), look.widgets.island);
         let ink_changed = self.wallpaper.update(&look);
-        if !ink_changed && self.look.as_ref() == Some(&look) {
+        if !ink_changed && self.labels_current(gfx) && self.look.as_ref() == Some(&look) {
+            self.metrics.skipped += 1;
             self.wallpaper.request(self.hwnd);
             self.sync_mirrors(gfx);
             self.sync_music_meter();
@@ -1107,7 +1198,9 @@ impl MenuBar {
             .look
             .as_ref()
             .and_then(|old| usage_moment(&old.usage, &look.usage, &look.active_providers));
-        self.build(gfx, &look)?;
+        if ink_changed || !self.patch_labels(gfx, &mut look) {
+            self.rebuild(gfx, &look)?;
+        }
         // A crowded bar can have no room even for a compact trigger. Do not
         // keep a ghost popup that reappears by itself when space returns.
         if look.panel.is_some() && self.panel_span.width() <= 0.0 {

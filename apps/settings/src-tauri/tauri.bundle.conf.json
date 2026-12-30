@@ -8,7 +8,7 @@
     "publisher": "MAC-Flavor Windows",
     "copyright": "Copyright (c) 2026 Muelle contributors",
     "homepage": "https://github.com/Dy1an-Zou/MAC-Flavor-Windows",
-    "shortDescription": "Dock estilo macOS para Windows",
+    "shortDescription": "A glass Dock, menu bar and pixel hive for Windows",
     "category": "Utility",
     "externalBin": [
       "binaries/mac-flavor-windows"
@@ -20,6 +20,7 @@
         "installMode": "currentUser",
         "languages": [
           "English",
+          "SimpChinese",
           "Spanish",
           "French"
         ],

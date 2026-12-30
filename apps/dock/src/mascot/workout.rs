@@ -1,6 +1,11 @@
 //! Three controlled curls: cached art and compositor keyframes, no frame timer.
-use super::{Character, Face, Gfx, sprite, workout_image};
+use super::{
+    Character, Gfx,
+    art::{Face, cells, shrink, workout_image},
+    custom, sprite,
+};
 use anyhow::Result;
+use muelle_config::MascotDesign;
 use std::time::Duration;
 use windows::{
     Foundation::TimeSpan,
@@ -38,9 +43,33 @@ pub(crate) struct Rig {
     pub thickness: f32,
 }
 
+/// Center, shoulders, grips, the bar's lowest and highest rows, its width, its
+/// plates' and the arms' thickness.
+type Landmarks = (f32, [(f32, f32); 2], [f32; 2], f32, f32, f32, f32, f32);
+
+/// The user's own mascot holds the bar between its chin and its feet, as the
+/// cat and the fox do.
+fn landmarks(design: &MascotDesign) -> Landmarks {
+    let low = design.rows() as f32 - 2.7;
+    let chin = design.mouth_row() as f32 + 3.0;
+    let high = (low - 3.4).max((chin + 1.5).min(low - 0.9));
+    let shoulder = high - 1.8;
+    let left = (design.edge(shoulder as usize) as f32 + 2.0).clamp(4.0, 7.0);
+    (
+        11.5,
+        [(left, shoulder), (23.0 - left, shoulder)],
+        [7.0, 16.0],
+        low,
+        high,
+        29.0,
+        4.5,
+        0.9,
+    )
+}
+
 impl Rig {
     pub fn new(character: Character, size: (f32, f32), room: f32) -> Self {
-        let (columns, rows) = super::cells(character);
+        let (columns, rows) = cells(character);
         let (sx, sy) = (size.0 / columns as f32, size.1 / rows as f32);
         let (center, shoulders, grips, low, high, width, plate, arm) = match character {
             Character::Crab => (
@@ -103,6 +132,10 @@ impl Rig {
                 4.0,
                 0.85,
             ),
+            Character::Custom => match custom::with(landmarks) {
+                Some(landmarks) => landmarks,
+                None => return Self::new(Character::Santa, size, room),
+            },
             Character::Santa => (
                 12.0,
                 [(6.0, 23.0), (18.0, 23.0)],
@@ -214,6 +247,10 @@ pub(crate) fn hand_color(character: Character) -> Color {
         Character::Mochi => (246, 245, 252),
         Character::Girl => (255, 228, 210),
         Character::Santa => (255, 182, 122),
+        Character::Custom => match custom::with(MascotDesign::hand) {
+            Some([r, g, b]) => (r, g, b),
+            None => return hand_color(Character::Santa),
+        },
     };
     Color {
         A: 255,
@@ -253,7 +290,7 @@ impl Workout {
             let image = if (image.width, image.height) == (size.0 as u32, size.1 as u32) {
                 image
             } else {
-                super::shrink(
+                shrink(
                     &workout_image(character, face, 8),
                     size.0 as u32,
                     size.1 as u32,
@@ -477,7 +514,7 @@ mod tests {
             (Character::Girl, 19.0),
             (Character::Santa, 22.0),
         ] {
-            let (columns, rows) = super::super::cells(character);
+            let (columns, rows) = cells(character);
             for cell in [2.0, 3.0, 4.0, 5.0] {
                 let size = (columns as f32 * cell, rows as f32 * cell);
                 for room in [size.0, size.0 * 2.0, 800.0] {

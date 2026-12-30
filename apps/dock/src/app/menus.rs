@@ -3,9 +3,9 @@
 use std::{sync::atomic::Ordering, thread};
 
 use anyhow::Result;
-use muelle_config::{FolderSort, FolderView};
+use muelle_config::{DockPosition, FolderSort, FolderView};
 use muelle_core::{layout::Rect, magnify::magnify};
-use muelle_shell::{end_task::PreparedEndTask, folder, jumplist, launcher, pins, tracker};
+use muelle_shell::{end_task::PreparedEndTask, folder, jumplist, launcher, tracker};
 use windows::Win32::Foundation::{HWND, POINT};
 
 use crate::{
@@ -21,19 +21,16 @@ use super::{
     CMD_FOLDER_SORT_ADDED, CMD_FOLDER_SORT_KIND, CMD_FOLDER_SORT_MODIFIED, CMD_FOLDER_SORT_NAME,
     CMD_FOLDER_VIEW_FAN, CMD_FOLDER_VIEW_GRID, CMD_FOLDER_VIEW_LIST, CMD_FORGET_RECENT,
     CMD_HIDE_FIXED, CMD_ICON_COLOR, CMD_JUMP, CMD_OPEN, CMD_PINNED_FOLDER_REMOVE, CMD_QUIT_APP,
-    CMD_QUIT_DOCK, CMD_REMOVE_FOLDER, CMD_REMOVE_SEPARATOR, CMD_REVEAL, CMD_RUN_AS_ADMIN,
-    CMD_SETTINGS, CMD_START_APPS, CMD_START_COMPUTER_MANAGEMENT, CMD_START_DESKTOP,
-    CMD_START_DEVICE_MANAGER, CMD_START_DISK_MANAGEMENT, CMD_START_EVENT_VIEWER,
-    CMD_START_MOBILITY, CMD_START_NETWORK, CMD_START_RUN, CMD_START_SHELL, CMD_START_SHELL_ADMIN,
-    CMD_START_SYSTEM, CMD_TASK_MANAGER, CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW,
-    CMD_WINDOWS_SETTINGS, MAIN_WINDOW, MENU_TITLE_CHARS, MENU_WINDOWS, MenuRequest, MenuTarget,
-    Outside, Role, Stage,
+    CMD_QUIT_DOCK, CMD_REMOVE_SEPARATOR, CMD_REVEAL, CMD_RUN_AS_ADMIN, CMD_SETTINGS,
+    CMD_START_APPS, CMD_START_COMPUTER_MANAGEMENT, CMD_START_DESKTOP, CMD_START_DEVICE_MANAGER,
+    CMD_START_DISK_MANAGEMENT, CMD_START_EVENT_VIEWER, CMD_START_MOBILITY, CMD_START_NETWORK,
+    CMD_START_RUN, CMD_START_SHELL, CMD_START_SHELL_ADMIN, CMD_START_SYSTEM, CMD_TASK_MANAGER,
+    CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW, CMD_WINDOWS_SETTINGS, MAIN_WINDOW,
+    MENU_TITLE_CHARS, MENU_WINDOWS, MenuRequest, MenuTarget, Outside, Role, Stage,
     events::menu_bar_refresh,
     icon_tiles,
     lifecycle::{main_window, request_quit},
-    preferences::{
-        explorer_id, fixed_item_preference, forget_shortcuts_folder, hide_fixed_item, save_settings,
-    },
+    preferences::{explorer_id, fixed_item_preference, hide_fixed_item, save_settings},
     shorten, system_menu, window_of, with_app, with_app_then,
 };
 
@@ -350,7 +347,11 @@ impl App {
 
     /// The shortcuts folder's menu, above its icon. The label hides while
     /// the menu is open, as for the context menu.
-    pub(super) fn folder_menu(&mut self, folder: String) -> Result<Option<Outside>> {
+    pub(super) fn folder_menu_sorted(
+        &mut self,
+        folder: String,
+        sort: FolderSort,
+    ) -> Result<Option<Outside>> {
         let Some(anchor) = self.hovered.and_then(|index| self.anchor_beside(index)) else {
             return Ok(None);
         };
@@ -358,7 +359,7 @@ impl App {
             .stage
             .as_ref()
             .map_or(menu::Placement::Above, Stage::menu_placement);
-        self.folder_menu_at(folder, FolderSort::Name, anchor, placement)
+        self.folder_menu_at(folder, sort, anchor, placement)
     }
 
     pub(super) fn folder_menu_at(
@@ -398,17 +399,13 @@ impl App {
         Some(stage.beside(*rect, gap))
     }
 
-    /// Where Start opens for the Start icon under the pointer.
+    /// Where Start opens for the Start icon under the pointer: beside it at
+    /// rest, as for the Windows key. The pointer leaves the dock for Start,
+    /// which shrinks back; above the magnified icon, a tall Start went up to
+    /// the top of the display (#293).
     pub(super) fn start_anchor(&self) -> Option<launcher::StartAnchor> {
         let stage = self.stage.as_ref()?;
-        let state = magnify(
-            &stage.layout,
-            self.cursor,
-            self.amount.value,
-            &stage.magnifier,
-        );
-        let rect = state.rects.get(self.hovered?)?;
-        Some(stage.start_anchor(*rect))
+        rested_start_anchor(stage, self.hovered?)
     }
 
     /// Takes a tap of the Windows key from Start, to open it on the display
@@ -564,7 +561,9 @@ impl App {
                 } else {
                     text().turn_hiding_on
                 };
-                let items = vec![
+                let mut items = self.focus_items();
+                items.extend([
+                    MenuItem::Separator,
                     MenuItem::action(CMD_TOGGLE_HIDING, hiding),
                     MenuItem::Separator,
                     MenuItem::action(CMD_TASK_MANAGER, text().task_manager),
@@ -574,7 +573,7 @@ impl App {
                     MenuItem::action(CMD_SETTINGS, text().settings),
                     MenuItem::Separator,
                     MenuItem::action(CMD_QUIT_DOCK, text().quit_dock),
-                ];
+                ]);
                 (MenuTarget::Dock, items, anchor)
             }
         };
@@ -618,8 +617,16 @@ impl App {
         let t = text();
         let mut items = Vec::new();
         let mut jump = Vec::new();
+        // An app that hid its window is still open, in the notification area. A
+        // mere process of it says nothing: it may be working in the background.
+        let hidden = if role == Role::App && self.windows_of_on(id, None).is_empty() {
+            tracker::hidden_main_windows(id)
+        } else {
+            Vec::new()
+        };
         let end_task = if role == Role::App && id != explorer_id() {
-            PreparedEndTask::capture(id, windows, &self.windows)
+            let open = if hidden.is_empty() { windows } else { &hidden };
+            PreparedEndTask::capture(id, open, &self.windows)
         } else {
             None
         };
@@ -701,9 +708,13 @@ impl App {
                     items.push(MenuItem::action(CMD_RUN_AS_ADMIN, t.run_as_admin));
                     items.push(MenuItem::action(CMD_REVEAL, t.show_in_explorer));
                 }
-                if !windows.is_empty() {
+                if !windows.is_empty() || !hidden.is_empty() {
                     items.push(MenuItem::Separator);
-                    items.push(MenuItem::action(CMD_QUIT_APP, t.quit_app));
+                    // Asked to close again, an app that hides its window
+                    // would only hide it: that one can just be ended.
+                    if !windows.is_empty() {
+                        items.push(MenuItem::action(CMD_QUIT_APP, t.quit_app));
+                    }
                     if id != explorer_id() {
                         items.push(MenuItem::Action {
                             command: CMD_END_TASK,
@@ -748,9 +759,13 @@ impl App {
                 let current_sort = self
                     .pinned_folder(id)
                     .map_or(FolderSort::Name, |folder| folder.sort);
+                // As on macOS, a dock at a side has no fan: it opens as a grid.
+                let has_fan = self.config.dock_position == DockPosition::Bottom;
                 let current_view = self
                     .pinned_folder(id)
-                    .map_or(FolderView::Grid, |folder| folder.view);
+                    .map(|folder| folder.view)
+                    .filter(|view| has_fan || *view != FolderView::Fan)
+                    .unwrap_or_default();
                 items.push(MenuItem::Header(t.folder_sort_by.into()));
                 for (cmd, label, sort) in [
                     (CMD_FOLDER_SORT_NAME, t.folder_sort_name, FolderSort::Name),
@@ -781,6 +796,9 @@ impl App {
                     (CMD_FOLDER_VIEW_FAN, t.folder_view_fan, FolderView::Fan),
                     (CMD_FOLDER_VIEW_LIST, t.folder_view_list, FolderView::List),
                 ] {
+                    if view == FolderView::Fan && !has_fan {
+                        continue;
+                    }
                     items.push(MenuItem::Action {
                         command: cmd,
                         label: label.into(),
@@ -795,13 +813,6 @@ impl App {
                     CMD_PINNED_FOLDER_REMOVE,
                     t.remove_from_dock,
                 ));
-            }
-            // The folder is chosen in Settings, so changing it opens them.
-            Role::Shortcuts => {
-                items.push(MenuItem::action(CMD_OPEN, t.open));
-                items.push(MenuItem::action(CMD_SETTINGS, t.change_folder));
-                items.push(MenuItem::Separator);
-                items.push(MenuItem::action(CMD_REMOVE_FOLDER, t.remove_from_dock));
             }
             Role::Trash => {
                 items.push(MenuItem::action(CMD_OPEN, t.open));
@@ -828,6 +839,17 @@ impl App {
         command: u32,
         point: POINT,
     ) -> Result<Option<Outside>> {
+        if super::focus::is_command(command)
+            && matches!(
+                &target,
+                MenuTarget::Dock | MenuTarget::Quote | MenuTarget::Mascot { .. }
+            )
+        {
+            return self.focus_command(command).map(|()| None);
+        }
+        if let MenuTarget::Mascot { spot, scale } = target {
+            return self.mascot_command(command, spot, scale).map(|()| None);
+        }
         if matches!(&target, MenuTarget::Weather) {
             return self.weather_command(command, point);
         }
@@ -836,9 +858,6 @@ impl App {
         }
         if matches!(&target, MenuTarget::Media) {
             return self.dock_media_command(command, point);
-        }
-        if let MenuTarget::StatusActions(actions) = &target {
-            return self.dock_status_action(actions, command);
         }
         if matches!(&target, MenuTarget::Status) {
             return self.dock_status_command(command, point);
@@ -849,8 +868,20 @@ impl App {
         if matches!(&target, MenuTarget::Shelf) {
             return self.dock_shelf_command(command, point);
         }
+        if matches!(&target, MenuTarget::Quote) {
+            return self.dock_quote_command(command, point);
+        }
+        if matches!(&target, MenuTarget::Accessories) {
+            return self.dock_accessories_command(command, point);
+        }
         if matches!(&target, MenuTarget::Usage) {
             return self.dock_usage_command(command, point);
+        }
+        if matches!(&target, MenuTarget::DesktopDate) {
+            return self.desktop_date_command(command, point);
+        }
+        if let MenuTarget::StatusActions(actions) = &target {
+            return self.dock_status_action(actions, command);
         }
         if let MenuTarget::IconColor { id } = target {
             return self.icon_color_command(id, command);
@@ -933,14 +964,6 @@ impl App {
                 }
                 None
             }
-            CMD_REMOVE_FOLDER => {
-                if let Err(error) = forget_shortcuts_folder(&self.config) {
-                    eprintln!("MAC-Flavor Windows: {error}");
-                }
-                self.config.shortcuts_folder = None;
-                self.refresh()?;
-                None
-            }
             CMD_PINNED_FOLDER_REMOVE => {
                 self.unpin_folder(&id)?;
                 None
@@ -980,23 +1003,8 @@ impl App {
                 Some(Outside::Open(id))
             }
             CMD_TOGGLE_PIN => {
-                // Unpinning here also unpins on the Windows taskbar, as there is
-                // only one taskbar for the user. Pinning cannot go the other way.
-                let on_taskbar = self
-                    .config
-                    .taskbar_pins
-                    .as_ref()
-                    .is_some_and(|pins| pins.contains(&id));
-                let unpinning = self.roster.is_pinned(&id);
-                if unpinning {
-                    self.roster.unpin(&id);
-                    pins::forget_shortcut(&id);
-                } else {
-                    self.roster.pin(&id);
-                }
-                save_settings(&self.roster, &self.config);
-                self.refresh()?;
-                (unpinning && on_taskbar).then_some(Outside::UnpinFromTaskbar(id))
+                let pinned = self.roster.is_pinned(&id);
+                self.set_pinned(id, !pinned)?
             }
             CMD_RUN_AS_ADMIN => Some(Outside::OpenAsAdmin(id)),
             CMD_REVEAL => Some(Outside::Reveal(id)),
@@ -1034,6 +1042,11 @@ fn rest_start_anchor(stage: &Stage) -> Option<launcher::StartAnchor> {
         .entries
         .iter()
         .position(|e| e.role == Role::Start)?;
+    rested_start_anchor(stage, index)
+}
+
+/// Where Start opens for the icon at `index`, the dock at rest.
+pub(super) fn rested_start_anchor(stage: &Stage, index: usize) -> Option<launcher::StartAnchor> {
     let rest = magnify(&stage.layout, 0.0, 0.0, &stage.magnifier);
     Some(stage.start_anchor(*rest.rects.get(index)?))
 }

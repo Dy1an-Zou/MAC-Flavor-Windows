@@ -98,6 +98,10 @@
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro MAC_FLAVOR_CHECK_LEGACY_DOCK
   !insertmacro MUELLE_STOP_DOCK
+  ${If} $MuelleDockStopped <> 1
+    SetErrorLevel 2
+    Abort "MAC-Flavor Windows is still running. Close the Dock and try again. No program files have been replaced."
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

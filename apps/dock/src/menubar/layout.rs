@@ -68,7 +68,7 @@ impl From<&MenuBarLayout> for Layout {
 impl Layout {
     fn index(action: Action) -> Option<usize> {
         let id = match action {
-            Action::SystemMenu | Action::SystemMonitor => return None,
+            Action::SystemMenu | Action::SystemMonitor | Action::Weather => return None,
             Action::Widgets => "widgets",
             Action::TaskView => "taskView",
             Action::HiddenIcons => "overflow",
@@ -88,6 +88,7 @@ impl Layout {
             Action::Microphone => "microphone",
             Action::QuickSettings => "center",
             Action::Clock => "clock",
+            Action::Quote => "quote",
             Action::Notifications => "notifications",
         };
         STATUS_ITEMS.iter().position(|s| *s == id)

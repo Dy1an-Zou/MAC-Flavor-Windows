@@ -212,6 +212,13 @@ impl MenuBar {
         Ok(())
     }
     pub fn press_status(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        // Keep the release inert even if the pending badge becomes ready or
+        // disappears between down and up. No capture or activation is needed.
+        self.pending_input_press = !self.input_ready()
+            && self.raw_status_at(x, y) == Some(Action::InputLanguage);
+        if self.pending_input_press {
+            return Ok(true);
+        }
         if let Some(a) = self.status_at(x, y)
             && (matches!(a, Action::TrayIcon(_)) || Page::from_button(a).is_some())
             && !(a == Action::Clock && self.clock_target.is_some())
@@ -260,6 +267,9 @@ impl MenuBar {
         Ok(true)
     }
     pub fn release_status(&mut self, gfx: &Gfx, point: Option<(f32, f32)>) -> Result<bool> {
+        if std::mem::take(&mut self.pending_input_press) {
+            return Ok(true);
+        }
         if let Some(pressed) = self.status_pressed.take() {
             let tray_drag = self.bar_tray_drag.take();
             // SAFETY: Only release our own capture, before forwarding a click.
@@ -610,7 +620,9 @@ impl MenuBar {
                 return Ok(());
             }
             0x1b if f.confirm.is_some() => return self.status_command(gfx, Cmd::Cancel),
-            0x1b | 0x08 if !f.stack.is_empty() => return self.status_command(gfx, Cmd::Back),
+            0x1b | 0x08 if !f.stack.is_empty() || (f.page == Page::Sound && f.mixer) => {
+                return self.status_command(gfx, Cmd::Back);
+            }
             0x1b => return self.dismiss_island(gfx),
             0x26 => f.step(-1),
             0x28 => f.step(1),
@@ -642,7 +654,7 @@ impl MenuBar {
                         true,
                     );
                 }
-                if key == 0x25 && !f.stack.is_empty() {
+                if key == 0x25 && (!f.stack.is_empty() || (f.page == Page::Sound && f.mixer)) {
                     return self.status_command(gfx, Cmd::Back);
                 }
                 if key == 0x27
@@ -799,6 +811,9 @@ impl MenuBar {
                 f.stack.push((f.page, f.frame.scroll));
                 f.go(page, 0.);
             }
+            Cmd::Back if f.page == Page::Sound && f.mixer => {
+                return self.status_command(gfx, Cmd::Mixer);
+            }
             Cmd::Back => {
                 if let Some((page, scroll)) = f.stack.pop() {
                     f.go(page, scroll);
@@ -815,6 +830,24 @@ impl MenuBar {
                 f.refresh();
             }
             Cmd::Nearby => f.bus.read(Source::Nearby, true),
+            Cmd::OtherNetworks => {
+                f.other_networks = !f.other_networks;
+                f.motion = Motion::Detail;
+            }
+            Cmd::EditControls => {
+                use crate::shell_work::{self, Action, SettingsPage};
+                let action = Action::Settings {
+                    page: SettingsPage::MenuBar,
+                    point: (
+                        self.bounds.left + (f.x + f.frame.w * f.scale / 2.) as i32,
+                        self.bounds.bottom,
+                    ),
+                };
+                if shell_work::dispatch(action).is_ok() {
+                    return self.dismiss_island(gfx);
+                }
+                f.feedback = Some(Fault::Unavailable);
+            }
             Cmd::Known => {
                 f.known = !f.known;
                 f.motion = Motion::Detail;

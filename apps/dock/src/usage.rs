@@ -13,6 +13,7 @@ mod desktop;
 mod gemini;
 mod monitor;
 mod opencode;
+mod process;
 mod zai;
 
 #[cfg(test)]
@@ -93,6 +94,8 @@ pub struct ProviderUsage {
     /// leave the short-lived provider worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_scope: Option<u64>,
+    #[serde(default)]
+    pub(crate) antigravity: bool,
 }
 
 impl Default for ProviderUsage {
@@ -102,7 +105,7 @@ impl Default for ProviderUsage {
             windows: Vec::new(),
             fetched_at: None,
             local_account: None,
-            codex_scope: None,
+            codex_scope: None, antigravity: false,
         }
     }
 }
@@ -221,7 +224,7 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveProviders(pub [bool; Provider::COUNT]);
 
 impl ActiveProviders {
@@ -315,7 +318,7 @@ fn ready(windows: Vec<Window>) -> ProviderUsage {
         windows,
         fetched_at: Some(SystemTime::now()),
         local_account: None,
-        codex_scope: None,
+        codex_scope: None, antigravity: false,
     }
 }
 

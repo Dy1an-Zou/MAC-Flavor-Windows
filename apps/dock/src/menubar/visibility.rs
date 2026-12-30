@@ -17,9 +17,9 @@ use windows::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::{
                 GetCursorPos, HWND_TOPMOST, KillTimer, PostMessageW, SET_WINDOW_POS_FLAGS,
-                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW,
-                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
-                SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
+                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SetTimer, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx,
+                WH_MOUSE_LL,
             },
         },
     },
@@ -43,6 +43,44 @@ use super::{
     status_tip::{StatusTip, Tip},
     window::{ISLAND_HOOK_WINDOW, hit_zones, outside_click_proc},
 };
+
+// Ignore stale bar bounds during display changes and never take space
+// from a work area that already clears the entire bar.
+fn missing_top_strip(strip: RECT, screen: RECT, work_top: i32) -> bool {
+    strip.left == screen.left
+        && strip.right == screen.right
+        && strip.top == screen.top
+        && strip.bottom > strip.top
+        && strip.bottom <= screen.bottom
+        && work_top < strip.bottom
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Placement {
+    Unchanged,
+    DeferShrink,
+    Move(SET_WINDOW_POS_FLAGS),
+}
+
+fn placement(previous: Option<(RECT, bool)>, target: RECT, visible: bool) -> Placement {
+    if previous == Some((target, visible)) {
+        return Placement::Unchanged;
+    }
+    if !visible {
+        return Placement::Move(SWP_HIDEWINDOW | SWP_NOZORDER);
+    }
+    let Some((old, true)) = previous else {
+        return Placement::Move(SWP_SHOWWINDOW);
+    };
+    if old.left == target.left
+        && old.top == target.top
+        && old.right == target.right
+        && target.bottom < old.bottom
+    {
+        return Placement::DeferShrink;
+    }
+    Placement::Move(SET_WINDOW_POS_FLAGS(0))
+}
 
 // All placements, including the deferred height change, must respect the
 // app menu currently covering this bar. Reasserting TOPMOST on a refresh
@@ -71,6 +109,41 @@ pub(super) fn position_bar(
 }
 
 impl MenuBar {
+    /// On unlock the shell may have forgotten a strip on any display.
+    /// Stay out of our own settings broadcasts and never move the app.
+    pub(crate) fn repair_work_areas(&mut self) {
+        self.repair_work_area();
+        for mirror in &mut self.mirrors {
+            mirror.repair_work_area();
+        }
+    }
+
+    pub(crate) fn repair_work_area(&mut self) {
+        if self.invalidate_missing_strip()
+            && let Some(appbar) = &mut self.appbar
+        {
+            appbar.reserve(Edge::Top, self.bounds, self.bounds.bottom - self.bounds.top);
+        }
+    }
+
+    pub(super) fn invalidate_missing_strip(&mut self) -> bool {
+        let Some(strip) = self.reserved_strip() else {
+            return false;
+        };
+        let origin = POINT {
+            x: strip.left,
+            y: strip.top,
+        };
+        if let Some(monitor) = system::monitor_at(origin)
+            && missing_top_strip(strip, monitor.screen, monitor.work_top)
+            && let Some(appbar) = &mut self.appbar
+        {
+            appbar.invalidate();
+            return true;
+        }
+        false
+    }
+
     /// The pointer reached the top edge or left the bar.
     pub fn hover(&mut self, gfx: &Gfx, inside: bool) -> Result<()> {
         if !inside && self.flyout.is_some() {
@@ -251,7 +324,7 @@ impl MenuBar {
             && !self
                 .keyboard
                 .as_ref()
-                .is_some_and(super::keyboard::MusicKeyboard::owns_focus)
+                .is_some_and(|keyboard| keyboard.owns_focus())
         {
             // SAFETY: Read-only Escape state; checked only while a popup is open without keyboard focus.
             if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } < 0 {
@@ -293,6 +366,14 @@ impl MenuBar {
                 return Ok(());
             }
             self.release_library_scroll(gfx, Some(y))?;
+        }
+        if self.app_volume_drag.is_some() {
+            let y = (point.y - self.bounds.top) as f32;
+            self.drag_app_volume(gfx, x, y)?;
+            if primary_button_pressed() {
+                return Ok(());
+            }
+            self.release_app_volume(Some((x, y)));
         }
         if let Some(span) = self.volume_drag {
             let y = (point.y - self.bounds.top) as f32;
@@ -352,6 +433,10 @@ impl MenuBar {
             self.drag_library_scroll(gfx, y)?;
             return Ok(());
         }
+        if self.app_volume_drag.is_some() {
+            self.drag_app_volume(gfx, x, y)?;
+            return Ok(());
+        }
         if let Some(span) = self.volume_drag {
             self.queue_volume(span, x, y);
             return self.paint_volume_preview(gfx);
@@ -395,8 +480,54 @@ impl MenuBar {
 
     /// The battery, the speaker and a clock that shows only the time tell
     /// their figure in Windows' own tooltip while pointed at, with no panel
-    /// open: the bar itself is left as it is.
+    /// open; in the expanded vertical volume mixer, hovering an app column
+    /// shows its full name.
     fn update_status_tip(&mut self, x: f32, y: f32) {
+        if self.panel == Some(Island::Volume) && !self.app_tip_zones.is_empty() {
+            let app_at = if self.held.is_some() {
+                None
+            } else {
+                self.app_tip_zones
+                    .iter()
+                    .find(|(_, (l, t, r, b))| x >= *l && x < *r && y >= *t && y < *b)
+                    .map(|(idx, (l, t, r, b))| {
+                        (
+                            Tip::AppVolume(*idx),
+                            windows::Win32::Foundation::RECT {
+                                left: *l as i32,
+                                top: *t as i32,
+                                right: r.ceil() as i32,
+                                bottom: b.ceil() as i32,
+                            },
+                        )
+                    })
+            };
+            if app_at.is_none() && self.status_tip.is_none() {
+                return;
+            }
+            if self.status_tip.is_none() {
+                self.status_tip = StatusTip::new(self.hwnd);
+            }
+            let text = app_at.and_then(|(tip, _)| match tip {
+                Tip::AppVolume(idx) => self.app_sessions.get(idx).map(|entry| {
+                    if super::volume_mixer::app_silenced(entry.session.muted, entry.session.percent)
+                    {
+                        format!(
+                            "{} — {}",
+                            entry.session.name,
+                            crate::strings::text().volume_muted
+                        )
+                    } else {
+                        entry.session.name.clone()
+                    }
+                }),
+                _ => None,
+            });
+            if let Some(status_tip) = &mut self.status_tip {
+                status_tip.cover_rect(app_at, || text.unwrap_or_default());
+            }
+            return;
+        }
         let height = self.bounds.bottom - self.bounds.top;
         let at = if self.held.is_some()
             || self.global_marked.is_some()
@@ -423,6 +554,7 @@ impl MenuBar {
                             Tip::Battery
                         }
                         Action::Sound if self.status.volume.is_some() => Tip::Volume,
+                        Action::Weather => Tip::Weather,
                         _ => return None,
                     };
                     Some((tip, (*left, *right)))
@@ -436,6 +568,7 @@ impl MenuBar {
         }
         let battery = self.look.as_ref().and_then(|look| look.battery);
         let volume = self.status.volume;
+        let weather = self.look.as_ref().and_then(|look| look.weather.as_ref());
         if let Some(status_tip) = &mut self.status_tip {
             status_tip.cover(at, height, || match at.map(|(tip, _)| tip) {
                 Some(Tip::Date) => super::clock::long_date(),
@@ -443,7 +576,10 @@ impl MenuBar {
                     battery.map_or_else(String::new, |b| format!("{}%", b.percent))
                 }
                 Some(Tip::Volume) => volume.map_or_else(String::new, |v| format!("{}%", v.percent)),
-                None => String::new(),
+                Some(Tip::Weather) => {
+                    weather.map_or_else(String::new, |weather| weather.tip.clone())
+                }
+                Some(Tip::AppVolume(_)) | None => String::new(),
             });
         }
     }
@@ -608,6 +744,9 @@ impl MenuBar {
         self.cancel_panel_close();
         self.panel_visual = None;
         self.forget_closed_notice();
+        self.app_volume_worker.invalidate();
+        self.volume_mixer_expanded = false;
+        self.app_sessions.clear();
         if self.panel.take().is_some() {
             if self.flyout.is_some() {
                 self.drop_status();
@@ -629,6 +768,7 @@ impl MenuBar {
         self.cancel_island_hover();
         self.cancel_progress();
         self.release_volume(None)?;
+        self.release_app_volume(None);
         self.release_library_scroll(gfx, None)?;
         self.release_library_search(gfx, None)?;
         if self.panel.is_none() || self.holds_notice() {
@@ -740,6 +880,9 @@ impl MenuBar {
         self.cancel_panel_close();
         self.panel_visual = None;
         self.forget_closed_notice();
+        self.app_volume_worker.invalidate();
+        self.volume_mixer_expanded = false;
+        self.app_sessions.clear();
         if self.panel.take().is_some() {
             if self.flyout.is_some() {
                 self.drop_status();
@@ -805,7 +948,7 @@ impl MenuBar {
         // windows.
         let strip = if self.reserves() { bar_height } else { 0 };
         if let Some(appbar) = &mut self.appbar {
-            appbar.reserve(Edge::Top, bounds, strip);
+            super::timing::timed(&mut self.metrics.reserve, || appbar.reserve(Edge::Top, bounds, strip));
         }
         // Hidden, the bar keeps no window on screen, not even a thin strip:
         // a strip along the top edge took the clicks meant for the close
@@ -823,58 +966,26 @@ impl MenuBar {
         };
         // SAFETY: Our own live window.
         unsafe {
-            if !on_screen {
-                self.pending_shrink = false;
-                let unchanged = self.placed_window == Some((target_rect, false));
-                let flags = if unchanged {
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW
-                } else {
-                    SWP_NOCOPYBITS | SWP_HIDEWINDOW
-                };
-                position_bar(self.hwnd, self.flyout.as_deref(), target_rect, flags)?;
-                self.placed_window = Some((target_rect, false));
-            } else if let Some((prev, true)) = self.placed_window
-                && prev.left == target_rect.left
-                && prev.top == target_rect.top
-                && prev.right == target_rect.right
-                && target_rect.bottom < prev.bottom
-            {
-                // When shrinking after a popup closes, let WinRT's `Compositor`
-                // commit the bar-only visual tree on this turn before reducing
-                // the HWND height, avoiding the 1-frame DWM resize flicker.
-                position_bar(
-                    self.hwnd,
-                    self.flyout.as_deref(),
-                    target_rect,
-                    SWP_NOMOVE | SWP_NOSIZE,
-                )?;
-                if !self.pending_shrink {
-                    self.pending_shrink = true;
-                    let _ = PostMessageW(Some(self.hwnd), SHRINK_WINDOW, WPARAM(0), LPARAM(0));
+            match placement(self.placed_window, target_rect, on_screen) {
+                // Clock and weather repaints must not raise the bar over a popup.
+                Placement::Unchanged => self.pending_shrink = false,
+                Placement::DeferShrink => {
+                    // Commit the shorter visual tree before shrinking its host.
+                    if !self.pending_shrink {
+                        self.pending_shrink = true;
+                        let _ = PostMessageW(Some(self.hwnd), SHRINK_WINDOW, WPARAM(0), LPARAM(0));
+                    }
                 }
-            } else if self.placed_window == Some((target_rect, true)) {
-                self.pending_shrink = false;
-                position_bar(
-                    self.hwnd,
-                    self.flyout.as_deref(),
-                    target_rect,
-                    SWP_NOMOVE | SWP_NOSIZE,
-                )?;
-            } else {
-                self.pending_shrink = false;
-                let was_shown = matches!(self.placed_window, Some((_, true)));
-                let show_flag = if was_shown {
-                    SET_WINDOW_POS_FLAGS(0)
-                } else {
-                    SWP_SHOWWINDOW
-                };
-                position_bar(
-                    self.hwnd,
-                    self.flyout.as_deref(),
-                    target_rect,
-                    SWP_NOCOPYBITS | show_flag,
-                )?;
-                self.placed_window = Some((target_rect, true));
+                Placement::Move(flags) => {
+                    self.pending_shrink = false;
+                    position_bar(
+                        self.hwnd,
+                        self.flyout.as_deref(),
+                        target_rect,
+                        SWP_NOCOPYBITS | flags,
+                    )?;
+                    self.placed_window = Some((target_rect, on_screen));
+                }
             }
             if on_screen && (self.auto_hide || self.panel.is_some()) {
                 // TrackMouseEvent may report a leave immediately after showing
@@ -930,7 +1041,7 @@ impl MenuBar {
             self.hwnd,
             self.flyout.as_deref(),
             target_rect,
-            SWP_NOCOPYBITS,
+            SWP_NOCOPYBITS | SWP_NOZORDER,
         )?;
         self.placed_window = Some((target_rect, true));
         Ok(())
@@ -977,5 +1088,64 @@ impl MenuBar {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repaint_never_raises_an_unchanged_bar_over_an_open_menu() {
+        let bar = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 44,
+        };
+        for shown in [false, true] {
+            assert_eq!(
+                placement(Some((bar, shown)), bar, shown),
+                Placement::Unchanged
+            );
+        }
+        assert_eq!(
+            placement(Some((bar, false)), bar, true),
+            Placement::Move(SWP_SHOWWINDOW)
+        );
+        assert_eq!(
+            placement(Some((bar, true)), bar, false),
+            Placement::Move(SWP_HIDEWINDOW | SWP_NOZORDER)
+        );
+    }
+
+    #[test]
+    fn closing_a_popup_only_defers_a_shrink_on_the_same_display() {
+        let popup = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 460,
+        };
+        let bar = RECT {
+            bottom: 44,
+            ..popup
+        };
+        let old = Some((popup, true));
+        assert_eq!(placement(old, bar, true), Placement::DeferShrink);
+        for other in [
+            RECT { left: 1, ..bar },
+            RECT { top: 1, ..bar },
+            RECT { right: 1280, ..bar },
+        ] {
+            assert_eq!(
+                placement(old, other, true),
+                Placement::Move(SET_WINDOW_POS_FLAGS(0))
+            );
+        }
+        assert_eq!(
+            placement(Some((bar, true)), popup, true),
+            Placement::Move(SET_WINDOW_POS_FLAGS(0))
+        );
     }
 }
