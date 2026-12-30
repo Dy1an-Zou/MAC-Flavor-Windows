@@ -2,7 +2,24 @@
 
 # 蜂巢施工日志
 
-[本版](#alpha-2) · [Alpha 1](#alpha-1) · [预览版 2](#preview-2) · [预览版 1](#preview-1) · [开发中](#development) · [详细更新记录](CHANGELOG.zh-CN.md)
+[本版](#alpha-3) · [Alpha 2](#alpha-2) · [Alpha 1](#alpha-1) · [预览版 2](#preview-2) · [预览版 1](#preview-1) · [开发中](#development) · [详细更新记录](CHANGELOG.zh-CN.md)
+
+<a id="alpha-3"></a>
+## 0.2.0-alpha.3 · 虾条，点火。
+
+![虾条按下点火键，整间宿舍都醒了](ignition/ignition.webp)
+
+上回好不容易哄睡五只蜜蜂。虾条一爪子，全醒了。
+
+![整栏重绘次数从一千次降到零](ignition/clock.webp)
+
+这回轮到菜单栏补觉了。时钟和输入法标签等宽更新 1,000 次，整栏重画 0 次。对照组每次都重画，最后一对一比像素，1,000 对全一样。
+
+![虾条把音乐推子拉回爪边，蜂后还在跳舞](ignition/mix.webp)
+
+右键点喇叭，直接开混音器。虾条把音乐拉小了两格，蜂后照跳。
+
+[下载 EXE](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64-setup.exe) · [便携 ZIP](https://github.com/Dy1an-Zou/MAC-Flavor-Windows/releases/download/mac-flavor-windows-0.2.0-alpha.3/MAC-Flavor-Windows-0.2.0-alpha.3-windows-x64.zip) · [看完整改动和测法](CHANGELOG.zh-CN.md#alpha-3)
 
 <a id="alpha-2"></a>
 ## 0.2.0-alpha.2 · 一头钻进星星被
